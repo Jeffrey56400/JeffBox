@@ -48,41 +48,108 @@ public class AppSettings
     /// <summary>启动 / 快捷方式呼出时窗口出现的位置：remember(默认) / screen(鼠标屏居中) / near(鼠标附近)</summary>
     public string OpenPosition { get; set; } = "remember";
 
-    static string Dir =>
-        AppPaths.DataDir;
-
+    static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
 
-    static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     static readonly object SyncLock = new();
     static AppSettings? _current;
+    static string? _currentDir;
 
-    /// <summary>进程内共享设置实例（首次访问 Load 一次，之后返回同一实例）</summary>
+    /// <summary>进程内共享设置实例（首次访问按当前 DataDir 加载一次，之后返回同一实例）</summary>
     public static AppSettings Current
     {
         get
         {
-            if (_current != null) return _current;
+            var dir = Dir;
+            if (_current != null && string.Equals(_currentDir, dir, StringComparison.OrdinalIgnoreCase))
+                return _current;
+
             lock (SyncLock)
-                return _current ??= Load();
+            {
+                dir = Dir;
+                if (_current != null && string.Equals(_currentDir, dir, StringComparison.OrdinalIgnoreCase))
+                    return _current;
+                _currentDir = dir;
+                return _current = LoadCore();
+            }
         }
     }
 
     public static AppSettings Load()
     {
         lock (SyncLock)
+            return LoadCore();
+    }
+
+    static AppSettings LoadCore()
+    {
+        var path = FilePath;
+        if (!File.Exists(path))
+            return new AppSettings();
+
+        string json;
+        try
         {
-            try
-            {
-                if (File.Exists(FilePath))
-                    return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-            }
-            catch
-            {
-                // 设置损坏时回退默认值
-            }
+            json = AtomicFile.ReadAllTextWithRetry(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
             return new AppSettings();
         }
+        catch (Exception ex)
+        {
+            AppLog.Error("AppSettings.Load", ex, $"Failed to read {path}");
+            return new AppSettings();
+        }
+
+        try
+        {
+            var settings = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings)
+                           ?? new AppSettings();
+            Normalize(settings);
+            return settings;
+        }
+        catch (Exception ex)
+        {
+            BackupCorruptSettings(path, ex);
+            return new AppSettings();
+        }
+    }
+
+    static void BackupCorruptSettings(string path, Exception ex)
+    {
+        string? backup = null;
+        try
+        {
+            if (File.Exists(path))
+            {
+                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                if (File.Exists(backup))
+                    backup += "-" + Guid.NewGuid().ToString("N")[..4];
+                File.Copy(path, backup, overwrite: false);
+            }
+        }
+        catch (Exception copyEx)
+        {
+            AppLog.Warn("AppSettings.BackupCorrupt", $"Failed to back up {path}", copyEx);
+        }
+        AppLog.Error("AppSettings.Load", ex,
+            backup != null ? $"Corrupt settings.json backed up to {backup}" : $"Corrupt settings.json at {path}");
+    }
+
+    static void Normalize(AppSettings s)
+    {
+        s.Hotkey ??= "";
+        s.HotkeyTodo ??= "";
+        s.HotkeyMd ??= "";
+        s.HotkeyLaunch ??= "";
+        s.Language = string.IsNullOrWhiteSpace(s.Language) ? "zh" : s.Language;
+        s.Theme = string.IsNullOrWhiteSpace(s.Theme) ? Services.Theme.Light : s.Theme;
+        s.RecentMd ??= "";
+        s.RecentFiles ??= new List<string>();
+        s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);
+        s.LastTool = string.IsNullOrWhiteSpace(s.LastTool) ? "todo" : s.LastTool;
+        s.OpenPosition = string.IsNullOrWhiteSpace(s.OpenPosition) ? "remember" : s.OpenPosition;
     }
 
     public void Save()
@@ -92,12 +159,22 @@ public class AppSettings
             try
             {
                 Directory.CreateDirectory(Dir);
-                AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
+                var json = JsonSerializer.Serialize(this, AppSettingsJsonContext.Default.AppSettings);
+                AtomicFile.WriteAllText(FilePath, json);
             }
-            catch
+            catch (Exception ex)
             {
-                // 磁盘异常不崩溃
+                AppLog.Error("AppSettings.Save", ex, $"Failed to save {FilePath}");
             }
+        }
+    }
+
+    internal static void ResetCurrentForTests()
+    {
+        lock (SyncLock)
+        {
+            _current = null;
+            _currentDir = null;
         }
     }
 }
