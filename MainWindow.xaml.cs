@@ -161,7 +161,8 @@ public partial class MainWindow : Window
     {
         if (!_suppressSaveOnClose)
         {
-            Save();
+            FlushTodoOnClose();
+            LauncherStorage.Flush();
             _settings.Save();
         }
         DisposeTray();
