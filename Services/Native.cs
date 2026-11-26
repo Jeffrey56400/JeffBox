@@ -134,7 +134,7 @@ static class Native
         var buf = new char[256];
         int len = GetClassNameW(hwnd, buf, buf.Length);
         if (len <= 0) return false;
-        var name = buf.AsSpan(0, len);
+        ReadOnlySpan<char> name = buf.AsSpan(0, len);
         return name.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase)
             || name.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase)
             || name.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase)

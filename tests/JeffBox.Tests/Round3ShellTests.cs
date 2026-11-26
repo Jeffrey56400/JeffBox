@@ -387,7 +387,18 @@ public class Round3ShellTests
                 var autoStartToggle = (CheckBox)win.FindName("AutoStartToggle");
                 Assert.True(autoStartToggle.Focusable);
 
-                // 3) Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+Tab 切换工具页
+                // 3) Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+Tab / Ctrl+Shift+Tab 切换工具页
+                Assert.True(win.TryHandleToolSwitchShortcut(Key.D1, ModifierKeys.Control));
+                Assert.True(navTodo.IsChecked);
+                Assert.True(win.TryHandleToolSwitchShortcut(Key.Tab, ModifierKeys.Control));
+                Assert.True(navMd.IsChecked);
+                Assert.True(win.TryHandleToolSwitchShortcut(Key.D3, ModifierKeys.Control));
+                Assert.True(navLaunch.IsChecked);
+                Assert.True(win.TryHandleToolSwitchShortcut(Key.Tab, ModifierKeys.Control | ModifierKeys.Shift));
+                Assert.True(navMd.IsChecked);
+                Assert.True(MainWindow.IsWindowOrBehindShortcut(Key.S, ModifierKeys.Control));
+                Assert.True(MainWindow.IsWindowOrBehindShortcut(Key.N, ModifierKeys.Control));
+
                 var previewKeyDown = typeof(MainWindow).GetMethod("Window_PreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
                 using var src = new HwndSource(0, 0, 0, 0, 0, "r3key", IntPtr.Zero);
 
@@ -445,12 +456,15 @@ public class Round3ShellTests
                 Assert.Equal(Visibility.Collapsed, settingsOverlay.Visibility);
                 Assert.True(editor.IsKeyboardFocusWithin || editor.IsFocused);
 
-                // FirstRunGuideCard 显隐开关
-                win.ShowFirstRunGuide();
+                // FirstRunGuideCard 首次启动显示，关闭后持久化 FirstRunGuideShown=true
                 var guideCard = (FrameworkElement)win.FindName("FirstRunGuideCard");
                 Assert.Equal(Visibility.Visible, guideCard.Visibility);
-                win.DismissFirstRunGuide();
+                var dismissBtn = (Button)win.FindName("FirstRunDismissBtn");
+                dismissBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                WpfStaHost.Pump();
                 Assert.Equal(Visibility.Collapsed, guideCard.Visibility);
+                Assert.True(AppSettings.Current.FirstRunGuideShown);
+                Assert.True(AppSettings.Load().FirstRunGuideShown);
 
                 // 最大化边距补偿与还原归零
                 win.WindowState = WindowState.Maximized;
@@ -570,6 +584,125 @@ public class Round3ShellTests
                 if (win.IsLoaded)
                     win.Close();
                 WpfStaHost.Pump();
+            }
+        });
+    }
+
+    static Button? FindTopThemeDialogPrimaryButton(Window win)
+    {
+        if (win.Content is not Grid root || root.Children.Count == 0) return null;
+        for (int i = root.Children.Count - 1; i >= 0; i--)
+        {
+            if (root.Children[i] is not Grid overlay) continue;
+            var buttons = new List<Button>();
+            CollectButtons(overlay, buttons);
+            if (buttons.Count > 0)
+                return buttons[^1];
+        }
+        return null;
+
+        static void CollectButtons(DependencyObject parent, List<Button> list)
+        {
+            int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                if (ch is Button b) list.Add(b);
+                else CollectButtons(ch, list);
+            }
+        }
+    }
+
+    [Fact]
+    public void MainWindow_CorruptSettings_PromptsThemeDialogAndResetsOnConfirm()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), "{ invalid json !!!");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = new MainWindow();
+            Application.Current.MainWindow = win;
+            win.Show();
+            WpfStaHost.Pump();
+
+            try
+            {
+                Assert.True(AppSettings.LastLoadFailed);
+                Assert.True(ThemeDialog.IsOpen);
+
+                var resetBtn = FindTopThemeDialogPrimaryButton(win);
+                Assert.NotNull(resetBtn);
+                resetBtn!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                WpfStaHost.Pump();
+
+                Assert.False(AppSettings.LastLoadFailed);
+                Assert.False(ThemeDialog.IsOpen);
+                // 重置后设置文件已恢复正常可写
+                AppSettings.Current.FirstRunGuideShown = true;
+                AppSettings.Current.Save();
+                Assert.True(AppSettings.Load().FirstRunGuideShown);
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                var forceExitField = typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic);
+                var mdConfField = typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic);
+                forceExitField?.SetValue(win, true);
+                mdConfField?.SetValue(win, true);
+                if (win.IsLoaded) win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_PendingMdDraftOnTodoTab_PromptsAndRecoversOnConfirm()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"zh","MinimizeToTray":true,"LastTool":"todo","FirstRunGuideShown":true}""");
+        MdDraftStore.Save(null, Encoding.UTF8, "# Recovered Crash Draft");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = new MainWindow();
+            Application.Current.MainWindow = win;
+            win.Show();
+            WpfStaHost.Pump();
+
+            try
+            {
+                Assert.True(ThemeDialog.IsOpen);
+                var okBtn = FindTopThemeDialogPrimaryButton(win);
+                Assert.NotNull(okBtn);
+                okBtn!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                WpfStaHost.Pump();
+                WpfStaHost.Pump();
+
+                var mdViewField = typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var mdView = mdViewField.GetValue(win) as MdToolView;
+                Assert.NotNull(mdView);
+                Assert.Equal(Visibility.Visible, mdView!.Visibility);
+                var editor = (TextBox)mdView.FindName("Editor");
+                Assert.Equal("# Recovered Crash Draft", editor.Text);
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                var mdViewField = typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (mdViewField?.GetValue(win) is MdToolView mv)
+                {
+                    var setDirty = typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic);
+                    setDirty?.Invoke(mv, [false]);
+                }
+                var forceExitField = typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic);
+                var mdConfField = typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic);
+                forceExitField?.SetValue(win, true);
+                mdConfField?.SetValue(win, true);
+                if (win.IsLoaded) win.Close();
+                WpfStaHost.Pump();
+                MdDraftStore.Clear();
             }
         });
     }

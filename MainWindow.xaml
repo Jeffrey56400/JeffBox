@@ -30,17 +30,6 @@
 
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
-        <Style x:Key="ShellFocusVisual">
-            <Setter Property="Control.Template">
-                <Setter.Value>
-                    <ControlTemplate>
-                        <Rectangle Margin="-2" RadiusX="9" RadiusY="9"
-                                   Stroke="{DynamicResource Accent}" StrokeThickness="1.8"
-                                   StrokeDashArray="2 2" SnapsToDevicePixels="True" />
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
         <Style x:Key="NavBtn" TargetType="RadioButton">
             <Setter Property="Width" Value="40" />
             <Setter Property="Height" Value="40" />
@@ -50,7 +39,7 @@
             <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
@@ -513,7 +502,7 @@
         <Style x:Key="SwitchCheck" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -978,7 +967,7 @@
         <Grid Grid.Row="0" Grid.ColumnSpan="2">
             <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
                 <Border Width="24" Height="24" CornerRadius="7" Background="{DynamicResource Accent}">
-                    <TextBlock Text="✓" Foreground="White" FontSize="13" FontWeight="Bold"
+                    <TextBlock Text="✓" Foreground="{DynamicResource OnAccent}" FontSize="13" FontWeight="Bold"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <TextBlock x:Name="AppTitleTb" Text="JeffBox" FontSize="13" FontWeight="SemiBold"
@@ -1741,7 +1730,7 @@
                 Margin="18,0,18,56" Padding="14,11" CornerRadius="12"
                 Background="{DynamicResource Card}" BorderBrush="{DynamicResource Accent}" BorderThickness="1.3">
             <Border.Effect>
-                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.20" Color="#1A2038" />
+                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.20" Color="{DynamicResource ShadowColor}" />
             </Border.Effect>
             <Grid>
                 <Grid.RowDefinitions>
@@ -1765,7 +1754,7 @@
         <!-- ======== 设置浮层 ======== -->
         <Grid x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
               KeyboardNavigation.TabNavigation="Cycle">
-            <Border x:Name="SettingsMask" Background="#73161C2E" Opacity="0"
+            <Border x:Name="SettingsMask" Background="{DynamicResource OverlayMask}" Opacity="0"
                     MouseLeftButtonUp="SettingsMask_MouseLeftButtonUp" />
             <Border x:Name="SettingsCard" Width="360" CornerRadius="16" Background="{DynamicResource Card}"
                     Padding="22,18" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -1775,7 +1764,7 @@
                     <ScaleTransform x:Name="SettingsScale" ScaleX="0.96" ScaleY="0.96" />
                 </Border.RenderTransform>
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="#1A2038" />
+                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <Grid>
                     <Grid.RowDefinitions>

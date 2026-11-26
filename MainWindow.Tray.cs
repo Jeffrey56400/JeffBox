@@ -225,6 +225,9 @@ public partial class MainWindow
             EnsureMdView().FocusEditor();
         else
             InputBox.Focus();
+
+        if (!_startupPromptsRan)
+            _ = Dispatcher.BeginInvoke(() => _ = RunStartupPromptsIfReadyAsync(), DispatcherPriority.Loaded);
     }
 
     void BringWindowToFront()

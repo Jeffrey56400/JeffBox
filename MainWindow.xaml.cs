@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using TodoApp.Services;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using DragEventArgs = System.Windows.DragEventArgs;
@@ -24,6 +25,8 @@ public partial class MainWindow : Window
     bool _shownOnce;
     bool _suppressSaveOnClose;
     bool _handlingWindowDrop;
+    bool _startupPromptsRan;
+    readonly bool _launchedWithExternalFiles;
     readonly ShutdownCoordinator _shutdown = new();
     readonly CancellationTokenSource _lifecycleCts = new();
 
@@ -58,6 +61,7 @@ public partial class MainWindow : Window
         if (App.PendingOpenFiles.Count > 0)
         {
             // 双击 .md / "打开方式" 直接启动本应用：进入笔记工具的阅读模式
+            _launchedWithExternalFiles = true;
             _shownOnce = true;
             var files = App.PendingOpenFiles.ToArray();
             App.PendingOpenFiles.Clear();
@@ -128,13 +132,15 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) => FixMaximizedMargin();
         SystemIntegration.HealOnStartup(_settings.AutoStart, _settings.MdAssociate);
         InitTray();
+        if (AppSettings.LastLoadFailed)
+        {
+            _trayTipShown = true;
+            ShowTrayWarning(Loc.Get("Shell.SettingsCorruptTitle"), Loc.Get("Shell.SettingsCorruptMsg"));
+        }
         if (TodoStorage.LastLoadFailed)
         {
             _trayTipShown = true;
             ShowTrayWarning(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint"));
-            if (!App.StartMinimized)
-                _ = Dispatcher.BeginInvoke(() =>
-                    _ = Views.ThemeDialog.AlertAsync(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint")));
         }
         InitHotkeyBoxes();
         ApplyAllHotkeys();
@@ -142,9 +148,68 @@ public partial class MainWindow : Window
 
         if (App.StartMinimized)
             _trayTipShown = true; // 静默启动不弹提示
+        else
+            _ = Dispatcher.BeginInvoke(() => _ = RunStartupPromptsIfReadyAsync(), DispatcherPriority.Loaded);
     }
 
-    protected override async void OnClosing(CancelEventArgs e)
+    internal async Task RunStartupPromptsIfReadyAsync()
+    {
+        if (_startupPromptsRan || !IsVisible || WindowState == WindowState.Minimized) return;
+        if (_shutdown.IsConfirming || _shutdown.IsClosingCommitted) return;
+        _startupPromptsRan = true;
+
+        try
+        {
+            if (!_settings.FirstRunGuideShown && !AppSettings.LastLoadFailed)
+                ShowFirstRunGuide();
+
+            if (AppSettings.LastLoadFailed)
+                await HandleSettingsCorruptionPromptAsync();
+
+            if (TodoStorage.LastLoadFailed)
+                await Views.ThemeDialog.AlertAsync(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint"));
+
+            if (!_launchedWithExternalFiles && _mdView == null && _tab != ToolTab.Md && MdDraftStore.HasPendingDraft())
+            {
+                if (await Views.ThemeDialog.ConfirmAsync(
+                        Loc.Get("Shell.PendingDraftMsg"),
+                        okText: Loc.Get("Shell.PendingDraftAction")))
+                {
+                    ShowFromTray();
+                    SwitchTool(ToolTab.Md);
+                    await EnsureMdView().RecoverPendingDraftAsync(promptConfirm: false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MainWindow.StartupPrompts", ex);
+        }
+    }
+
+    internal async Task HandleSettingsCorruptionPromptAsync()
+    {
+        if (!AppSettings.LastLoadFailed) return;
+        var backup = AppSettings.LastLoadBackupPath;
+        var msg = !string.IsNullOrWhiteSpace(backup)
+            ? Loc.F("Shell.SettingsCorruptBackupFmt", backup)
+            : Loc.Get("Shell.SettingsCorruptMsg");
+        var reset = await Views.ThemeDialog.ConfirmAsync(msg, okText: Loc.Get("Shell.SettingsCorruptReset"));
+        if (!reset) return;
+
+        _settings = AppSettings.ResetAfterCorruption();
+        Loc.SetLang(_settings.Language);
+        Theme.Apply(_settings.Theme);
+        ApplyLanguage();
+        ApplyAllHotkeys();
+        SyncCloseBehavior();
+        SyncLaunchHide();
+        SyncMdAssoc();
+        if (!_settings.FirstRunGuideShown)
+            ShowFirstRunGuide();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
         _shutdown.ForceExit = _forceExit;
@@ -173,18 +238,29 @@ public partial class MainWindow : Window
 
             case CloseAction.PromptConfirm:
                 e.Cancel = true;
-                if (showBeforePrompt)
-                    ShowFromTray();
-                var confirmed = await _mdView!.ConfirmDiscardAsync();
-                _shutdown.CompleteConfirmation(confirmed);
-                _forceExit = _shutdown.ForceExit;
-                _mdCloseConfirmed = _shutdown.MdCloseConfirmed;
-                if (confirmed)
+                // WPF 在 OnClosing 返回前处于关闭中状态，直接 Show()/Close() 会抛 InvalidOperationException；
+                // 排到本轮关闭流程结束后再显示窗口并弹出主题化确认框
+                _ = Dispatcher.BeginInvoke(async () =>
                 {
-                    // 此刻窗口仍处于关闭流程中，直接 Close() 会抛
-                    // "窗口关闭期间无法调用 Close"，排到关闭结束后再关
-                    _ = Dispatcher.BeginInvoke(() => Close());
-                }
+                    try
+                    {
+                        if (showBeforePrompt)
+                            ShowFromTray();
+                        var confirmed = await _mdView!.ConfirmDiscardAsync();
+                        _shutdown.CompleteConfirmation(confirmed);
+                        _forceExit = _shutdown.ForceExit;
+                        _mdCloseConfirmed = _shutdown.MdCloseConfirmed;
+                        if (confirmed)
+                            Close();
+                    }
+                    catch (Exception ex)
+                    {
+                        _shutdown.CompleteConfirmation(false);
+                        _forceExit = _shutdown.ForceExit;
+                        _mdCloseConfirmed = _shutdown.MdCloseConfirmed;
+                        AppLog.Error("MainWindow.ConfirmExit", ex);
+                    }
+                });
                 return;
 
             case CloseAction.AllowClose:
@@ -257,7 +333,7 @@ public partial class MainWindow : Window
         }
         if (Views.ThemeDialog.IsOpen)
         {
-            if (IsWindowOrBehindShortcut(e))
+            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
                 e.Handled = true;
             return;
         }
@@ -275,27 +351,40 @@ public partial class MainWindow : Window
         if (DetailOverlay.Visibility == Visibility.Visible || MoveOverlay.Visibility == Visibility.Visible)
             return;
 
-        var mods = Keyboard.Modifiers;
-        if (mods == ModifierKeys.Control)
+        if (TryHandleToolSwitchShortcut(e.Key, Keyboard.Modifiers))
         {
-            if (e.Key is Key.D1 or Key.NumPad1) { SwitchTool(ToolTab.Todo); e.Handled = true; return; }
-            if (e.Key is Key.D2 or Key.NumPad2) { SwitchTool(ToolTab.Md); e.Handled = true; return; }
-            if (e.Key is Key.D3 or Key.NumPad3) { SwitchTool(ToolTab.Launch); e.Handled = true; return; }
-            if (e.Key == Key.Tab)
-            {
-                SwitchTool((ToolTab)(((int)_tab + 1) % 3));
-                e.Handled = true;
-                return;
-            }
-        }
-        else if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Tab)
-        {
-            SwitchTool((ToolTab)(((int)_tab + 2) % 3));
             e.Handled = true;
             return;
         }
 
         TryHandleTodoKey(e);
+    }
+
+    internal bool TryHandleToolSwitchShortcut(Key key, ModifierKeys mods)
+    {
+        if (SettingsOverlay.Visibility == Visibility.Visible ||
+            DetailOverlay.Visibility == Visibility.Visible ||
+            MoveOverlay.Visibility == Visibility.Visible ||
+            Views.ThemeDialog.IsOpen)
+            return false;
+
+        if (mods == ModifierKeys.Control)
+        {
+            if (key is Key.D1 or Key.NumPad1) { SwitchTool(ToolTab.Todo); return true; }
+            if (key is Key.D2 or Key.NumPad2) { SwitchTool(ToolTab.Md); return true; }
+            if (key is Key.D3 or Key.NumPad3) { SwitchTool(ToolTab.Launch); return true; }
+            if (key == Key.Tab)
+            {
+                SwitchTool((ToolTab)(((int)_tab + 1) % 3));
+                return true;
+            }
+        }
+        else if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Tab)
+        {
+            SwitchTool((ToolTab)(((int)_tab + 2) % 3));
+            return true;
+        }
+        return false;
     }
 
     void Window_PreviewTextInput(object sender, TextCompositionEventArgs e)
@@ -350,16 +439,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (IsWindowOrBehindShortcut(e))
+        if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
             e.Handled = true;
     }
 
-    static bool IsWindowOrBehindShortcut(KeyEventArgs e)
+    internal static bool IsWindowOrBehindShortcut(Key key, ModifierKeys mods)
     {
-        var mods = Keyboard.Modifiers;
         if ((mods & ModifierKeys.Control) != 0)
         {
-            return e.Key is Key.S or Key.N or Key.F
+            return key is Key.S or Key.N or Key.F
                 or Key.D1 or Key.D2 or Key.D3
                 or Key.NumPad1 or Key.NumPad2 or Key.NumPad3
                 or Key.Tab;

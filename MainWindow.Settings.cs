@@ -108,7 +108,9 @@ public partial class MainWindow
         SysIntLabelTb.Text = Loc.Get("Shell.SystemIntegrationLabel");
         RemoveIntegrationBtn.Content = Loc.Get("Shell.RemoveIntegrationBtn");
         RemoveIntegrationHintTb.Text = Loc.Get("Shell.RemoveIntegrationHint");
-        SettingsAboutTb.Text = Loc.F("AboutFmt", AppVersion);
+        SettingsAboutTb.Text = AppPaths.IsPortable
+            ? Loc.F("AboutFmt", AppVersion) + " · " + Loc.Get("Shell.PortableBadge")
+            : Loc.F("AboutFmt", AppVersion);
         if (!_checkingUpdates)
             CheckUpdateBtn.Content = Loc.Get("Shell.UpdateBtn");
         UpdateFirstRunGuideText();
@@ -386,10 +388,15 @@ public partial class MainWindow
         FirstRunGuideCard.Visibility = Visibility.Visible;
     }
 
-    internal void DismissFirstRunGuide()
+    internal void DismissFirstRunGuide(bool persist = true)
     {
         if (FirstRunGuideCard != null)
             FirstRunGuideCard.Visibility = Visibility.Collapsed;
+        if (persist && !_settings.FirstRunGuideShown)
+        {
+            _settings.FirstRunGuideShown = true;
+            _settings.Save();
+        }
     }
 
     void UpdateFirstRunGuideText()
@@ -403,7 +410,7 @@ public partial class MainWindow
             : Loc.F("Shell.FirstRunBodyFmt", hk);
     }
 
-    void FirstRunDismissBtn_Click(object sender, RoutedEventArgs e) => DismissFirstRunGuide();
+    void FirstRunDismissBtn_Click(object sender, RoutedEventArgs e) => DismissFirstRunGuide(persist: true);
 
     void SyncMdAssoc()
     {
