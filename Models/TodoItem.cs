@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace TodoApp.Models;
 
 /// <summary>旧版扁平子任务（v2.0 及以前的数据格式，加载时自动迁移为 Children，仅保留用于反序列化）</summary>
@@ -6,6 +8,16 @@ public class SubTask
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Text { get; set; } = "";
     public bool IsDone { get; set; }
+}
+
+/// <summary>待办重复周期（0=不重复，向后兼容缺省 JSON 字段）</summary>
+public enum TodoRecurrence
+{
+    None = 0,
+    Daily = 1,
+    Workdays = 2,
+    Weekly = 3,
+    Monthly = 4,
 }
 
 /// <summary>
@@ -24,6 +36,14 @@ public class TodoItem
     public List<TodoItem> Children { get; set; } = new();
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime? CompletedAt { get; set; }
+
+    /// <summary>重复周期；默认 None，不写入旧版 JSON</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TodoRecurrence Recurrence { get; set; }
+
+    /// <summary>是否已为本次完成生成下一期，防止重复勾选多次派生</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RecurrenceSpawned { get; set; }
 
     /// <summary>旧版数据，加载迁移后置 null（序列化时忽略）</summary>
     public List<SubTask>? SubTasks { get; set; }
