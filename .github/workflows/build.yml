@@ -1,0 +1,47 @@
+name: Build and Test
+
+on:
+  push:
+    branches:
+      - main
+      - optimize
+  pull_request:
+    branches:
+      - main
+      - optimize
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore
+        run: dotnet restore TodoApp.csproj --disable-build-servers
+
+      - name: Build
+        run: dotnet build TodoApp.csproj -c Release --no-restore --disable-build-servers -nologo
+
+      - name: Test
+        run: dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --disable-build-servers --blame-hang-timeout 25s -nologo
+
+      - name: "Publish release artifacts (PublishProfile: FrameworkDependent, SelfContained, SelfContainedFast)"
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "jeffbox-release"
+          & ./scripts/publish.ps1 -OutputDir $outDir
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jeffbox-win-x64
+          path: ${{ runner.temp }}/jeffbox-release
+          if-no-files-found: error
