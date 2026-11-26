@@ -88,11 +88,11 @@ public class ShellTests
     }
 
     [Fact]
-    public void AssemblyVersion_IsFrozenAt106()
+    public void AssemblyVersion_MatchesReleaseVersion()
     {
         var ver = typeof(MainWindow).Assembly.GetName().Version;
         Assert.NotNull(ver);
-        Assert.Equal("1.0.6", $"{ver!.Major}.{ver.Minor}.{ver.Build}");
+        Assert.Equal("1.1.0", $"{ver!.Major}.{ver.Minor}.{ver.Build}");
     }
 
     [Fact]

@@ -4,7 +4,7 @@
 ;   iscc /DSourceDir="C:\path\to\fd" /DOutputDir="C:\path\to\out" installer\JeffBox.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.6"
+  #define MyAppVersion "1.1.0"
 #endif
 #ifndef SourceDir
   #define SourceDir GetEnv("TEMP") + "\jeffbox-publish"

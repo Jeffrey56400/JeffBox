@@ -33,7 +33,7 @@ public partial class MainWindow : Window
     static string AppVersion =>
         typeof(MainWindow).Assembly.GetName().Version is { } v
             ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.0.6";
+            : "1.1.0";
 
     bool _mdCloseConfirmed;
 

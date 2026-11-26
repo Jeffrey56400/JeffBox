@@ -29,10 +29,15 @@ public static class UpdateChecker
     public const string ReleasesPageUrl = "https://github.com/Jeffrey56400/JeffBox/releases";
     public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(10);
 
+    static readonly string UserAgentValue =
+        typeof(UpdateChecker).Assembly.GetName().Version is { } v
+            ? $"JeffBox/{v.Major}.{v.Minor}.{v.Build}"
+            : "JeffBox/1.1.0";
+
     static readonly Lazy<HttpClient> LazyClient = new(() =>
     {
         var client = new HttpClient { Timeout = HttpTimeout };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("JeffBox/1.0.6");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgentValue);
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     });
@@ -166,7 +171,7 @@ public static class UpdateChecker
             var client = httpClient ?? LazyClient.Value;
             using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
             if (!req.Headers.UserAgent.Any())
-                req.Headers.UserAgent.ParseAdd("JeffBox/1.0.6");
+                req.Headers.UserAgent.ParseAdd(UserAgentValue);
             if (!req.Headers.Accept.Any())
                 req.Headers.Accept.ParseAdd("application/vnd.github+json");
 
