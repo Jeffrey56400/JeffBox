@@ -5,7 +5,7 @@ using TodoApp.Models;
 
 namespace TodoApp.Services;
 
-/// <summary>JSON 文件持久化，保存在 %APPDATA%\TodoApp\todos.json（树形结构，含旧数据迁移）</summary>
+/// <summary>JSON 文件持久化，保存在 %APPDATA%\JeffBox\todos.json（树形结构，含旧数据迁移）</summary>
 public static class TodoStorage
 {
     static readonly JsonSerializerOptions JsonOpts = new()

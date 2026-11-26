@@ -17,13 +17,14 @@ using Orientation = System.Windows.Controls.Orientation;
 namespace TodoApp;
 
 /// <summary>
-/// 轻量 Markdown 渲染：标题 / 加粗 / 斜体 / 行内代码 / 代码块 / 无序列表 / 链接 / ![图片](附件名)。
-/// 只渲染这一层小语法，避免引入完整 MD 库的体积和开销。
+/// 轻量 Markdown 渲染：标题 / 加粗 / 斜体 / 删除线 / ==高亮== / 行内代码 / 代码块 / 引用 / 任务列表 /
+/// 有序无序列表（多层）/ 表格 / 分割线 / 链接 / ![图片](附件名) / 脚注（块级定义 + 行内引用）/
+/// 行内与块级数学公式。只渲染这一层小语法，避免引入完整 MD 库的体积和开销。
 /// </summary>
 public static partial class MarkdownLite
 {
     static readonly FontFamily Mono = new("Consolas, Courier New");
-    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*[^*\n]+\*)|(\*[^*\s][^*\n]*\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[^\]\n]+\])|($[^$\n]+$)")]
+    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\*[^*\s][^*\n]*\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
     private static partial Regex InlineToken();
 
     [GeneratedRegex(@"^!\[[^\]]*\]\(([^)]+)\)$")]
@@ -402,6 +403,15 @@ public static void Render(StackPanel host, string md, Func<string, string?> imag
         }
     }
 
+    /// <summary>==高亮== 衬底：固定黄色系（随主题取一档），不入全局调色板</summary>
+    static Brush HighlightBrush()
+    {
+        var hex = Theme.Current == Theme.Dark ? "#6B5A18" : "#FFE58A";
+        var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        b.Freeze();
+        return b;
+    }
+
     static void FillInlines(TextBlock tb, string text)
     {
         var pos = 0;
@@ -421,6 +431,32 @@ public static void Render(StackPanel host, string md, Func<string, string?> imag
             else if (tok.StartsWith('*'))
             {
                 tb.Inlines.Add(new Italic(new Run(tok[1..^1])));
+            }
+            else if (tok.StartsWith("=="))
+            {
+                tb.Inlines.Add(new Run(tok[2..^2]) { Background = HighlightBrush() });
+            }
+            else if (tok.StartsWith("~~"))
+            {
+                tb.Inlines.Add(new Run(tok[2..^2]) { TextDecorations = TextDecorations.Strikethrough });
+            }
+            else if (tok.StartsWith('$'))
+            {
+                tb.Inlines.Add(new Run(tok[1..^1])
+                {
+                    FontFamily = new FontFamily("Cambria Math"),
+                    FontStyle = FontStyles.Italic,
+                });
+            }
+            else if (tok.StartsWith("[^"))
+            {
+                // 脚注引用：上标 + 主题色，对应块级的脚注定义
+                tb.Inlines.Add(new Run(tok[2..^1])
+                {
+                    FontSize = 9.5,
+                    Foreground = Theme.Brush("Accent"),
+                    BaselineAlignment = BaselineAlignment.Superscript,
+                });
             }
             else
             {

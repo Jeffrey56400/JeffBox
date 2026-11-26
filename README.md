@@ -128,10 +128,11 @@ JeffBox/
 
 ## Roadmap
 
-- [ ] Export / import (todo backup, notes batch)
-- [ ] Calendar view for todos
-- [ ] Notes outline sidebar & full-text search
-- [ ] Custom tile icons for the launcher
+- [x] Backup & restore (full-data zip: todos / launcher / settings / attachments)
+- [x] Calendar view for todos
+- [x] Notes outline sidebar + Ctrl+F in-document search
+- [x] Custom tile icons for the launcher
+- [ ] Notes batch export / cross-document full-text search
 
 Feature requests and feedback are welcome in Issues (中文/English).
 

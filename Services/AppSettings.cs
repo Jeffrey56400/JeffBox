@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace TodoApp.Services;
 
-/// <summary>应用设置，保存在 %APPDATA%\TodoApp\settings.json</summary>
+/// <summary>应用设置，保存在 %APPDATA%\JeffBox\settings.json</summary>
 public class AppSettings
 {
     /// <summary>点关闭时是最小化到托盘（true）还是直接退出（false）</summary>

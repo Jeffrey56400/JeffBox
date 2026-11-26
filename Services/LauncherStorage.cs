@@ -33,7 +33,7 @@ public class LauncherData
     public bool SortByCount { get; set; }
 }
 
-/// <summary>快捷启动持久化：%APPDATA%\TodoApp\tools.json（多分类结构，兼容旧版平铺数组）</summary>
+/// <summary>快捷启动持久化：%APPDATA%\JeffBox\tools.json（多分类结构，兼容旧版平铺数组）</summary>
 public static class LauncherStorage
 {
     static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };

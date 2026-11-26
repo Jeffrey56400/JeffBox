@@ -2,7 +2,7 @@ using System.IO;
 
 namespace TodoApp.Services;
 
-/// <summary>待办附件（图片）统一存放在 %APPDATA%\TodoApp\attachments\{todoId}\，随待办删除清理</summary>
+/// <summary>待办附件（图片）统一存放在 %APPDATA%\JeffBox\attachments\{todoId}\，随待办删除清理</summary>
 public static class Attachments
 {
     static string Root =>
