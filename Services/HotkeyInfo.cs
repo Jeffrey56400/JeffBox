@@ -68,8 +68,65 @@ public static class HotkeyInfo
     {
         ["Space"] = Key.Space,
         ["Tab"] = Key.Tab,
+        ["Enter"] = Key.Return,
+        ["Return"] = Key.Return,
+        ["Backspace"] = Key.Back,
+        ["Back"] = Key.Back,
+        ["Ins"] = Key.Insert,
+        ["Insert"] = Key.Insert,
+        ["Del"] = Key.Delete,
+        ["Delete"] = Key.Delete,
+        ["Home"] = Key.Home,
+        ["End"] = Key.End,
+        ["PgUp"] = Key.PageUp,
+        ["PageUp"] = Key.PageUp,
+        ["Prior"] = Key.PageUp,
+        ["PgDn"] = Key.PageDown,
+        ["PageDown"] = Key.PageDown,
+        ["Next"] = Key.PageDown,
+        ["Up"] = Key.Up,
+        ["Down"] = Key.Down,
+        ["Left"] = Key.Left,
+        ["Right"] = Key.Right,
+        ["Pause"] = Key.Pause,
         ["PrtSc"] = Key.PrintScreen,
         ["PrintScreen"] = Key.PrintScreen,
+        ["Num0"] = Key.NumPad0,
+        ["Num1"] = Key.NumPad1,
+        ["Num2"] = Key.NumPad2,
+        ["Num3"] = Key.NumPad3,
+        ["Num4"] = Key.NumPad4,
+        ["Num5"] = Key.NumPad5,
+        ["Num6"] = Key.NumPad6,
+        ["Num7"] = Key.NumPad7,
+        ["Num8"] = Key.NumPad8,
+        ["Num9"] = Key.NumPad9,
+        ["NumPad0"] = Key.NumPad0,
+        ["NumPad1"] = Key.NumPad1,
+        ["NumPad2"] = Key.NumPad2,
+        ["NumPad3"] = Key.NumPad3,
+        ["NumPad4"] = Key.NumPad4,
+        ["NumPad5"] = Key.NumPad5,
+        ["NumPad6"] = Key.NumPad6,
+        ["NumPad7"] = Key.NumPad7,
+        ["NumPad8"] = Key.NumPad8,
+        ["NumPad9"] = Key.NumPad9,
+        ["NumAdd"] = Key.Add,
+        ["Add"] = Key.Add,
+        ["NumPlus"] = Key.Add,
+        ["NumSub"] = Key.Subtract,
+        ["Subtract"] = Key.Subtract,
+        ["NumMinus"] = Key.Subtract,
+        ["Num-"] = Key.Subtract,
+        ["NumMul"] = Key.Multiply,
+        ["Multiply"] = Key.Multiply,
+        ["Num*"] = Key.Multiply,
+        ["NumDiv"] = Key.Divide,
+        ["Divide"] = Key.Divide,
+        ["Num/"] = Key.Divide,
+        ["NumDot"] = Key.Decimal,
+        ["Decimal"] = Key.Decimal,
+        ["Num."] = Key.Decimal,
         ["-"] = Key.OemMinus,
         ["="] = Key.OemPlus,
         ["["] = Key.OemOpenBrackets,
@@ -93,7 +150,7 @@ public static class HotkeyInfo
             if (c is >= '0' and <= '9') { key = (Key)(Key.D0 + c - '0'); return true; }
         }
         if (t.Length >= 2 && (t[0] is 'F' or 'f') &&
-            int.TryParse(t[1..], out var fn) && fn is >= 1 and <= 12)
+            int.TryParse(t[1..], out var fn) && fn is >= 1 and <= 24)
         {
             key = (Key)(Key.F1 + fn - 1);
             return true;
@@ -102,7 +159,12 @@ public static class HotkeyInfo
     }
 
     static bool IsUsableKey(Key k) =>
-        k is (>= Key.A and <= Key.Z) or (>= Key.D0 and <= Key.D9) or (>= Key.F1 and <= Key.F12)
+        k is (>= Key.A and <= Key.Z) or (>= Key.D0 and <= Key.D9) or (>= Key.F1 and <= Key.F24)
+            or (>= Key.NumPad0 and <= Key.NumPad9)
+            or Key.Add or Key.Subtract or Key.Multiply or Key.Divide or Key.Decimal
+            or Key.Up or Key.Down or Key.Left or Key.Right
+            or Key.Home or Key.End or Key.PageUp or Key.PageDown
+            or Key.Insert or Key.Delete or Key.Back or Key.Return or Key.Pause
             or Key.Space or Key.Tab or Key.PrintScreen
             or Key.OemMinus or Key.OemPlus or Key.OemOpenBrackets or Key.OemCloseBrackets
             or Key.OemSemicolon or Key.OemQuotes or Key.OemTilde or Key.OemBackslash
@@ -112,6 +174,18 @@ public static class HotkeyInfo
         k switch
         {
             >= Key.D0 and <= Key.D9 => ((int)(k - Key.D0)).ToString(),
+            >= Key.NumPad0 and <= Key.NumPad9 => "Num" + (int)(k - Key.NumPad0),
+            Key.Add => "NumAdd",
+            Key.Subtract => "NumSub",
+            Key.Multiply => "NumMul",
+            Key.Divide => "NumDiv",
+            Key.Decimal => "NumDot",
+            Key.Return => "Enter",
+            Key.Back => "Backspace",
+            Key.Insert => "Ins",
+            Key.Delete => "Del",
+            Key.PageUp => "PgUp",
+            Key.PageDown => "PgDn",
             Key.Space => "Space",
             Key.Tab => "Tab",
             Key.PrintScreen => "PrtSc",
@@ -150,7 +224,7 @@ public static class HotkeyInfo
         return (true, null);
     }
 
-    static readonly Dictionary<string, (string zh, string en)> Reserved = new()
+    static readonly Dictionary<string, (string zh, string en)> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Alt+F4"] = ("关闭窗口", "close window"),
         ["Alt+Tab"] = ("窗口切换", "switch windows"),
@@ -203,8 +277,19 @@ public static class HotkeyInfo
         try
         {
             foreach (var name in procs)
-                if (Process.GetProcessesByName(name).Length > 0)
-                    return true;
+            {
+                var list = Process.GetProcessesByName(name);
+                try
+                {
+                    if (list.Length > 0)
+                        return true;
+                }
+                finally
+                {
+                    foreach (var p in list)
+                        p.Dispose();
+                }
+            }
         }
         catch { }
         return false;

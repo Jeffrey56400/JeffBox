@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -34,6 +35,9 @@ public partial class HotkeyBox : UserControl
     // 低级键盘钩子
     Native.LowLevelKeyboardProc? _llProc;
     IntPtr _llHook;
+    int _captureGen;
+    readonly HashSet<int> _pressedVks = new();
+    readonly HashSet<int> _swallowedVks = new();
     uint _fgPidBefore;      // 按键分发前的前台进程（响应者取证基准）
     bool _comboPending;     // 本次按下已交给宿主处理（失败时启动取证）
 
@@ -54,6 +58,11 @@ public partial class HotkeyBox : UserControl
     {
         InitializeComponent();
         _responderTimer.Tick += (_, _) => CheckResponder();
+        Unloaded += (_, _) => ForceStopCapture();
+        IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is false) ForceStopCapture();
+        };
     }
 
     public string LabelKey
@@ -62,10 +71,15 @@ public partial class HotkeyBox : UserControl
         set
         {
             _labelKey = value;
-            LabelText.Text = Loc.Get(value);
-            // 主热键标签缩短后，完整含义放悬浮提示
-            LabelText.ToolTip = value == "HotkeyMainLabel" ? Loc.Get("HotkeyPillTip") : null;
+            UpdateLabel();
         }
+    }
+
+    void UpdateLabel()
+    {
+        LabelText.Text = Loc.Get(_labelKey);
+        // 主热键标签缩短后，完整含义放悬浮提示
+        LabelText.ToolTip = _labelKey == "HotkeyMainLabel" ? Loc.Get("HotkeyPillTip") : null;
     }
 
     /// <summary>宿主回填：当前组合与注册结果</summary>
@@ -78,7 +92,7 @@ public partial class HotkeyBox : UserControl
         if (string.IsNullOrEmpty(text))
         {
             StatusText.Text = Loc.Get("HotkeyOffStatus");
-            StatusText.Foreground = Theme.Brush("TextSub");
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
         }
         else if (registered)
         {
@@ -88,13 +102,13 @@ public partial class HotkeyBox : UserControl
         else
         {
             StatusText.Text = HotkeyInfo.ConflictHint(text);
-            StatusText.Foreground = Theme.Brush("Danger");
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
         }
     }
 
     public void RefreshLocale()
     {
-        LabelText.Text = Loc.Get(_labelKey);
+        UpdateLabel();
         OffBtn.Content = Loc.Get("Off");
         if (!Box.IsKeyboardFocused) SetHotkey(Hotkey, _lastRegistered);
         else StatusText.Text = Loc.Get("HotkeyCancelHint");
@@ -108,28 +122,40 @@ public partial class HotkeyBox : UserControl
 
     void Box_FocusChanged(object sender, RoutedEventArgs e)
     {
-        var focused = Box.IsKeyboardFocused;
-        Box.BorderBrush = focused ? Theme.Brush("Accent") : Theme.Brush("Line");
+        var focused = Box.IsKeyboardFocused && IsVisible;
+        Box.SetResourceReference(Border.BorderBrushProperty, focused ? "Accent" : "Line");
         if (focused)
         {
+            _comboPending = false;
+            _responderTimer.Stop();
             InstallHook();
             ComboText.Text = string.IsNullOrEmpty(Hotkey) ? Loc.Get("HotkeyCapture") : Hotkey;
             StatusText.Text = Loc.Get("HotkeyCancelHint");
-            StatusText.Foreground = Theme.Brush("TextSub");
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
         }
         else
         {
             RemoveHook();
-            _responderTimer.Stop();
-            ComboText.Text = string.IsNullOrEmpty(Hotkey) ? Loc.Get("HotkeyCapture") : Hotkey;
+            if (!_comboPending)
+                SetHotkey(Hotkey, _lastRegistered);
         }
+    }
+
+    void ForceStopCapture()
+    {
+        _captureGen++;
+        RemoveHook();
+        _comboPending = false;
+        _responderTimer.Stop();
+        Box.SetResourceReference(Border.BorderBrushProperty, "Line");
+        SetHotkey(Hotkey, _lastRegistered);
     }
 
     // 无钩子时的兜底（正常场景 LL 钩子先处理）
     void Box_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         e.Handled = true;
-        if (_llHook != IntPtr.Zero) return;
+        if (_llHook != IntPtr.Zero || e.IsRepeat) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Escape) { ExitCapture(); return; }
         if (IsModifier(key)) return;
@@ -140,6 +166,21 @@ public partial class HotkeyBox : UserControl
         k is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
             or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.System;
 
+    static bool IsModifierVk(int vk) =>
+        vk is 0x10 or 0x11 or 0x12
+            or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5
+            or 0x5B or 0x5C;
+
+    static ModifierKeys BuildMods(bool ctrl, bool alt, bool shift, bool win)
+    {
+        var mods = ModifierKeys.None;
+        if (ctrl) mods |= ModifierKeys.Control;
+        if (alt) mods |= ModifierKeys.Alt;
+        if (shift) mods |= ModifierKeys.Shift;
+        if (win) mods |= ModifierKeys.Windows;
+        return mods;
+    }
+
     void ExitCapture() => Box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
 
     // ---------- 低级键盘钩子 ----------
@@ -147,6 +188,9 @@ public partial class HotkeyBox : UserControl
     void InstallHook()
     {
         if (_llHook != IntPtr.Zero) return;
+        _captureGen++;
+        _pressedVks.Clear();
+        _swallowedVks.Clear();
         _llProc = HookProc;
         _llHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _llProc,
             Native.GetModuleHandle(null), 0);
@@ -154,6 +198,8 @@ public partial class HotkeyBox : UserControl
 
     void RemoveHook()
     {
+        _pressedVks.Clear();
+        _swallowedVks.Clear();
         if (_llHook == IntPtr.Zero) return;
         Native.UnhookWindowsHookEx(_llHook);
         _llHook = IntPtr.Zero;
@@ -162,55 +208,72 @@ public partial class HotkeyBox : UserControl
 
     IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam)
     {
-        if (code >= 0 && (wParam == (IntPtr)Native.WM_KEYDOWN || wParam == (IntPtr)Native.WM_SYSKEYDOWN))
+        if (code >= 0)
         {
-            var vk = System.Runtime.InteropServices.Marshal.ReadInt32(lParam);
-            var key = KeyInterop.KeyFromVirtualKey(vk);
-            var ctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
-            var alt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
-            var shift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-            var win = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0 ||
-                      (Native.GetAsyncKeyState(0x5C) & 0x8000) != 0;
-            // 分发前记下前台进程——若随后变化，说明有程序响应了这次按键
-            var fg = Native.GetForegroundWindow();
-            uint pidBefore = 0;
-            if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, ref pidBefore);
-
-            // Esc 和与自家其他槽位重复的组合吞掉：前者只退出捕获不关浮层，
-            // 后者避免按键真的触发那个槽（窗口被切走/收起）
-            var swallow = false;
-            if (key == Key.Escape) swallow = true;
-            else if (!IsModifier(key))
+            var msg = wParam.ToInt32();
+            if (msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP)
             {
-                var mods = ModifierKeys.None;
-                if (ctrl) mods |= ModifierKeys.Control;
-                if (alt) mods |= ModifierKeys.Alt;
-                if (shift) mods |= ModifierKeys.Shift;
-                if (win) mods |= ModifierKeys.Windows;
-                var text = HotkeyInfo.Format(mods, key);
-                if (text != null && ShouldSwallow?.Invoke(text) == true) swallow = true;
+                var vk = Marshal.ReadInt32(lParam);
+                _pressedVks.Remove(vk);
+                if (_swallowedVks.Remove(vk))
+                    return (IntPtr)1;
             }
-            // 外部软件占用的组合不吞：放行分发，才能观察"谁响应了按键"取证
-            Dispatcher.BeginInvoke(() => HandleKey(vk, ctrl, alt, shift, win, pidBefore));
-            if (swallow) return (IntPtr)1;
+            else if (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN)
+            {
+                var vk = Marshal.ReadInt32(lParam);
+                // 修饰键与连发不触发 Dispatcher.BeginInvoke，避免长按刷队列
+                if (IsModifierVk(vk))
+                    return Native.CallNextHookEx(_llHook, code, wParam, lParam);
+                if (!_pressedVks.Add(vk))
+                    return _swallowedVks.Contains(vk)
+                        ? (IntPtr)1
+                        : Native.CallNextHookEx(_llHook, code, wParam, lParam);
+
+                var key = KeyInterop.KeyFromVirtualKey(vk);
+                if (IsModifier(key))
+                    return Native.CallNextHookEx(_llHook, code, wParam, lParam);
+
+                var ctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                var alt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                var shift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                var win = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0 ||
+                          (Native.GetAsyncKeyState(0x5C) & 0x8000) != 0;
+                // 分发前记下前台进程——若随后变化，说明有程序响应了这次按键
+                var fg = Native.GetForegroundWindow();
+                uint pidBefore = 0;
+                if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, ref pidBefore);
+
+                // Esc 和与自家其他槽位重复的组合吞掉：前者只退出捕获不关浮层，
+                // 后者避免按键真的触发那个槽（窗口被切走/收起）
+                var swallow = false;
+                if (key == Key.Escape)
+                {
+                    swallow = true;
+                }
+                else
+                {
+                    var text = HotkeyInfo.Format(BuildMods(ctrl, alt, shift, win), key);
+                    if (text != null && ShouldSwallow?.Invoke(text) == true) swallow = true;
+                }
+                if (swallow) _swallowedVks.Add(vk);
+
+                // 外部软件占用的组合不吞：放行分发，才能观察"谁响应了按键"取证
+                var gen = _captureGen;
+                Dispatcher.BeginInvoke(() => HandleKey(gen, vk, ctrl, alt, shift, win, pidBefore));
+                if (swallow) return (IntPtr)1;
+            }
         }
         return Native.CallNextHookEx(_llHook, code, wParam, lParam);
     }
 
-    void HandleKey(int vk, bool ctrl, bool alt, bool shift, bool win, uint pidBefore)
+    void HandleKey(int gen, int vk, bool ctrl, bool alt, bool shift, bool win, uint pidBefore)
     {
-        if (_llHook == IntPtr.Zero) return;
+        if (gen != _captureGen || !IsVisible || !IsLoaded) return;
         var key = KeyInterop.KeyFromVirtualKey(vk);
         if (key == Key.Escape) { ExitCapture(); return; }
         if (IsModifier(key)) return;
 
-        var mods = ModifierKeys.None;
-        if (ctrl) mods |= ModifierKeys.Control;
-        if (alt) mods |= ModifierKeys.Alt;
-        if (shift) mods |= ModifierKeys.Shift;
-        if (win) mods |= ModifierKeys.Windows;
-
-        ApplyCaptured(HotkeyInfo.Format(mods, key), pidBefore);
+        ApplyCaptured(HotkeyInfo.Format(BuildMods(ctrl, alt, shift, win), key), pidBefore);
     }
 
     void ApplyCaptured(string? text, uint pidBefore)
@@ -218,7 +281,7 @@ public partial class HotkeyBox : UserControl
         if (text == null)
         {
             StatusText.Text = Loc.Get("HotkeyBadKey");
-            StatusText.Foreground = Theme.Brush("Danger");
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
             return;
         }
         var (valid, reason) = HotkeyInfo.Validate(text);
@@ -226,12 +289,14 @@ public partial class HotkeyBox : UserControl
         {
             ComboText.Text = text;
             StatusText.Text = reason;
-            StatusText.Foreground = Theme.Brush("Danger");
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
             return;
         }
         var err = Apply?.Invoke(text);
         if (err == null)
         {
+            _comboPending = false;
+            _responderTimer.Stop();
             Hotkey = text;
             _lastRegistered = true;
             ComboText.Text = text;
@@ -245,7 +310,7 @@ public partial class HotkeyBox : UserControl
         ComboText.Text = text;
         _conflictBase = err;
         StatusText.Text = _conflictBase;
-        StatusText.Foreground = Theme.Brush("Danger");
+        StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
         _fgPidBefore = pidBefore;
         _comboPending = true;
         _responderTimer.Stop();
@@ -281,5 +346,10 @@ public partial class HotkeyBox : UserControl
         catch { /* 进程已退出 */ }
     }
 
-    void OffBtn_Click(object sender, RoutedEventArgs e) => Disable?.Invoke();
+    void OffBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _comboPending = false;
+        _responderTimer.Stop();
+        Disable?.Invoke();
+    }
 }
