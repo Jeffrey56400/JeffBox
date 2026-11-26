@@ -31,16 +31,23 @@ public partial class MainWindow
         if (AppPaths.IsSandbox) return;
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
             if (on)
-                key.SetValue(RunValueName, $"\"{Environment.ProcessPath}\" --minimized");
+            {
+                if (string.IsNullOrEmpty(Environment.ProcessPath)) return;
+                App.SetRegistryValueIfChanged(Registry.CurrentUser, RunKeyPath, RunValueName,
+                    $"\"{Environment.ProcessPath}\" --minimized");
+            }
             else
-                key.DeleteValue(RunValueName, false);
+            {
+                using var existing = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+                if (existing?.GetValue(RunValueName) == null) return;
+                using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+                key?.DeleteValue(RunValueName, false);
+            }
         }
         catch
         {
-            _tray?.ShowBalloonTip(2500, Loc.Get("SettingsTitle"), Loc.Get("ImportFailed"),
-                System.Windows.Forms.ToolTipIcon.Warning);
+            ShowTrayWarning(Loc.Get("SettingsTitle"), Loc.Get("ImportFailed"));
         }
     }
 
@@ -78,6 +85,7 @@ public partial class MainWindow
         Title = Loc.Get("AppTitle");
         AppTitleTb.Text = Title;
         MinBtn.ToolTip = Loc.Get("Minimize");
+        MaxBtn.ToolTip = Loc.Get("Shell.MaxBtnTip");
         SettingsBtn.ToolTip = Loc.Get("SettingsTip");
 
         // 设置浮层
@@ -110,15 +118,15 @@ public partial class MainWindow
         // 托盘菜单文本（重建）
         if (_tray != null)
         {
-            _tray.ContextMenuStrip?.Dispose();
-            _tray.ContextMenuStrip = BuildTrayMenu();
+            _tray.ContextMenu = BuildTrayMenu();
+            UpdateTrayText();
         }
 
         LangZh.IsChecked = Loc.Lang == "zh";
         LangEn.IsChecked = Loc.Lang == "en";
         SyncThemeChecks();
 
-        LaunchView.RefreshLocale();
+        _launchView?.RefreshLocale();
 
         UpdateCloseTooltip();
         UpdateHotkeyPill();
@@ -206,7 +214,7 @@ public partial class MainWindow
         _settings.MinimizeToTray = minimizeToTray;
         _settings.Save();
         UpdateCloseTooltip();
-        if (_trayToggleItem != null) _trayToggleItem.Checked = minimizeToTray;
+        if (_trayToggleItem != null) _trayToggleItem.IsChecked = minimizeToTray;
     }
 
     void AutoStartToggle_Changed(object sender, RoutedEventArgs e)
@@ -237,35 +245,32 @@ public partial class MainWindow
         try
         {
             var exe = Environment.ProcessPath;
-            using (var pid = Registry.CurrentUser.CreateSubKey(@"Software\Classes\JeffBox.Markdown"))
-            {
-                pid.SetValue("", "Toolbox Markdown Document");
-                pid.CreateSubKey("shell\\open\\command").SetValue("", "\"" + exe + "\" \"%1\"");
-                pid.CreateSubKey("DefaultIcon").SetValue("", "\"" + exe + "\"");
-            }
+            if (string.IsNullOrEmpty(exe)) return;
+            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown",
+                "", "JeffBox Markdown Document");
+            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown\shell\open\command",
+                "", $"\"{exe}\" \"%1\"");
+            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown\DefaultIcon",
+                "", $"\"{exe}\"");
+
             if (on)
             {
                 foreach (var extName in new[] { ".md", ".markdown" })
                 {
-                    using var ext = Registry.CurrentUser.CreateSubKey("Software\\Classes\\" + extName);
-                    ext.SetValue("", "JeffBox.Markdown");
-                    using var ow = ext.CreateSubKey("OpenWithProgids");
-                    ow.SetValue("JeffBox.Markdown", string.Empty);
-                    try
-                    {
-                        Registry.CurrentUser.DeleteSubKeyTree(
-                            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + extName + "\\UserChoice",
-                            false);
-                    }
-                    catch { }
+                    App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName,
+                        "", "JeffBox.Markdown");
+                    App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName + @"\OpenWithProgids",
+                        "JeffBox.Markdown", string.Empty);
                 }
             }
             else
             {
                 foreach (var extName in new[] { ".md", ".markdown" })
                 {
-                    using var ext = Registry.CurrentUser.OpenSubKey("Software\\Classes\\" + extName, true);
-                    if (ext?.GetValue("") as string == "JeffBox.Markdown") ext.SetValue("", "");
+                    using var ro = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: false);
+                    if (ro?.GetValue("") as string != "JeffBox.Markdown") continue;
+                    using var rw = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: true);
+                    rw?.SetValue("", "");
                 }
             }
         }
