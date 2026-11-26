@@ -6,14 +6,6 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
-    static readonly Dictionary<string, (uint Mods, uint Vk)> Hotkeys = new()
-    {
-        ["Ctrl+Alt+T"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x54),
-        ["Ctrl+Alt+D"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x44),
-        ["Ctrl+Alt+J"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x4A),
-        ["Alt+Q"] = (Native.MOD_ALT | Native.MOD_NOREPEAT, 0x51),
-    };
-
     const int WM_HOTKEY = 0x0312;
 
     IntPtr _hwnd;
@@ -71,7 +63,11 @@ public partial class MainWindow
     /// 最小化的窗口 IsVisible 仍是 true，必须一并视作"未呼出"，否则同页热键会把它藏掉而不是还原</summary>
     void SummonTool(ToolTab tab)
     {
-        if (!IsVisible || WindowState == WindowState.Minimized) { ShowFromTray(); SwitchTool(tab); }
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            SwitchTool(tab);
+            ShowFromTray();
+        }
         else if (tab == _tab) Hide();
         else SwitchTool(tab);
         // 热键呼出意味着用户要立刻用工具，浮层不应挡着
@@ -143,9 +139,8 @@ public partial class MainWindow
         foreach (HkSlot s in Enum.GetValues<HkSlot>())
             RegisterSlot(s);
         var main = SlotText(HkSlot.Main);
-        if (!_slotOk[(int)HkSlot.Main] && !string.IsNullOrEmpty(main) && _tray != null)
-            _tray.ShowBalloonTip(3000, Loc.Get("HotkeyFailTitle"),
-                HotkeyInfo.ConflictHint(main), System.Windows.Forms.ToolTipIcon.Warning);
+        if (!_slotOk[(int)HkSlot.Main] && !string.IsNullOrEmpty(main))
+            ShowTrayWarning(Loc.Get("HotkeyFailTitle"), HotkeyInfo.ConflictHint(main));
         RefreshHotkeyUi();
         SyncHotkeyChecks();
     }
@@ -188,9 +183,8 @@ public partial class MainWindow
         SyncHotkeyChecks();
 
         var reason = HotkeyInfo.ConflictHint(text);
-        if (s == HkSlot.Main && _tray != null)
-            _tray.ShowBalloonTip(3000, Loc.Get("HotkeyFailTitle"),
-                reason, System.Windows.Forms.ToolTipIcon.Warning);
+        if (s == HkSlot.Main)
+            ShowTrayWarning(Loc.Get("HotkeyFailTitle"), reason);
         return reason;
     }
 
