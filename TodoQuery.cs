@@ -249,4 +249,139 @@ public static class TodoQuery
         TodoRecurrence.Monthly => Loc.Get("Todo.RecurrenceMonthly"),
         _ => Loc.Get("Todo.RecurrenceNone"),
     };
+
+    /// <summary>
+    /// 计算下一次需要唤醒提醒计时器的时间点（null 表示无需计时：无截止任务或窗口不可见且无待触发提醒）。
+    /// windowVisible=true 时同时考虑可见胶囊的逾期切换和跨零点相对日期刷新。
+    /// </summary>
+    public static DateTime? ComputeNextReminderWake(
+        IEnumerable<TodoItem> roots,
+        IReadOnlySet<Guid> notified,
+        DateTime now,
+        bool windowVisible)
+    {
+        DateTime? nextWake = null;
+        bool anyWithDue = false;
+
+        void Scan(IReadOnlyList<TodoItem> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var item = list[i];
+                if (item.DueAt is DateTime due)
+                {
+                    anyWithDue = true;
+                    if (!item.IsDone)
+                    {
+                        if (item.Remind && !notified.Contains(item.Id))
+                        {
+                            if (nextWake == null || due < nextWake.Value)
+                                nextWake = due;
+                        }
+                        else if (windowVisible && due >= now)
+                        {
+                            // IsOverdue 严格判断 d < DateTime.Now，到点后延后 50ms 触发胶囊变红
+                            var overdueAt = due.AddMilliseconds(50);
+                            if (nextWake == null || overdueAt < nextWake.Value)
+                                nextWake = overdueAt;
+                        }
+                    }
+                }
+                if (item.Children is { Count: > 0 } children)
+                    Scan(children);
+            }
+        }
+
+        if (roots is IReadOnlyList<TodoItem> rootList)
+        {
+            Scan(rootList);
+        }
+        else
+        {
+            foreach (var r in roots)
+            {
+                if (r.DueAt is DateTime due)
+                {
+                    anyWithDue = true;
+                    if (!r.IsDone)
+                    {
+                        if (r.Remind && !notified.Contains(r.Id))
+                        {
+                            if (nextWake == null || due < nextWake.Value)
+                                nextWake = due;
+                        }
+                        else if (windowVisible && due >= now)
+                        {
+                            var overdueAt = due.AddMilliseconds(50);
+                            if (nextWake == null || overdueAt < nextWake.Value)
+                                nextWake = overdueAt;
+                        }
+                    }
+                }
+                if (r.Children is { Count: > 0 } children)
+                    Scan(children);
+            }
+        }
+
+        if (!anyWithDue) return null;
+        if (!windowVisible) return nextWake;
+
+        var midnight = now.Date.AddDays(1).AddSeconds(1);
+        return nextWake == null || midnight < nextWake.Value ? midnight : nextWake;
+    }
+
+    public static (TodoStatusFilter Status, TodoQuickFilter Quick) ParseTodoFilter(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return (TodoStatusFilter.All, TodoQuickFilter.None);
+
+        var status = TodoStatusFilter.All;
+        var quick = TodoQuickFilter.None;
+        foreach (var part in value.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            switch (part.ToLowerInvariant())
+            {
+                case "all": status = TodoStatusFilter.All; break;
+                case "active": status = TodoStatusFilter.Active; break;
+                case "done": status = TodoStatusFilter.Done; break;
+                case "today": quick = TodoQuickFilter.Today; break;
+                case "overdue": quick = TodoQuickFilter.Overdue; break;
+            }
+        }
+        return (status, quick);
+    }
+
+    public static string FormatTodoFilter(TodoStatusFilter status, TodoQuickFilter quick)
+    {
+        var s = status switch
+        {
+            TodoStatusFilter.Active => "active",
+            TodoStatusFilter.Done => "done",
+            _ => "all",
+        };
+        var q = quick switch
+        {
+            TodoQuickFilter.Today => "today",
+            TodoQuickFilter.Overdue => "overdue",
+            _ => null,
+        };
+        if (q == null) return s;
+        return status == TodoStatusFilter.All ? q : $"{s}+{q}";
+    }
+
+    public static TodoSortMode ParseTodoSort(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "priority" => TodoSortMode.Priority,
+        "due" or "dueat" => TodoSortMode.DueAt,
+        "created" or "createdat" => TodoSortMode.CreatedAt,
+        _ => TodoSortMode.Manual,
+    };
+
+    public static string FormatTodoSort(TodoSortMode sort) => sort switch
+    {
+        TodoSortMode.Priority => "priority",
+        TodoSortMode.DueAt => "due",
+        TodoSortMode.CreatedAt => "created",
+        _ => "manual",
+    };
 }

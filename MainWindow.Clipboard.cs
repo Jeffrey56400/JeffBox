@@ -54,9 +54,10 @@ public partial class MainWindow
             if (TryPasteClipboardImage(box, id))
                 e.CancelCommand(); // 已按图片插入，拦下默认的文本/格式粘贴
         }
-        catch
+        catch (Exception ex)
         {
             // 剪贴板异常时放行默认粘贴
+            AppLog.Warn("Todo.Clipboard.OnNotesPaste", "Clipboard paste error", ex);
         }
     }
 
@@ -76,9 +77,10 @@ public partial class MainWindow
                 return;
             }
         }
-        catch
+        catch (Exception ex)
         {
             // 剪贴板被其他进程占用等 COM 异常：放行默认粘贴，不让应用崩溃
+            AppLog.Warn("Todo.Clipboard.PreviewKeyDown", "Clipboard image check error", ex);
         }
         e.Handled = true;
         try
@@ -92,7 +94,10 @@ public partial class MainWindow
                 box.CaretIndex = caret + txt.Length;
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Todo.Clipboard.PasteText", "Clipboard text paste error", ex);
+        }
     }
 
     /// <summary>尝试把剪贴板内容作为图片插入；返回 false 表示剪贴板里没有图片，走文本粘贴</summary>
@@ -119,7 +124,10 @@ public partial class MainWindow
                             }
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("Todo.Clipboard.Png", $"Failed reading clipboard {fmt}", ex);
+                    }
                 }
             }
         }
@@ -229,8 +237,9 @@ public partial class MainWindow
 
             return (Attachments.AddCopyBytes(todoId, ms.ToArray(), ".png"), blank);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Todo.Clipboard.SaveBitmap", $"Failed saving clipboard bitmap for {todoId}", ex);
             return (null, true);
         }
     }
