@@ -12,6 +12,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Version>1.0.6</Version>
     <Product>JeffBox</Product>
+    <SatelliteResourceLanguages>en;zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

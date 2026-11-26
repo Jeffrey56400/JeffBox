@@ -161,7 +161,7 @@ public partial class MainWindow : Window
     {
         if (!_suppressSaveOnClose)
         {
-            Save();
+            FlushTodoOnClose();
             _settings.Save();
         }
         DisposeTray();
