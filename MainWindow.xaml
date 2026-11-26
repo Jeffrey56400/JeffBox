@@ -779,19 +779,7 @@
         </DataTemplate>
 
         <!-- ============ 待办卡片共享右键菜单（复用 App.xaml 主题样式） ============ -->
-        <ContextMenu x:Key="TodoCardContextMenu" x:Shared="True">
-            <ContextMenu.Resources>
-                <Style TargetType="Separator">
-                    <Setter Property="Template">
-                        <Setter.Value>
-                            <ControlTemplate TargetType="Separator">
-                                <Border Height="1" Background="{DynamicResource Line}" Margin="8,4" />
-                            </ControlTemplate>
-                        </Setter.Value>
-                    </Setter>
-                </Style>
-            </ContextMenu.Resources>
-        </ContextMenu>
+        <ContextMenu x:Key="TodoCardContextMenu" x:Shared="True" />
 
         <!-- ============ 待办卡片模板（递归：子任务复用同一模板；单实例 PreviewPopup 移出至列表级） ============ -->
         <DataTemplate x:Key="TodoCard" DataType="{x:Type local:TodoViewModel}">
