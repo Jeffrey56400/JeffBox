@@ -2,7 +2,7 @@
 
 **[中文说明](README.zh-CN.md)**
 
-> A 450 KB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
+> A ~2.2 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
 
 ![.NET 9](https://img.shields.io/badge/.NET-9-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
@@ -16,91 +16,110 @@
 
 ## Why JeffBox
 
-- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, ~450 KB as a single-file publish.
-- **Your data never leaves your PC.** Everything is stored in `%APPDATA%\JeffBox`. No account, no cloud sync, no telemetry.
-- **Always one hotkey away.** Tray-resident with four global hotkey slots — one master hotkey to summon the window, plus one direct hotkey for each tool (Todo / Notes / Launcher).
-- **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized.
-- **Dark / light themes + English / 简体中文 UI**, polished with rounded cards, overlay scrollbars and smooth animations.
+- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **2.17 MB** as a Framework-Dependent single-file publish.
+- **Your data never leaves your PC.** Stored locally in `%APPDATA%\JeffBox` (or `<exe-dir>\data\` in **portable mode**). No account, no cloud sync, no telemetry, no auto-update.
+- **Always one hotkey away.** Tray-resident with four global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher) using occlusion-aware Z-order detection.
+- **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized; idle private memory is **28.75 MB** (`FrameworkDependent`).
+- **Dark / light themes + English / 简体中文 UI**, WCAG-checked contrast, rounded cards, overlay scrollbars and smooth animations.
 
 ## Features
 
 ### ✅ Todo
 
-- Task tree: unlimited nesting of subtasks, expanded by default, collapse/expand-all in one click
-- Priority (none/low/med/high with color bars), due dates, in-app reminders with **snooze** (15m / 1h / tomorrow)
-- **Recurring tasks**: daily, weekdays, weekly, or monthly — automatically creates the next occurrence on completion
-- Markdown-lite details with `Ctrl+V` image paste (blank-clipboard detection included)
-- **Search, sort & quick filters**: real-time `Ctrl+F` keyword search (titles & details), "Today" / "Overdue" chips, and sorting by manual / priority / due date / created time
+- Task tree: unlimited nesting of subtasks, persisted collapse/expand state, collapse/expand-all in one click
+- Priority (none/low/med/high with color bars), due dates, in-app reminders with **snooze** (15m / 1h / tomorrow) and tray notification click-to-open even while minimized
+- **Recurring tasks**: daily, weekdays, weekly, or monthly — automatically creates the next occurrence on completion (preserving attachments)
+- Markdown-lite details with `Ctrl+V` image paste (blank-clipboard & DIB alpha-loss detection included)
+- **Search, sort & quick filters**: real-time `Ctrl+F` keyword search (titles & details), "Today" / "Overdue" chips, sorting by manual / priority / due date / created time, persisted filter/sort/calendar state
 - **Calendar view**: monthly grid with inline task check-off and "+ New on this day" quick add
 - Card context menu (priority, recurrence, move to parent / promote to root), sibling drag-to-reorder, **5-second undo toast** on delete, and full keyboard workflow (`↑/↓/Space/Enter/Delete/Ctrl+N`)
 - UI-virtualized list with single shared on-hover async image preview and tray pending-task counter tooltip
 
 ### 📝 Notes (Markdown)
 
-- Typora-style: edit ⇄ preview toggled in the same pane, plus **split-screen live preview** on wide windows and **edit ⇄ preview scroll sync**
-- Double-click a `.md` file to open it with JeffBox (optional file association, reversible)
+- Typora-style: edit ⇄ preview toggled in the same pane, plus **split-screen live preview** on wide windows and **edit ⇄ preview scroll sync** (state persisted)
+- Optional `.md` / `.markdown` double-click file association (off by default on fresh installs; toggle in Settings, paths self-heal on move/rename)
 - Full syntax: headings, tables, code blocks (with horizontal scrolling), quotes, task lists, nested lists, `~~strikethrough~~`, `==highlight==`, footnotes, inline & block math
 - Single-pass parser + **virtualized block preview** (`VirtualizingStackPanel`) with $O(1)$ outline jumping (no block-count cap); `>2 MB` files open in lightweight read-only preview without loading full text into the editor
 - **Preview search & copy**: `Ctrl+F` search in preview mode (including `>2 MB` read-only files) and selectable/copyable text across blocks
-- **Encoding-aware & safe**: detects and preserves original encoding & BOM (UTF-8 w/ or w/o BOM / GB18030) with atomic writes, auto-saved unsaved draft recovery, external-change detection banner, and clipboard image paste saved to sibling `assets/`
-- **Export & batch search**: export single notes to HTML (light/dark inline CSS & Base64 images) or Print / PDF (`FlowDocument`), recursive folder batch HTML export, and on-demand cross-document full-text search (`Ctrl+Shift+F`)
+- **Encoding-aware & safe**: detects and preserves original encoding & BOM (UTF-8 w/ or w/o BOM / GB18030) with atomic writes, auto-saved unsaved draft recovery (with startup prompt & 30-day stale draft cleanup), external-change detection banner (pauses watcher when hidden), clipboard image paste to sibling `assets/`, and manual **Clean Images** (moves unreferenced `assets/` images to the Recycle Bin)
+- **Export & batch search**: export single notes to HTML (light/dark inline CSS & Base64 images) or Print / PDF (`FlowDocument`), recursive folder batch HTML export, and bounded cross-document full-text search (`Ctrl+Shift+F`, up to 2,000 files / 64 MB)
 
 ### ⚡ Launcher
 
-- Tile wall: **single click to launch**, asynchronous background icon extraction (keeps UI responsive even with unreachable UNC/network paths), custom icons + **"reset to default icon"**
+- Tile wall: **single click to launch**, asynchronous background icon extraction (bounded on-demand STA pool with 60s idle reclamation, keeps UI responsive even with unreachable UNC paths), custom icons + **"reset to default icon"**
+- **Auto-hide & `Ctrl`-keep**: hides window to tray after launching an app by default (toggle in Settings → Launcher); **hold `Ctrl`** while clicking or pressing `Enter` to keep the window open for launching multiple items
 - **Cross-category fuzzy & Pinyin search**: start typing right away to match names/paths/Chinese Pinyin initials, `↑↓` select, `Enter` launch, `Esc` clear
 - **Rich targets**: apps, shortcuts, files, folders, websites (`https://`), custom protocols (`ms-settings:`), and `PATH` commands, with optional arguments & working directory
-- **Drag & drop to add**, **category tabs** (`＋` to create, right-click to rename/sort/delete, drag tiles onto tabs to move), and drag-to-reorder or auto-sort by **launch frequency**
-- Remembers the last tab and sort mode; migrates legacy flat data automatically
+- **Drag & drop to add**, **category tabs** (`＋` to create, right-click to rename/sort/delete, drag tiles onto tabs to move), and drag-to-reorder or auto-sort by **launch frequency** (incremented only after launch succeeds)
 
 ### Global
 
-- Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, switchable to "exit on close"), optional auto-start, named-pipe single-instance IPC (supports opening multiple files in sequence), lazy-loaded tool views
-- **Fully customizable hotkeys**: click the box and just press the combo. On failure, three-layer conflict diagnosis — a knowledge base of common defaults (WeChat/QQ/DingTalk/NetEase/Snipaste…), **live response forensics** (names the app that actually reacted to your keypress), then generic guidance. Reserved combos (Alt+F4 etc.) are blocked up front
-- Date picker with **year/month 3×3 quick-jump grid**, queued theme-aware dialogs (`ThemeDialog`), dynamic theme switching, and rotating `crash.log` diagnostics
-- Window state memory: position/size/maximized, multi-monitor safe
-- **Open where your mouse is**: summon the window by hotkey, tray icon or shortcut and it appears on the mouse's monitor (centered) or right beside the cursor — configurable in Settings, off by default
-- Recently-opened documents list in Notes and pre-validated full ZIP backup/restore
+- Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, single-click toggle matching master hotkey rules, double-click to open, tool tab shortcuts & Settings in menu, switchable to "exit on close"), optional auto-start, named-pipe single-instance IPC, lazy-loaded tool views
+- **Fully customizable hotkeys**: click the box and press any combo. Four slots (master summon + Todo / Notes / Launcher direct hotkeys) with three-layer conflict diagnosis (common defaults KB, **live response forensics**, and reserved-combo blocking)
+- **Portable mode, manual update check & clean unregistration**: supports `JeffBox.portable` / `data\` folder beside the exe, user-initiated **Check for updates** in Settings → About, and **Remove integration** / `JeffBox.exe --unregister`
+- Date picker with **year/month 3×3 quick-jump grid**, queued theme-aware dialogs (`ThemeDialog`), dynamic theme switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
+- Multi-monitor & mixed-DPI safe window positioning, "open where your mouse is" (`remember` / `screen` / `near`), and pre-validated full ZIP backup/restore
 
 ## Getting started
 
-**Option 1 — grab a release**
+**Option 1 — grab a release (or installer)**
 
-Two builds are published for every release:
+Three single-file builds are defined in `Properties/PublishProfiles/` (recommended build first):
 
-- **`JeffBox-SelfContained.exe`** (163 MB) — recommended for most users: bundles the .NET runtime, nothing to install, just download and run
-- **`JeffBox.exe`** (455 KB) — lightweight build, requires .NET Desktop Runtime 9.x (most Windows 10/11 machines already have it or will be prompted once)
+| Profile | Artifact | Size | Idle Private RAM (`t=10s`) | Cold Start Median (5 runs) | Notes |
+|---|---|---:|---:|---:|---|
+| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **2.17 MB** (`2,270,346 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
+| **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 138.83 MB (`145,573,546 B`) | 32.30 MB | 519 ms | Uncompressed single-file with bundled .NET 9 runtime. Nearly matches FD memory & warm-cache speed without runtime install. |
+| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.30 MB (`65,326,080 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
 
-**Option 2 — build from source**
+*Benchmarked on Windows 11 x64 (`JEFFBOX_DATA` sandbox, 5 cold runs to `WaitForInputIdle`, `FD` runs: `1079.0 / 501.1 / 495.3 / 523.4 / 508.1 ms`; `SCFast` runs: `1836.7 / 494.8 / 523.1 / 518.9 / 507.2 ms`; `SC` runs: `2107.4 / 1423.5 / 1384.3 / 1321.3 / 1316.2 ms`).*
 
-```bash
+- **Recommended (`JeffBox.exe`)**: Requires .NET Desktop Runtime 9.x (Windows 10/11 prompts once if missing, or install via the setup script below).
+- **Installer (`installer/JeffBox.iss`)**: Inno Setup script that installs `FrameworkDependent` `JeffBox.exe` to `%LOCALAPPDATA%\Programs\JeffBox`, adds Start Menu shortcuts, offers an optional prompt to open the .NET 9 Desktop Runtime download page if missing, and runs `JeffBox.exe --unregister` on uninstall to remove registry entries.
+- **Checksums**: Release outputs produced by `scripts/publish.ps1` include `SHA256SUMS.txt` for verifying binaries.
+
+**Option 2 — build & publish from source**
+
+```powershell
 git clone https://github.com/Jeffrey56400/JeffBox.git
 cd JeffBox
 
-# run for debugging
+# Run for debugging
 dotnet run
 
-# publish a single-file exe (~450 KB)
-dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
+# Run unit tests
+dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj
+
+# Publish single-file exe with PublishProfile
+dotnet publish TodoApp.csproj -p:PublishProfile=FrameworkDependent -o out/fd
+dotnet publish TodoApp.csproj -p:PublishProfile=SelfContained -o out/sc
+dotnet publish TodoApp.csproj -p:PublishProfile=SelfContainedFast -o out/sc-fast
+
+# Or publish all 3 profiles + SHA256SUMS.txt (defaults to $env:TEMP\jeffbox-publish)
+./scripts/publish.ps1
 ```
 
 Requires .NET SDK 9.0+, Windows 10 1809+.
 
-## Default shortcuts
+## Default shortcuts & summon rules
 
 | Action | Default | Notes |
 | --- | --- | --- |
-| Show / hide window | `Ctrl+Alt+T` | Master hotkey, fully customizable |
-| Direct to Todo / Notes / Launcher | unbound | Press any combo in Settings, e.g. `Ctrl+Alt+D` |
+| Show / hide window | `Ctrl+Alt+T` | Master hotkey: brings to front if hidden, minimized, unfocused, or ≥25% occluded; hides to tray if unobstructed in front |
+| Direct to Todo / Notes / Launcher | unbound | Set in Settings: brings window & tab to front if not in front; switches tab if on another tab; hides to tray if already in front on same tab |
+| Switch tool tabs (in window) | `Ctrl+1 / Ctrl+2 / Ctrl+3` or `Ctrl+Tab` | Switches between Todo / Notes / Launcher |
 | Todo: search / new / navigate / toggle / open / delete | `Ctrl+F / Ctrl+N / ↑↓ / Space / Enter / Del` | |
 | Notes: new / open / save / edit⇄preview / find / cross-doc search | `Ctrl+N / O / S / E / F / Shift+F` | `Ctrl+F` also works in preview mode |
-| Launcher: search / select / launch / edit / delete | type to search / `↑↓` / `Enter` / `F2` / `Del` | single click launches; `Esc` clears search |
+| Launcher: search / select / launch / keep open / edit / delete | type to search / `↑↓` / `Enter` / `Ctrl+Click` or `Ctrl+Enter` / `F2` / `Del` | Single click launches & hides by default; hold `Ctrl` to keep window open; `Esc` clears search |
 
-## Data & privacy
+## Data, privacy & portable mode
 
-- All data lives in `%APPDATA%\JeffBox` (`todos.json` / `tools.json` / `settings.json` / `attachments\`). Delete that folder to wipe everything.
-- No network calls, no telemetry, no auto-update. The only outbound behavior is opening links you click.
-- Saves are atomic (temp file + replace); corrupt files get a `.corrupt-*` backup and writes are halted instead of overwriting.
+- **Default storage**: Data lives in `%APPDATA%\JeffBox` (`todos.json` / `tools.json` / `settings.json` / `attachments\`). On fresh install (`settings.json` absent), UI language follows Windows UI language (`zh*` → Simplified Chinese, others → English) and `.md` file association defaults to **off**.
+- **Portable mode**: Place an empty `JeffBox.portable` file or a `data\` folder in the same directory as `JeffBox.exe`. JeffBox will store all data in `<exe-dir>\data\`, skip legacy `TodoApp` migration, and display a **Portable mode** badge in Settings → About. (`JEFFBOX_DATA` env var overrides both for isolated sandboxes.)
+- **No background network calls**: Zero telemetry, no auto-update. The only network request besides links you open is clicking **Check for updates** in Settings → About (queries GitHub Releases once with a 10-second timeout).
+- **System integration & removal**: Enabled auto-start, `.md` association, and "Open With" `HKCU` registry entries self-heal on startup if you move or rename `JeffBox.exe`. Click **Remove integration** in Settings or run `JeffBox.exe --unregister` to remove all `HKCU` integration entries without deleting data.
+- **Corruption guard**: Saves are atomic (`temp + replace`); corrupt files keep up to 5 rotating `.corrupt-*` backups per file and enter read-only protection until you confirm a reset, avoiding silent overwrites.
 
 ## Project layout
 
@@ -110,33 +129,39 @@ JeffBox/
 ├── TodoViewModel.cs / TodoQuery.cs         # todo-tree viewmodel + testable pure search/filter/sort logic
 ├── TodoPreviewLoader.cs                    # shared async hover image preview loader with LRU cache
 ├── MarkdownLite.cs                         # single-pass Markdown parser & dynamic-theme element factory
-├── Models/TodoItem.cs                      # task-tree model (recurrence + legacy format auto-migration)
+├── Models/TodoItem.cs                      # task-tree model (recurrence, collapsed state & legacy migration)
+├── Properties/PublishProfiles/             # FrameworkDependent, SelfContained, SelfContainedFast pubxml
 ├── Services/
-│   ├── AtomicFile.cs / JsonContext.cs      # temp+replace atomic writes & System.Text.Json source generators
-│   ├── TodoStorage.cs / LauncherStorage.cs # debounced async persistence, corruption guard (.corrupt-*)
-│   ├── AppSettings.cs / AppPaths.cs        # shared settings singleton, sandbox isolation & legacy migration
-│   ├── AppLog.cs / DataBackup.cs           # rotating crash.log diagnostics & pre-validated ZIP backup/restore
+│   ├── AtomicFile.cs / JsonContext.cs      # temp+replace atomic writes, stale .tmp cleanup & STJ source gen
+│   ├── TodoStorage.cs / LauncherStorage.cs # debounced async persistence & CorruptBackups guard
+│   ├── AppSettings.cs / AppPaths.cs        # settings singleton, read-only corruption guard, portable & sandbox paths
+│   ├── CorruptBackups.cs / DataBackup.cs   # rotating .corrupt-* (keep 5) & pre-validated ZIP backup/restore
+│   ├── SystemIntegration.cs / UpdateChecker.cs # HKCU self-healing / --unregister & manual GitHub Releases check
+│   ├── ShutdownCoordinator.cs / WindowZOrder.cs # testable close state machine, Z-order summon & multi-DPI bounds
 │   ├── TrayIcon.cs / SingleInstanceIpc.cs  # Win32 Shell_NotifyIconW tray & named-pipe single-instance IPC
-│   ├── Theme.cs / Loc*.cs                  # dynamic theme resources / split i18n dictionaries
-│   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded async STA icon LRU cache
+│   ├── Theme.cs / Loc*.cs                  # dynamic WCAG theme resources / split i18n dictionaries
+│   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded on-demand STA icon LRU cache
 │   ├── Pinyin.cs / LauncherTarget.cs       # zero-dependency GB2312 Pinyin initials & URL/protocol/PATH resolver
-│   ├── Md*.cs                              # Markdown encoding IO, clipboard assets, draft recovery, HTML/PDF export, folder index
-│   └── Attachments.cs                      # todo image attachments (safe filename & orphan guard)
+│   ├── Md*.cs                              # Markdown encoding IO, draft recovery, assets Recycle Bin cleaner, HTML/PDF export, bounded folder index
+│   └── Attachments.cs                      # todo image attachments (safe filename & orphan cleanup)
 ├── Views/
 │   ├── MdToolView.* / MdBlockHost.cs / MdPreviewSelection.cs  # notes: virtualized blocks, split preview, cross-block copy
 │   ├── LaunchToolView.*                    # launcher: tiles, fuzzy/Pinyin search, drag sorting, category tabs
 │   ├── DateField.* / HotkeyBox.*           # date picker (year/month 3x3 jump) & LL-hook hotkey capture box
 │   └── ThemeDialog.cs                      # queued theme-aware modal dialogs
+├── scripts/publish.ps1                     # builds FD / SC / SCFast into parameterized dir (default $env:TEMP) + SHA256SUMS.txt
+├── installer/JeffBox.iss                   # Inno Setup per-user installer (%LOCALAPPDATA%\Programs\JeffBox, --unregister)
+├── .github/workflows/build.yml             # GitHub Actions CI: build, test & PublishProfile artifact upload
 └── tests/JeffBox.Tests/                    # xUnit regression suite (sandbox-isolated via JEFFBOX_DATA)
 ```
 
 ## Technical highlights
 
-- **Single-pass Markdown & virtualized blocks** — `MarkdownLite.Parse()` scans lines via `ReadOnlySpan<char>` once to build both the block stream and outline index; `PreviewList` virtualizes blocks via `VirtualizingStackPanel` + `MdBlockHost` with $O(1)$ outline jumping and no 300/30,000-block limit
+- **Single-pass Markdown & virtualized blocks** — `MarkdownLite.Parse()` scans lines via `ReadOnlySpan<char>` once to build both the block stream and outline index; `PreviewList` virtualizes blocks via `VirtualizingStackPanel` + `MdBlockHost` with $O(1)$ outline jumping and no block-count cap
 - **Zero-WinForms native tray & named-pipe IPC** — Win32 `Shell_NotifyIconW` + WPF `ContextMenu` removes the entire WinForms/Drawing dependency, paired with named-pipe single-instance IPC and `AtomicFile` debounced persistence backed by `JsonSerializerContext` source generation
-- **Three-layer hotkey conflict diagnosis** — Windows offers no API to query hotkey ownership, so JeffBox combines a defaults knowledge base (checked against running processes) with **live response forensics**: a low-level keyboard hook snapshots the foreground before dispatch and names the app that reacts to your keypress
+- **Three-layer hotkey conflict diagnosis & occlusion-aware summon** — Windows offers no API to query hotkey ownership, so JeffBox combines a defaults knowledge base (checked against running processes) with **live response forensics**; summoning checks foreground ownership and Z-order occlusion (≥25%) before deciding to bring to front or hide
 - **Zero-package Chinese Pinyin matching** — derives Pinyin initials directly from GB2312 / `zh-CN` code-page ordering (using the BCL code-pages provider) for instant cross-category launcher search
-- **Custom title bar & clipboard defense chain** — WindowChrome maximization compensates with `SM_CXSIZEFRAME + SM_CXPADDEDBORDER`; clipboard paste tries raw PNG first, checks DIB alpha-loss, and warns on blank images
+- **Custom title bar & clipboard defense chain** — WindowChrome maximization compensates with per-monitor `GetSystemMetricsForDpi`; clipboard paste tries raw PNG first, checks DIB alpha-loss, and warns on blank images
 
 ## Roadmap
 
@@ -147,6 +172,7 @@ JeffBox/
 - [x] Notes HTML / PDF export, split-screen preview, batch export & cross-document full-text search
 - [x] Todo search/sort/quick filters, undo delete, snooze & recurring tasks
 - [x] Launcher cross-category fuzzy / Pinyin search & URL/protocol/arguments support
+- [x] Portable mode, Inno Setup installer script, CI workflow, manual update check & `--unregister` cleanup
 
 Feature requests and feedback are welcome in Issues (中文/English).
 
