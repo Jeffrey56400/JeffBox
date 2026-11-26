@@ -276,4 +276,25 @@ public class LauncherTests
             Assert.True(bmp!.IsFrozen);
         });
     }
+
+    [Fact]
+    public async Task IconExtract_ConcurrentTileIcons_AllTargetsReturnFrozenIcons()
+    {
+        using var scope = new LauncherTestScope();
+
+        var targets = new[]
+        {
+            "notepad",
+            @"C:\Windows\System32\calc.exe",
+            "https://www.bilibili.com",
+            "ms-settings:display",
+            @"C:\Windows",
+        };
+        var results = await Task.WhenAll(targets.Select(t => IconExtract.GetTileIconAsync(t, "")));
+        Assert.All(results, bmp =>
+        {
+            Assert.NotNull(bmp);
+            Assert.True(bmp!.IsFrozen);
+        });
+    }
 }

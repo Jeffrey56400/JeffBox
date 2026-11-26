@@ -49,6 +49,29 @@ public static class IconExtract
     private static readonly Dictionary<string, LinkedListNode<(string Key, BitmapSource Icon)>> CacheMap = new(StringComparer.Ordinal);
     private static readonly LinkedList<(string Key, BitmapSource Icon)> CacheLru = new();
 
+    // Shell 系统图像列表冷启动一次性预热锁：避免多 STA worker 首帧并发进 SHGetFileInfo 竞态返回空句柄
+    private static readonly object ShellInitLock = new();
+    private static volatile bool _shellReady;
+
+    private static void EnsureShellInitialized()
+    {
+        if (_shellReady) return;
+        lock (ShellInitLock)
+        {
+            if (_shellReady) return;
+            try
+            {
+                var info = new SHFILEINFO();
+                var res = SHGetFileInfo(".exe", 0u, ref info,
+                    (uint)Marshal.SizeOf<SHFILEINFO>(),
+                    SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+                if (info.hIcon != IntPtr.Zero) DestroyIcon(info.hIcon);
+                if (res != IntPtr.Zero) _shellReady = true;
+            }
+            catch { }
+        }
+    }
+
     public static int CacheCount
     {
         get { lock (CacheLock) return CacheMap.Count; }
@@ -107,6 +130,7 @@ public static class IconExtract
     {
         try
         {
+            EnsureShellInitialized();
             var info = new SHFILEINFO();
             var attrs = folder ? FILE_ATTRIBUTE_DIRECTORY : 0u;
             var flags = SHGFI_ICON | SHGFI_LARGEICON | (folder ? SHGFI_USEFILEATTRIBUTES : 0u);
