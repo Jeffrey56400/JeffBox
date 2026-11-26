@@ -136,9 +136,15 @@ public partial class LaunchToolView : UserControl
     void WarnIfCorruptOnce()
     {
         if (!LauncherStorage.LastLoadFailed || _corruptWarned) return;
-        _corruptWarned = true;
         CorruptBanner.Visibility = Visibility.Visible;
-        Warn(Loc.Get("Launcher.DataCorruptHint"), Loc.Get("Launcher.DataCorruptTitle"));
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_corruptWarned || !IsVisible) return;
+            var win = Window.GetWindow(this);
+            if (win == null || !win.IsVisible) return;
+            _corruptWarned = true;
+            _ = WarnAsync(Loc.Get("Launcher.DataCorruptHint"), Loc.Get("Launcher.DataCorruptTitle"));
+        }, DispatcherPriority.Loaded);
     }
 
     public void RefreshLocale()
@@ -339,6 +345,7 @@ public partial class LaunchToolView : UserControl
 
     void SearchBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (ThemeDialog.IsOpen) return;
         if (e.Key == Key.Down)
         {
             MoveTileSelection(+1);
@@ -386,6 +393,7 @@ public partial class LaunchToolView : UserControl
 
     void LaunchToolView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (ThemeDialog.IsOpen) return;
         if (e.Key != Key.Escape) return;
         if (EditPanel.Visibility == Visibility.Visible)
         {
@@ -402,7 +410,7 @@ public partial class LaunchToolView : UserControl
 
     void LaunchToolView_PreviewTextInput(object sender, TextCompositionEventArgs e)
     {
-        if (EditPanel.Visibility == Visibility.Visible) return;
+        if (ThemeDialog.IsOpen || EditPanel.Visibility == Visibility.Visible) return;
         if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
         if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != 0) return;
         if (string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0])) return;
@@ -507,7 +515,7 @@ public partial class LaunchToolView : UserControl
         if (vm == null) return;
         if (_data.Categories.Count <= 1)
         {
-            Warn(Loc.Get("LaunchLastCat"));
+            await WarnAsync(Loc.Get("LaunchLastCat"));
             return;
         }
         if (vm.Cat.Items.Count > 0)
@@ -730,13 +738,13 @@ public partial class LaunchToolView : UserControl
 
             if (kind is LaunchTargetKind.Empty or LaunchTargetKind.Invalid)
             {
-                Warn(Loc.F("Launcher.InvalidTarget", normalizedPath));
+                await WarnAsync(Loc.F("Launcher.InvalidTarget", normalizedPath));
                 PathBox.Focus();
                 return;
             }
             if (!workDirOk)
             {
-                Warn(Loc.F("Launcher.InvalidWorkDir", rawWorkDir));
+                await WarnAsync(Loc.F("Launcher.InvalidWorkDir", rawWorkDir));
                 WorkDirBox.Focus();
                 return;
             }
@@ -1200,7 +1208,7 @@ public partial class LaunchToolView : UserControl
         catch (Exception ex)
         {
             AppLog.Error("LaunchToolView.Launch", ex);
-            Warn(Loc.Get("ImportFailed") + " · " + vm.Item.Path, Loc.Get("Launcher.LaunchFailedTitle"));
+            await WarnAsync(Loc.Get("ImportFailed") + " · " + vm.Item.Path, Loc.Get("Launcher.LaunchFailedTitle"));
         }
     }
 
@@ -1240,10 +1248,6 @@ public partial class LaunchToolView : UserControl
         }
     }
 
-    void Warn(string msg, string? title = null)
-    {
-        // 等待 controls 合入 ThemeDialog.AlertAsync 后统一改用应用内提示框
-        var win = Window.GetWindow(this) as MainWindow;
-        win?.ShowTrayWarning(string.IsNullOrEmpty(title) ? msg : $"{title}：{msg}");
-    }
+    static Task WarnAsync(string msg, string? title = null) =>
+        ThemeDialog.AlertAsync(title ?? Loc.Get("AppTitle"), msg);
 }
