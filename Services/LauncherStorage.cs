@@ -80,11 +80,33 @@ public static class LauncherStorage
     {
         LastLoadFailed = false;
         var path = FilePath;
+        if (!File.Exists(path)) return NewData();
+
+        string raw;
         try
         {
-            if (!File.Exists(path)) return NewData();
+            raw = AtomicFile.ReadAllTextWithRetry(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return NewData();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 重试后仍无法读取（如被独占锁定/无权限）：进入只读保护，不误标为 .corrupt
+            LastLoadFailed = true;
+            AppLog.Error("LauncherStorage.Load", ex, $"Failed to read {path} after retries");
+            return NewData();
+        }
+        catch (Exception ex)
+        {
+            LastLoadFailed = true;
+            AppLog.Error("LauncherStorage.Load", ex, $"Unexpected read error for {path}");
+            return NewData();
+        }
 
-            var raw = ReadAllTextWithRetry(path);
+        try
+        {
             var trimmed = raw.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
             if (trimmed.Length == 0)
                 throw new JsonException("tools.json is empty");
@@ -119,32 +141,13 @@ public static class LauncherStorage
             }
             return data;
         }
-        catch (Exception ex) when (File.Exists(path))
+        catch (Exception ex)
         {
-            // 文件存在但解析/读取失败：备份原文件为 .corrupt-<时间戳>，进入只读保护，绝不覆盖坏文件
+            // 文件存在且已读出内容但解析失败：备份原文件为 .corrupt-<时间戳>，进入只读保护，绝不覆盖坏文件
             LastLoadFailed = true;
-            App.LogCrash("LauncherStorage.Load", ex);
+            AppLog.Error("LauncherStorage.Load", ex, $"Corrupt launcher data: {path}");
             TryBackupCorrupt(path);
             return NewData();
-        }
-        catch
-        {
-            return NewData();
-        }
-    }
-
-    static string ReadAllTextWithRetry(string path)
-    {
-        for (int attempt = 0; ; attempt++)
-        {
-            try
-            {
-                return File.ReadAllText(path);
-            }
-            catch (IOException) when (attempt < 2 && File.Exists(path))
-            {
-                Thread.Sleep(40);
-            }
         }
     }
 
@@ -155,10 +158,13 @@ public static class LauncherStorage
             var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var backup = path + ".corrupt-" + stamp;
             if (File.Exists(backup))
-                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
-            File.Copy(path, backup, overwrite: true);
+                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..4];
+            File.Copy(path, backup, overwrite: false);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("LauncherStorage.BackupCorrupt", $"Failed creating corrupt backup for {path}", ex);
+        }
     }
 
     static void NormalizeItem(LaunchItem item)
@@ -253,8 +259,14 @@ public static class LauncherStorage
         }
         catch (Exception ex)
         {
-            App.LogCrash("LauncherStorage.Save", ex);
+            AppLog.Error("LauncherStorage.Save", ex);
         }
+    }
+
+    internal static void ResetForTests()
+    {
+        CancelPendingSave();
+        LastLoadFailed = false;
     }
 
     static LauncherData CloneData(LauncherData src)
