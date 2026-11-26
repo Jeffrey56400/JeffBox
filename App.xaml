@@ -4,6 +4,20 @@
     <Application.Resources>
         <ResourceDictionary>
 <FontFamily x:Key="IconFont">Segoe Fluent Icons,Segoe MDL2 Assets</FontFamily>
+<Style x:Key="AppFocusVisual" TargetType="Control">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Control">
+                        <Border Margin="-3" CornerRadius="10" BorderThickness="2"
+                                BorderBrush="{DynamicResource FocusRing}" SnapsToDevicePixels="True"
+                                IsHitTestVisible="False">
+                            <Border CornerRadius="8" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Card}" IsHitTestVisible="False" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 <Style x:Key="SlimScrollBar" TargetType="{x:Type ScrollBar}">
             <Setter Property="Width" Value="7" />
             <Setter Property="Background" Value="Transparent" />
@@ -60,7 +74,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
@@ -86,11 +100,12 @@
         </Style>
 <Style x:Key="AddBtn" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource Accent}" />
-            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Padding" Value="14,7" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -107,7 +122,8 @@
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPress}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Background" Value="#B9C3F5" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentDisabledBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentDisabledFg}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -117,6 +133,7 @@
 <!-- 危险主操作（删除确认等）：红底主按钮 -->
 <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource AddBtn}">
             <Setter Property="Background" Value="{DynamicResource Danger}" />
+            <Setter Property="Foreground" Value="{DynamicResource OnDanger}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -127,13 +144,14 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FF7A7E" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerHover}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#D94A4F" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerPress}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Background" Value="#E8A6A8" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerDisabledBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource DangerDisabledFg}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -146,6 +164,7 @@
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -158,6 +177,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
                             </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
+                                <Setter Property="Opacity" Value="0.65" />
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -167,7 +190,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -178,6 +201,10 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
+                                <Setter Property="Opacity" Value="0.65" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -220,7 +247,7 @@
                                 BorderThickness="1.2" CornerRadius="10" Padding="5" Margin="7">
                             <Border.Effect>
                                 <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270"
-                                                  Opacity="0.18" Color="#3A4160" />
+                                                  Opacity="0.18" Color="{DynamicResource ShadowColor}" />
                             </Border.Effect>
                             <StackPanel IsItemsHost="True"
                                         KeyboardNavigation.DirectionalNavigation="Cycle" />
@@ -281,7 +308,7 @@
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
-                                <Setter Property="Opacity" Value="0.55" />
+                                <Setter Property="Opacity" Value="0.72" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

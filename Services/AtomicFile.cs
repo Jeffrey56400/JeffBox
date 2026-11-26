@@ -12,6 +12,61 @@ public static class AtomicFile
     static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     static readonly int[] CommitRetryDelaysMs = [15, 35, 70];
     static readonly int[] ReadRetryDelaysMs = [30, 60, 100, 150, 200];
+    static readonly TimeSpan DefaultStaleTempMaxAge = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// 清理目录及其子目录下超过指定时长（默认 1 小时）的残留 .*.tmp 临时文件。
+    /// 适用于启动时清扫上次异常中断留下的原子写临时文件。
+    /// </summary>
+    public static int CleanupStaleTempFiles(string rootDir, TimeSpan? maxAge = null)
+    {
+        if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir))
+            return 0;
+
+        var age = maxAge ?? DefaultStaleTempMaxAge;
+        if (age < TimeSpan.Zero) age = TimeSpan.Zero;
+        var cutoffUtc = DateTime.UtcNow - age;
+        var removed = 0;
+
+        try
+        {
+            var opts = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+            };
+            foreach (var file in Directory.EnumerateFiles(rootDir, ".*.tmp", opts))
+            {
+                var name = Path.GetFileName(file);
+                if (!name.StartsWith(".", StringComparison.Ordinal) ||
+                    !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    name.Length <= 5)
+                    continue;
+
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+                    {
+                        File.Delete(file);
+                        removed++;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("AtomicFile.CleanupStaleTemp", $"Failed deleting stale temp file {file}", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("AtomicFile.CleanupStaleTemp", $"Failed enumerating stale temp files under {rootDir}", ex);
+        }
+
+        return removed;
+    }
 
     public static void WriteAllText(string path, string contents, Encoding? encoding = null)
     {

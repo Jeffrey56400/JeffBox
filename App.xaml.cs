@@ -45,6 +45,51 @@ public partial class App : System.Windows.Application
 
     internal static bool SkipStartupForTests;
 
+    internal sealed record StartupOptions(
+        bool StartMinimized,
+        bool Unregister,
+        int WaitPid,
+        IReadOnlyList<string> OpenFiles);
+
+    internal static StartupOptions ParseStartupArgs(string[] args, Func<string, bool>? fileExists = null)
+    {
+        var exists = fileExists ?? File.Exists;
+        bool startMinimized = false;
+        bool unregister = false;
+        int waitPid = 0;
+        var files = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            if (a.Equals("--minimized", StringComparison.OrdinalIgnoreCase))
+            {
+                startMinimized = true;
+                continue;
+            }
+            if (a.Equals("--unregister", StringComparison.OrdinalIgnoreCase))
+            {
+                unregister = true;
+                continue;
+            }
+            if (a.Equals("--wait-pid", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length && int.TryParse(args[i + 1], out var parsed))
+                {
+                    waitPid = parsed;
+                    i++;
+                }
+                continue;
+            }
+            if (a.StartsWith("-")) continue;
+            var ext = Path.GetExtension(a).ToLowerInvariant();
+            if (exists(a) && ext is ".md" or ".markdown" or ".txt")
+                files.Add(Path.GetFullPath(a));
+        }
+
+        return new StartupOptions(startMinimized, unregister, waitPid, files);
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         if (SkipStartupForTests)
@@ -52,6 +97,16 @@ public partial class App : System.Windows.Application
             base.OnStartup(e);
             return;
         }
+
+        var opts = ParseStartupArgs(e.Args);
+        if (opts.Unregister)
+        {
+            try { Services.SystemIntegration.RemoveAllIntegration(); }
+            catch (Exception ex) { LogCrash("Unregister", ex); }
+            Shutdown(0);
+            return;
+        }
+
         Services.AppPaths.EnsureMigrated(); // v1.0 更名 JeffBox：首启迁移旧 TodoApp 数据
 
         Current.DispatcherUnhandledException += (_, ex) =>
@@ -112,33 +167,13 @@ public partial class App : System.Windows.Application
 
         AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
             LogCrash("Domain", ex.ExceptionObject as Exception);
-        try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
+        try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); }
+        catch (Exception ex) { Services.AppLog.Warn("App.Encoding", "Failed registering code pages provider", ex); }
 
-        // 解析命令行：--minimized、--wait-pid <pid>（备份导入重启等待旧进程退出）、以及要打开的 md 文件列表
-        int waitPid = 0;
+        StartMinimized = opts.StartMinimized;
         PendingOpenFiles.Clear();
-        for (int i = 0; i < e.Args.Length; i++)
-        {
-            var a = e.Args[i];
-            if (a.Equals("--minimized", StringComparison.OrdinalIgnoreCase))
-            {
-                StartMinimized = true;
-                continue;
-            }
-            if (a.Equals("--wait-pid", StringComparison.OrdinalIgnoreCase))
-            {
-                if (i + 1 < e.Args.Length && int.TryParse(e.Args[i + 1], out var parsed))
-                {
-                    waitPid = parsed;
-                    i++;
-                }
-                continue;
-            }
-            if (a.StartsWith("-")) continue;
-            var ext = Path.GetExtension(a).ToLowerInvariant();
-            if (File.Exists(a) && ext is ".md" or ".markdown" or ".txt")
-                PendingOpenFiles.Add(Path.GetFullPath(a));
-        }
+        PendingOpenFiles.AddRange(opts.OpenFiles);
+        int waitPid = opts.WaitPid;
 
         if (waitPid > 0)
         {
@@ -174,25 +209,8 @@ public partial class App : System.Windows.Application
 
         Services.Theme.EnsureRegistered(); // 主题画刷必须先于窗口创建注册
 
-        // 把本应用注册进系统"打开方式"列表（仅值变化时写入，不重复刷写注册表）
-        if (!Services.AppPaths.IsSandbox && !string.IsNullOrEmpty(Environment.ProcessPath))
-        {
-            try
-            {
-                var exe = Environment.ProcessPath;
-                SetRegistryValueIfChanged(
-                    Registry.CurrentUser,
-                    @"Software\Classes\Applications\JeffBox.exe\shell\open\command",
-                    null,
-                    $"\"{exe}\" \"%1\"");
-                SetRegistryValueIfChanged(
-                    Registry.CurrentUser,
-                    @"Software\Classes\Applications\JeffBox.exe",
-                    "FriendlyAppName",
-                    "JeffBox");
-            }
-            catch { }
-        }
+        // 把本应用注册进系统"打开方式"列表（仅值变化时写入，沙箱下跳过）
+        Services.SystemIntegration.RegisterOpenWith();
 
         _ipcServer = Services.SingleInstanceIpc.StartServer(SandboxSuffix, files =>
         {
@@ -220,16 +238,8 @@ public partial class App : System.Windows.Application
         }
     }
 
-    internal static void SetRegistryValueIfChanged(RegistryKey root, string subKeyPath, string? name, string value)
-    {
-        using (var existingKey = root.OpenSubKey(subKeyPath, writable: false))
-        {
-            if (existingKey?.GetValue(name) is string cur && string.Equals(cur, value, StringComparison.Ordinal))
-                return;
-        }
-        using var key = root.CreateSubKey(subKeyPath);
-        key.SetValue(name, value);
-    }
+    internal static void SetRegistryValueIfChanged(RegistryKey root, string subKeyPath, string? name, string value) =>
+        Services.SystemIntegration.SetValueIfChanged(root, subKeyPath, name, value);
 
     /// <summary>备份导入重启前主动停掉 IPC 与释放单实例互斥体，确保新实例立刻接管主实例身份</summary>
     public void ReleaseSingleInstanceForRestart()

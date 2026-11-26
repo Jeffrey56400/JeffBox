@@ -19,6 +19,7 @@ using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 using Point = System.Windows.Point;
 using DragDropEffects = System.Windows.DragDropEffects;
 using Brushes = System.Windows.Media.Brushes;
+using Brush = System.Windows.Media.Brush;
 using DataObject = System.Windows.DataObject;
 
 /// <summary>
@@ -72,6 +73,35 @@ public partial class LaunchToolView : UserControl
         public override string ToString() => Name;
     }
 
+    static readonly Brush DarkIconBackingBrush = CreateDarkIconBacking();
+
+    static Brush CreateDarkIconBacking()
+    {
+        var b = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#E8ECF5"));
+        b.Freeze();
+        return b;
+    }
+
+    public static readonly DependencyProperty IsDarkThemeProperty =
+        DependencyProperty.Register(nameof(IsDarkTheme), typeof(bool), typeof(LaunchToolView),
+            new PropertyMetadata(false));
+
+    public bool IsDarkTheme
+    {
+        get => (bool)GetValue(IsDarkThemeProperty);
+        set => SetValue(IsDarkThemeProperty, value);
+    }
+
+    public static readonly DependencyProperty TileIconBackingBrushProperty =
+        DependencyProperty.Register(nameof(TileIconBackingBrush), typeof(Brush), typeof(LaunchToolView),
+            new PropertyMetadata(Brushes.Transparent));
+
+    public Brush TileIconBackingBrush
+    {
+        get => (Brush)GetValue(TileIconBackingBrushProperty);
+        set => SetValue(TileIconBackingBrushProperty, value);
+    }
+
     readonly ObservableCollection<CatVm> _cats = new();
     readonly ObservableCollection<TileVm> _tiles = new();
     readonly Dictionary<LaunchItem, (string Name, string Initials)> _pinyinCache = new();
@@ -84,6 +114,10 @@ public partial class LaunchToolView : UserControl
     bool _suppressSearch;
     bool _corruptWarned;
     bool _savingEdit;
+    bool _modalOpBusy;
+    bool _themeHooked;
+    int _editSessionId;
+    Window? _hookedWindow;
     ListBoxItem? _dropTab;            // 拖拽悬停高亮的页签
     CancellationTokenSource? _renderCts;
     CancellationTokenSource? _editIconCts;
@@ -98,12 +132,74 @@ public partial class LaunchToolView : UserControl
     {
         InitializeComponent();
         LauncherStorage.EnsureExitHook();
+        IconExtract.EnsureExitHook();
+        SyncThemeProps();
         Tiles.ItemsSource = _tiles;
         Cats.ItemsSource = _cats;
+        Loaded += LaunchToolView_Loaded;
+        Unloaded += LaunchToolView_Unloaded;
         IsVisibleChanged += LaunchToolView_IsVisibleChanged;
         PreviewKeyDown += LaunchToolView_PreviewKeyDown;
         PreviewTextInput += LaunchToolView_PreviewTextInput;
         LoadData();
+    }
+
+    void LaunchToolView_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!_themeHooked)
+        {
+            Theme.Changed += OnThemeChanged;
+            _themeHooked = true;
+        }
+        SyncThemeProps();
+
+        var win = Window.GetWindow(this);
+        if (win != null && !ReferenceEquals(_hookedWindow, win))
+        {
+            if (_hookedWindow != null) _hookedWindow.Closed -= HostWindow_Closed;
+            _hookedWindow = win;
+            win.Closed += HostWindow_Closed;
+        }
+    }
+
+    void LaunchToolView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (_themeHooked)
+        {
+            Theme.Changed -= OnThemeChanged;
+            _themeHooked = false;
+        }
+        if (_hookedWindow != null)
+        {
+            _hookedWindow.Closed -= HostWindow_Closed;
+            _hookedWindow = null;
+        }
+    }
+
+    void HostWindow_Closed(object? sender, EventArgs e)
+    {
+        if (sender is Window w) w.Closed -= HostWindow_Closed;
+        _hookedWindow = null;
+        _renderCts?.Cancel();
+        _renderCts?.Dispose();
+        _renderCts = null;
+        _editIconCts?.Cancel();
+        _editIconCts?.Dispose();
+        _editIconCts = null;
+        IconExtract.StopStaPool(waitMs: 100);
+    }
+
+    void OnThemeChanged(string _)
+    {
+        if (Dispatcher.CheckAccess()) SyncThemeProps();
+        else Dispatcher.BeginInvoke(SyncThemeProps);
+    }
+
+    internal void SyncThemeProps()
+    {
+        var dark = Theme.Current == Theme.Dark;
+        IsDarkTheme = dark;
+        TileIconBackingBrush = dark ? DarkIconBackingBrush : Brushes.Transparent;
     }
 
     public void OnShown()
@@ -142,13 +238,20 @@ public partial class LaunchToolView : UserControl
     {
         if (!LauncherStorage.LastLoadFailed || _corruptWarned) return;
         CorruptBanner.Visibility = Visibility.Visible;
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.BeginInvoke(async () =>
         {
             if (_corruptWarned || !IsVisible) return;
             var win = Window.GetWindow(this);
             if (win == null || !win.IsVisible) return;
             _corruptWarned = true;
-            _ = WarnAsync(Loc.Get("Launcher.DataCorruptHint"), Loc.Get("Launcher.DataCorruptTitle"));
+            try
+            {
+                await WarnAsync(Loc.Get("Launcher.DataCorruptHint"), Loc.Get("Launcher.DataCorruptTitle"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("LaunchToolView.CorruptWarn", ex);
+            }
         }, DispatcherPriority.Loaded);
     }
 
@@ -283,7 +386,10 @@ public partial class LaunchToolView : UserControl
                 vm.Icon = icon;
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("LaunchToolView.LoadTileIcon", $"Failed loading icon for {vm.Item.Path}", ex);
+        }
     }
 
     void UpdateSearchChrome()
@@ -313,8 +419,12 @@ public partial class LaunchToolView : UserControl
         _curCat.Items = _tiles.Select(t => t.Item).ToList();
     }
 
-    void UpdateSortBtn() =>
-        SortBtn.Content = Loc.Get(_data.SortByCount ? "LaunchSortCount" : "LaunchSortManual");
+    void UpdateSortBtn()
+    {
+        var text = Loc.Get(_data.SortByCount ? "LaunchSortCount" : "LaunchSortManual");
+        SortBtn.Content = text;
+        System.Windows.Automation.AutomationProperties.SetName(SortBtn, text);
+    }
 
     void SortBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -466,19 +576,32 @@ public partial class LaunchToolView : UserControl
 
     async void AddCatBtn_Click(object sender, RoutedEventArgs e)
     {
-        var name = await AskCategoryNameAsync(Loc.Get("LaunchNewCat"), "");
-        if (name == null) return;
-        var cat = new LaunchCategory { Name = name };
-        var at = Math.Max(0, _data.Categories.IndexOf(_curCat) + 1);
-        _data.Categories.Insert(at, cat);
-        _cats.Insert(at, new CatVm { Cat = cat });
-        _suppressCatEvent = true;
-        Cats.SelectedIndex = at;
-        _suppressCatEvent = false;
-        _curCat = cat;
-        ClearSearch(focus: false);
-        RenderTiles();
-        SaveData();
+        if (_modalOpBusy) return;
+        _modalOpBusy = true;
+        try
+        {
+            var name = await AskCategoryNameAsync(Loc.Get("LaunchNewCat"), "");
+            if (name == null) return;
+            var cat = new LaunchCategory { Name = name };
+            var at = Math.Max(0, _data.Categories.IndexOf(_curCat) + 1);
+            _data.Categories.Insert(at, cat);
+            _cats.Insert(at, new CatVm { Cat = cat });
+            _suppressCatEvent = true;
+            Cats.SelectedIndex = at;
+            _suppressCatEvent = false;
+            _curCat = cat;
+            ClearSearch(focus: false);
+            RenderTiles();
+            SaveData();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaunchToolView.AddCategory", ex);
+        }
+        finally
+        {
+            _modalOpBusy = false;
+        }
     }
 
     async Task<string?> AskCategoryNameAsync(string title, string initial)
@@ -505,48 +628,79 @@ public partial class LaunchToolView : UserControl
 
     async void CatRename_Click(object sender, RoutedEventArgs e)
     {
-        if (_ctxCat == null) return;
-        var name = await AskCategoryNameAsync(Loc.Get("LaunchRenameCat"),
-            string.IsNullOrEmpty(_ctxCat.Cat.Name) ? Loc.Get("CatDefaultName") : _ctxCat.Cat.Name);
-        if (name == null) return;
-        _ctxCat.Cat.Name = name;
-        RefreshLocale();
-        SaveData();
+        if (_modalOpBusy) return;
+        var vm = _ctxCat;
+        if (vm == null) return;
+        _modalOpBusy = true;
+        try
+        {
+            var name = await AskCategoryNameAsync(Loc.Get("LaunchRenameCat"),
+                string.IsNullOrEmpty(vm.Cat.Name) ? Loc.Get("CatDefaultName") : vm.Cat.Name);
+            if (name == null) return;
+            if (!_data.Categories.Contains(vm.Cat)) return;
+            vm.Cat.Name = name;
+            RefreshLocale();
+            SaveData();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaunchToolView.RenameCategory", ex);
+        }
+        finally
+        {
+            _modalOpBusy = false;
+        }
     }
 
     async void CatDelete_Click(object sender, RoutedEventArgs e)
     {
+        if (_modalOpBusy) return;
         var vm = _ctxCat;
         if (vm == null) return;
-        if (_data.Categories.Count <= 1)
+        _modalOpBusy = true;
+        try
         {
-            await WarnAsync(Loc.Get("LaunchLastCat"));
-            return;
-        }
-        if (vm.Cat.Items.Count > 0)
-        {
-            if (!await ThemeDialog.ConfirmAsync(
-                    Loc.F("ConfirmDeleteCatFmt", vm.Name, vm.Cat.Items.Count),
-                    Loc.Get("Delete"), danger: true))
+            if (_data.Categories.Count <= 1)
+            {
+                await WarnAsync(Loc.Get("LaunchLastCat"));
                 return;
+            }
+            if (vm.Cat.Items.Count > 0)
+            {
+                if (!await ThemeDialog.ConfirmAsync(
+                        Loc.F("ConfirmDeleteCatFmt", vm.Name, vm.Cat.Items.Count),
+                        Loc.Get("Delete"), danger: true))
+                    return;
+            }
+            var idx = _data.Categories.IndexOf(vm.Cat);
+            if (idx < 0) return;
+            foreach (var item in vm.Cat.Items)
+                _pinyinCache.Remove(item);
+            _data.Categories.RemoveAt(idx);
+            _cats.RemoveAt(idx);
+            if (vm.Cat == _curCat)
+            {
+                var next = Math.Min(idx, _data.Categories.Count - 1);
+                _suppressCatEvent = true;
+                Cats.SelectedIndex = next;
+                _suppressCatEvent = false;
+                _curCat = _data.Categories[next];
+                RenderTiles();
+            }
+            else if (IsSearching)
+            {
+                RenderTiles();
+            }
+            SaveData();
         }
-        var idx = _data.Categories.IndexOf(vm.Cat);
-        _data.Categories.RemoveAt(idx);
-        _cats.RemoveAt(idx);
-        if (vm.Cat == _curCat)
+        catch (Exception ex)
         {
-            var next = Math.Min(idx, _data.Categories.Count - 1);
-            _suppressCatEvent = true;
-            Cats.SelectedIndex = next;
-            _suppressCatEvent = false;
-            _curCat = _data.Categories[next];
-            RenderTiles();
+            AppLog.Error("LaunchToolView.DeleteCategory", ex);
         }
-        else if (IsSearching)
+        finally
         {
-            RenderTiles();
+            _modalOpBusy = false;
         }
-        SaveData();
     }
 
     void CatMoveUp_Click(object sender, RoutedEventArgs e) => MoveCat(_ctxCat, -1);
@@ -585,7 +739,7 @@ public partial class LaunchToolView : UserControl
                     if (_dropTab.Template.FindName("Bd", _dropTab) is Border bd)
                         bd.Background = Theme.Brush("Accent");
                     if (_dropTab.Template.FindName("Txt", _dropTab) is TextBlock txt)
-                        txt.Foreground = Brushes.White;
+                        txt.Foreground = Theme.Brush("OnAccent");
                 }
             }
         }
@@ -624,7 +778,7 @@ public partial class LaunchToolView : UserControl
         if (e.Data.GetDataPresent(TileDragFmt))
         {
             e.Handled = true;
-            var vm = _dragTile;
+            var vm = _dragTile ?? e.Data.GetData(TileDragFmt) as TileVm;
             if (vm == null || vm.Item.Path == "") return;
             if (target == vm.Category) return; // 已在目标分类，无需处理
             _data.Categories.ForEach(c => c.Items.RemoveAll(i => ReferenceEquals(i, vm.Item)));
@@ -646,6 +800,7 @@ public partial class LaunchToolView : UserControl
 
     void AddBtn_Click(object sender, RoutedEventArgs e)
     {
+        _editSessionId++;
         _editItem = null;
         NameBox.Text = "";
         PathBox.Text = "";
@@ -666,6 +821,7 @@ public partial class LaunchToolView : UserControl
 
     void StartEdit(TileVm vm)
     {
+        _editSessionId++;
         _editItem = vm.Item;
         NameBox.Text = vm.Item.Name;
         PathBox.Text = vm.Item.Path;
@@ -679,17 +835,31 @@ public partial class LaunchToolView : UserControl
 
     async void DeleteBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_modalOpBusy) return;
         var sel = _ctxTile ?? Selected;
         _ctxTile = null;
         if (sel == null) return;
-        if (!await ThemeDialog.ConfirmAsync(Loc.F("ConfirmDelete", sel.Item.Name),
-                Loc.Get("Delete"), danger: true))
-            return;
-        var owner = FindOwnerCategory(sel.Item) ?? sel.Category;
-        owner.Items.Remove(sel.Item);
-        _pinyinCache.Remove(sel.Item);
-        SaveData();
-        RenderTiles();
+        _modalOpBusy = true;
+        try
+        {
+            if (!await ThemeDialog.ConfirmAsync(Loc.F("ConfirmDelete", sel.Item.Name),
+                    Loc.Get("Delete"), danger: true))
+                return;
+            var owner = FindOwnerCategory(sel.Item) ?? sel.Category;
+            if (!owner.Items.Remove(sel.Item))
+                return;
+            _pinyinCache.Remove(sel.Item);
+            SaveData();
+            RenderTiles();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaunchToolView.DeleteTile", ex);
+        }
+        finally
+        {
+            _modalOpBusy = false;
+        }
     }
 
     LaunchCategory? FindOwnerCategory(LaunchItem item) =>
@@ -701,7 +871,11 @@ public partial class LaunchToolView : UserControl
         Dispatcher.BeginInvoke(() => NameBox.Focus(), DispatcherPriority.Input);
     }
 
-    void CloseEditPanel() => EditPanel.Visibility = Visibility.Collapsed;
+    void CloseEditPanel()
+    {
+        _editSessionId++;
+        EditPanel.Visibility = Visibility.Collapsed;
+    }
 
     void EditField_KeyDown(object sender, KeyEventArgs e)
     {
@@ -714,7 +888,19 @@ public partial class LaunchToolView : UserControl
 
     async void EditOkBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_savingEdit) return;
+        try
+        {
+            await SaveEditAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaunchToolView.SaveEdit", ex);
+        }
+    }
+
+    internal async Task<bool> SaveEditAsync()
+    {
+        if (_savingEdit) return false;
         var rawPath = PathBox.Text.Trim();
         var name = NameBox.Text.Trim();
         var args = ArgsBox.Text.Trim();
@@ -722,9 +908,10 @@ public partial class LaunchToolView : UserControl
         if (rawPath.Length == 0)
         {
             PathBox.Focus();
-            return;
+            return false;
         }
 
+        var sessionId = _editSessionId;
         _savingEdit = true;
         EditOkBtn.IsEnabled = false;
         try
@@ -741,17 +928,19 @@ public partial class LaunchToolView : UserControl
                 return (k, norm, wdOk);
             });
 
+            if (sessionId != _editSessionId) return false;
+
             if (kind is LaunchTargetKind.Empty or LaunchTargetKind.Invalid)
             {
                 await WarnAsync(Loc.F("Launcher.InvalidTarget", normalizedPath));
-                PathBox.Focus();
-                return;
+                if (sessionId == _editSessionId) PathBox.Focus();
+                return false;
             }
             if (!workDirOk)
             {
                 await WarnAsync(Loc.F("Launcher.InvalidWorkDir", rawWorkDir));
-                WorkDirBox.Focus();
-                return;
+                if (sessionId == _editSessionId) WorkDirBox.Focus();
+                return false;
             }
 
             if (name.Length == 0)
@@ -789,6 +978,7 @@ public partial class LaunchToolView : UserControl
             RenderTiles();
             CloseEditPanel();
             FocusSearch();
+            return true;
         }
         finally
         {
@@ -841,7 +1031,10 @@ public partial class LaunchToolView : UserControl
             IconPlaceholder.Visibility = icon != null ? Visibility.Collapsed : Visibility.Visible;
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("LaunchToolView.RefreshEditIcon", $"Failed loading custom icon {_editIconPath}", ex);
+        }
     }
 
     void IconPickBtn_Click(object sender, RoutedEventArgs e)
@@ -1109,27 +1302,9 @@ public partial class LaunchToolView : UserControl
                 TileScroller.ScrollToVerticalOffset(TileScroller.VerticalOffset + 20);
 
             if (!ManualOrder) return; // 次数排序或搜索模式下顺序自动决定，不做拖动重排
-            var vm = _dragTile;
+            var vm = _dragTile ?? e.Data.GetData(TileDragFmt) as TileVm;
             if (vm == null) return;
-            var idx = TileInsertIndexFromPoint(e.GetPosition(Tiles));
-            if (idx < 0) return;
-            var from = _tiles.IndexOf(vm);
-            // idx 是"插入位置"(0..Count)；Move 需要移除后的目标下标，右移要 -1，
-            // 否则 Move 先 Remove 再 Insert 越界，条目会从集合中丢失
-            var to = idx > from ? idx - 1 : idx;
-            if (from >= 0 && to >= 0 && to < _tiles.Count && to != from)
-            {
-                try
-                {
-                    _tiles.Move(from, to);
-                    Tiles.UpdateLayout(); // 让后续命中测试用新布局
-                }
-                catch
-                {
-                    if (!_tiles.Contains(vm))
-                        _tiles.Insert(Math.Clamp(to, 0, _tiles.Count), vm); // 兜底防丢失
-                }
-            }
+            ReorderTileAtPoint(vm, e.GetPosition(Tiles));
         }
         else if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
@@ -1137,6 +1312,33 @@ public partial class LaunchToolView : UserControl
             e.Handled = true;
         }
         else e.Effects = DragDropEffects.None;
+    }
+
+    internal bool ReorderTileAtPoint(TileVm vm, Point pointInTiles)
+    {
+        if (!ManualOrder) return false;
+        var idx = TileInsertIndexFromPoint(pointInTiles);
+        if (idx < 0) return false;
+        var from = _tiles.IndexOf(vm);
+        // idx 是"插入位置"(0..Count)；Move 需要移除后的目标下标，右移要 -1，
+        // 否则 Move 先 Remove 再 Insert 越界，条目会从集合中丢失
+        var to = idx > from ? idx - 1 : idx;
+        if (from < 0 || to < 0 || to >= _tiles.Count || to == from)
+            return false;
+
+        try
+        {
+            _tiles.Move(from, to);
+            Tiles.UpdateLayout(); // 让后续命中测试用新布局
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("LaunchToolView.ReorderTile", "Tile reorder move failed; restoring tile", ex);
+            if (!_tiles.Contains(vm))
+                _tiles.Insert(Math.Clamp(to, 0, _tiles.Count), vm); // 兜底防丢失
+            return false;
+        }
     }
 
     /// <summary>光标处应插入的磁贴下标；-1 表示位置无效不移动</summary>
@@ -1175,7 +1377,12 @@ public partial class LaunchToolView : UserControl
 
     void Tiles_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) { e.Handled = true; if (Selected != null) Launch(Selected); }
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            var target = Selected ?? (Keyboard.FocusedElement as ListBoxItem)?.DataContext as TileVm;
+            if (target != null) Launch(target);
+        }
         else if (e.Key == Key.F2) { e.Handled = true; EditBtn_Click(sender, e); }
         else if (e.Key == Key.Delete) { e.Handled = true; DeleteBtn_Click(sender, e); }
         else if (e.Key == Key.Back && SearchBox.Text.Length > 0)
@@ -1192,11 +1399,6 @@ public partial class LaunchToolView : UserControl
 
     internal async Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen)
     {
-        vm.Item.LaunchCount++;
-        vm.RefreshTip();
-        SaveData();
-        if (_data.SortByCount && !IsSearching) RenderTiles(); // 次数变化后立即按热度重排
-
         try
         {
             var rawTarget = LauncherTarget.UnwrapOuterQuotes(vm.Item.Path.Trim());
@@ -1214,6 +1416,12 @@ public partial class LaunchToolView : UserControl
             {
                 using var _ = Process.Start(psi);
             });
+
+            vm.Item.LaunchCount++;
+            vm.RefreshTip();
+            SaveData();
+            if (_data.SortByCount && !IsSearching) RenderTiles(); // 启动成功后再增加计数并按热度重排
+
             Launched?.Invoke(keepOpen);
             return true;
         }

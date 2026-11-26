@@ -2,18 +2,70 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:svc="clr-namespace:TodoApp.Services"
+             xmlns:views="clr-namespace:TodoApp.Views"
              FontFamily="Segoe UI, Microsoft YaHei UI"
              SnapsToDevicePixels="True" UseLayoutRounding="True"
              AllowDrop="True" DragOver="View_DragOver" Drop="View_Drop">
     <UserControl.Resources>
-        <Style x:Key="LaunchChip" TargetType="Button" BasedOn="{StaticResource ChipBtn}" />
+        <Style x:Key="LaunchFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-2" RadiusX="8" RadiusY="8"
+                                   Stroke="{DynamicResource Accent}" StrokeThickness="1.8"
+                                   SnapsToDevicePixels="True" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TileFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-2" RadiusX="13" RadiusY="13"
+                                   Stroke="{DynamicResource Accent}" StrokeThickness="2"
+                                   SnapsToDevicePixels="True" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="LaunchChip" TargetType="Button" BasedOn="{StaticResource ChipBtn}">
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+        </Style>
+        <Style x:Key="LaunchGhost" TargetType="Button" BasedOn="{StaticResource GhostBtn}">
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+        </Style>
+        <Style x:Key="LaunchPrimary" TargetType="Button" BasedOn="{StaticResource AddBtn}">
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+        </Style>
         <Style x:Key="LaunchInput" TargetType="TextBox">
             <Setter Property="Background" Value="{DynamicResource Surface2}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBody}" />
-            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            <Setter Property="BorderThickness" Value="1.2" />
             <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="Padding" Value="9,7" />
+            <Setter Property="Padding" Value="9,6" />
             <Setter Property="CaretBrush" Value="{DynamicResource Accent}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="LaunchFieldLabel" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11" />
@@ -35,12 +87,15 @@
         <!-- 分类页签 -->
         <Style x:Key="CatTab" TargetType="ListBoxItem">
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="9"
-                                Padding="13,6" Margin="0,0,6,0" SnapsToDevicePixels="True">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent"
+                                BorderThickness="1.4" CornerRadius="9"
+                                Padding="12,5" Margin="0,0,6,0" SnapsToDevicePixels="True">
                             <Border x:Name="DropHint" Background="Transparent" CornerRadius="7">
                                 <TextBlock x:Name="Txt" Text="{Binding Name}" FontSize="12.5"
                                            Foreground="{DynamicResource TextBody}"
@@ -54,6 +109,9 @@
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
                                 <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -75,14 +133,20 @@
         <!-- 工具栏 -->
         <DockPanel Grid.Row="0" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                <Button Style="{StaticResource LaunchChip}" Content="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
+                <Button x:Name="AddBtn" Style="{StaticResource LaunchChip}"
+                        Content="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
                         Click="AddBtn_Click" Margin="0,0,10,0" />
                 <Button x:Name="SortBtn" Style="{StaticResource LaunchChip}"
                         ToolTip="{Binding [LaunchSortTip], Source={x:Static svc:Loc.Instance}}"
                         Margin="0,0,10,0" Click="SortBtn_Click" />
-                <Button Style="{StaticResource GhostBtn}" Content="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
+                <Button x:Name="EditBtn" Style="{StaticResource LaunchGhost}"
+                        Content="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
                         Click="EditBtn_Click" VerticalAlignment="Center" />
-                <Button Style="{StaticResource GhostBtn}" Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
+                <Button x:Name="DeleteBtn" Style="{StaticResource LaunchGhost}"
+                        Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
                         Click="DeleteBtn_Click" VerticalAlignment="Center" />
             </StackPanel>
             <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -94,7 +158,8 @@
         <!-- 数据损坏只读保护横幅 -->
         <Border x:Name="CorruptBanner" Grid.Row="1" Visibility="Collapsed"
                 Background="{DynamicResource DangerBg}" CornerRadius="8"
-                Padding="10,6" Margin="0,0,0,8">
+                Padding="10,6" Margin="0,0,0,8"
+                AutomationProperties.Name="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}">
             <TextBlock x:Name="CorruptBannerText" FontSize="11.5" Foreground="{DynamicResource Danger}"
                        Text="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}"
                        TextWrapping="Wrap" />
@@ -127,6 +192,7 @@
                     <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0"
                              Foreground="{DynamicResource TextBody}" FontSize="12.5" Padding="0,2"
                              CaretBrush="{DynamicResource Accent}" VerticalContentAlignment="Center"
+                             AutomationProperties.Name="{Binding [Launcher.SearchName], Source={x:Static svc:Loc.Instance}}"
                              TextChanged="SearchBox_TextChanged"
                              PreviewKeyDown="SearchBox_PreviewKeyDown" />
                     <TextBlock IsHitTestVisible="False" VerticalAlignment="Center"
@@ -150,9 +216,11 @@
                            VerticalAlignment="Center" Margin="8,0,4,0" />
                 <Button x:Name="SearchClearBtn" Grid.Column="3" Click="SearchClearBtn_Click"
                         FontFamily="{DynamicResource IconFont}" Content="&#xE711;" FontSize="10"
-                        Padding="6,3" Margin="2,0,0,0" Cursor="Hand" Focusable="False">
+                        Padding="6,3" Margin="2,0,0,0" Cursor="Hand"
+                        ToolTip="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}">
                     <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource GhostBtn}">
+                        <Style TargetType="Button" BasedOn="{StaticResource LaunchGhost}">
                             <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
@@ -170,10 +238,12 @@
             <Button x:Name="AddCatBtn" DockPanel.Dock="Right" Style="{StaticResource LaunchChip}"
                     VerticalAlignment="Center" Padding="8,5" Margin="2,0,0,0"
                     ToolTip="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
+                    AutomationProperties.Name="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
                     FontFamily="{DynamicResource IconFont}" Content="&#xE710;" Click="AddCatBtn_Click" />
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <ListBox x:Name="Cats" Background="Transparent" BorderThickness="0"
                          IsTextSearchEnabled="False"
+                         AutomationProperties.Name="{Binding [Launcher.CategoriesName], Source={x:Static svc:Loc.Instance}}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
                          SelectionChanged="Cats_SelectionChanged"
@@ -218,6 +288,7 @@
                     <TextBlock Grid.Column="0" Style="{StaticResource LaunchFieldLabel}"
                                Text="{Binding [LaunchName], Source={x:Static svc:Loc.Instance}}" />
                     <TextBox x:Name="NameBox" Grid.Column="1" Style="{StaticResource LaunchInput}"
+                             AutomationProperties.Name="{Binding [LaunchName], Source={x:Static svc:Loc.Instance}}"
                              KeyDown="EditField_KeyDown" />
                 </Grid>
                 <Grid Margin="0,0,0,7">
@@ -231,6 +302,7 @@
                                Text="{Binding [Launcher.TargetLabel], Source={x:Static svc:Loc.Instance}}" />
                     <Grid Grid.Column="1">
                         <TextBox x:Name="PathBox" Style="{StaticResource LaunchInput}"
+                                 AutomationProperties.Name="{Binding [Launcher.TargetLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
                         <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
@@ -250,10 +322,12 @@
                     </Grid>
                     <Button x:Name="BrowseAppBtn" Grid.Column="2" Style="{StaticResource LaunchChip}"
                             Margin="8,0,0,0" Content="{Binding [LaunchBrowse], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [LaunchPickApp], Source={x:Static svc:Loc.Instance}}"
                             Click="BrowseAppBtn_Click" />
                     <Button x:Name="BrowseFolderBtn" Grid.Column="3" Style="{StaticResource LaunchChip}"
                             Margin="6,0,0,0" Content="📁" Click="BrowseFolderBtn_Click"
-                            ToolTip="{Binding [LaunchPickApp], Source={x:Static svc:Loc.Instance}}" />
+                            ToolTip="{Binding [Launcher.PickFolder], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Launcher.PickFolder], Source={x:Static svc:Loc.Instance}}" />
                 </Grid>
                 <Grid Margin="0,0,0,7">
                     <Grid.ColumnDefinitions>
@@ -264,6 +338,7 @@
                                Text="{Binding [Launcher.ArgsLabel], Source={x:Static svc:Loc.Instance}}" />
                     <Grid Grid.Column="1">
                         <TextBox x:Name="ArgsBox" Style="{StaticResource LaunchInput}"
+                                 AutomationProperties.Name="{Binding [Launcher.ArgsLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
                         <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
@@ -292,6 +367,7 @@
                                Text="{Binding [Launcher.WorkDirLabel], Source={x:Static svc:Loc.Instance}}" />
                     <Grid Grid.Column="1">
                         <TextBox x:Name="WorkDirBox" Style="{StaticResource LaunchInput}"
+                                 AutomationProperties.Name="{Binding [Launcher.WorkDirLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
                         <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
@@ -311,7 +387,8 @@
                     </Grid>
                     <Button x:Name="BrowseWorkDirBtn" Grid.Column="2" Style="{StaticResource LaunchChip}"
                             Margin="8,0,0,0" Content="📁" Click="BrowseWorkDirBtn_Click"
-                            ToolTip="{Binding [LaunchBrowse], Source={x:Static svc:Loc.Instance}}" />
+                            ToolTip="{Binding [Launcher.PickWorkDir], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Launcher.PickWorkDir], Source={x:Static svc:Loc.Instance}}" />
                 </Grid>
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
@@ -323,8 +400,22 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Style="{StaticResource LaunchFieldLabel}"
                                Text="{Binding [LaunchIconLabel], Source={x:Static svc:Loc.Instance}}" />
-                    <Border Grid.Column="1" Width="36" Height="36" CornerRadius="8" Margin="2,0,0,0"
-                            Background="{DynamicResource Surface2}" VerticalAlignment="Center">
+                    <Border x:Name="IconPreviewFrame" Grid.Column="1" Width="36" Height="36" CornerRadius="8" Margin="2,0,0,0"
+                            VerticalAlignment="Center">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource Surface2}" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsDarkTheme, RelativeSource={RelativeSource AncestorType=views:LaunchToolView}}" Value="True" />
+                                            <Condition Binding="{Binding Visibility, ElementName=IconPreview}" Value="Visible" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Background" Value="#E8ECF5" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <Grid>
                             <Image x:Name="IconPreview" Width="28" Height="28" Visibility="Collapsed"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -333,18 +424,24 @@
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </Border>
-                    <Button x:Name="IconClearBtn" Grid.Column="3" Style="{StaticResource GhostBtn}"
+                    <Button x:Name="IconClearBtn" Grid.Column="3" Style="{StaticResource LaunchGhost}"
                             Margin="0,0,8,0" IsEnabled="False"
                             Content="{Binding [Launcher.IconReset], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Launcher.IconReset], Source={x:Static svc:Loc.Instance}}"
                             Click="IconClearBtn_Click" VerticalAlignment="Center" />
                     <Button x:Name="IconPickBtn" Grid.Column="4" Style="{StaticResource LaunchChip}"
                             Content="{Binding [LaunchIconPick], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [LaunchIconPick], Source={x:Static svc:Loc.Instance}}"
                             Click="IconPickBtn_Click" />
                 </Grid>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Style="{StaticResource GhostBtn}" Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}"
+                    <Button x:Name="EditCancelBtn" Style="{StaticResource LaunchGhost}"
+                            Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}"
                             Click="EditCancelBtn_Click" VerticalAlignment="Center" />
-                    <Button x:Name="EditOkBtn" Style="{StaticResource AddBtn}" Content="{Binding [LaunchOk], Source={x:Static svc:Loc.Instance}}"
+                    <Button x:Name="EditOkBtn" Style="{StaticResource LaunchPrimary}"
+                            Content="{Binding [LaunchOk], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [LaunchOk], Source={x:Static svc:Loc.Instance}}"
                             Margin="10,0,0,0" Click="EditOkBtn_Click" />
                 </StackPanel>
             </StackPanel>
@@ -355,6 +452,7 @@
             <ScrollViewer x:Name="TileScroller" VerticalScrollBarVisibility="Auto">
                 <ListBox x:Name="Tiles" Background="Transparent" BorderThickness="0"
                          IsTextSearchEnabled="False"
+                         AutomationProperties.Name="{Binding [Launcher.TilesName], Source={x:Static svc:Loc.Instance}}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          KeyDown="Tiles_KeyDown"
                          SelectionChanged="Tiles_SelectionChanged"
@@ -391,28 +489,36 @@
                     </ListBox.ItemsPanel>
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="True" />
+                            <Setter Property="FocusVisualStyle" Value="{StaticResource TileFocusVisual}" />
+                            <Setter Property="Margin" Value="0,0,10,10" />
                             <Setter Property="ToolTip" Value="{Binding CountTip}" />
                             <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="ListBoxItem">
-                                        <Border x:Name="Tile" Width="104" Height="96" Margin="0,0,10,10"
+                                        <Border x:Name="Tile" Width="104" Height="96"
                                                 Background="{DynamicResource Card}" CornerRadius="12"
                                                 BorderThickness="1.4" BorderBrush="{DynamicResource Line}"
                                                 Cursor="Hand" SnapsToDevicePixels="True">
                                             <StackPanel VerticalAlignment="Center">
-                                                <Grid Width="32" Height="32" HorizontalAlignment="Center">
-                                                    <TextBlock x:Name="TilePlaceholder" Text="&#xE7B8;"
-                                                               FontFamily="{DynamicResource IconFont}" FontSize="20"
-                                                               Foreground="{DynamicResource TextFaint}"
+                                                <Border x:Name="TileIconFrame" Width="40" Height="40" CornerRadius="10"
+                                                        HorizontalAlignment="Center"
+                                                        Background="{Binding TileIconBackingBrush, RelativeSource={RelativeSource AncestorType=views:LaunchToolView}}">
+                                                    <Grid>
+                                                        <TextBlock x:Name="TilePlaceholder" Text="&#xE7B8;"
+                                                                   FontFamily="{DynamicResource IconFont}" FontSize="20"
+                                                                   Foreground="{DynamicResource TextFaint}"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="Collapsed" />
+                                                        <Image x:Name="TileIcon" Source="{Binding Icon}" Width="32" Height="32"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                               Visibility="Collapsed" />
-                                                    <Image x:Name="TileIcon" Source="{Binding Icon}" Width="32" Height="32"
-                                                           RenderOptions.BitmapScalingMode="HighQuality" />
-                                                </Grid>
+                                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                                    </Grid>
+                                                </Border>
                                                 <TextBlock Text="{Binding Name}" FontSize="11.5"
                                                            Foreground="{DynamicResource TextBody}"
-                                                           HorizontalAlignment="Center" Margin="6,8,6,0"
+                                                           HorizontalAlignment="Center" Margin="6,5,6,0"
                                                            TextWrapping="Wrap" TextAlignment="Center"
                                                            MaxHeight="32" TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
@@ -420,6 +526,7 @@
                                         <ControlTemplate.Triggers>
                                             <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
                                                 <Setter TargetName="TilePlaceholder" Property="Visibility" Value="Visible" />
+                                                <Setter TargetName="TileIconFrame" Property="Background" Value="Transparent" />
                                             </DataTrigger>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
@@ -427,6 +534,10 @@
                                             <Trigger Property="IsSelected" Value="True">
                                                 <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
                                                 <Setter TargetName="Tile" Property="Background" Value="{DynamicResource ChipBg}" />
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                                <Setter TargetName="Tile" Property="BorderThickness" Value="2" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>

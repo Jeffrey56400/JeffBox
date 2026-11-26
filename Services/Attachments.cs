@@ -92,13 +92,23 @@ public static class Attachments
         }
     }
 
-    /// <summary>启动时清理不属于任何任务的孤儿附件目录（数据加载失败或列表为空时绝不删除）</summary>
-    public static void CleanupOrphans(IEnumerable<Models.TodoItem> roots)
+    static readonly TimeSpan EmptyListOrphanMinAge = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// 启动时清理不属于任何任务的孤儿附件目录：
+    /// 1) 数据加载失败（LastLoadFailed == true）时绝不删除，防止误删；
+    /// 2) 合法清空所有待办（列表为空）时，仅清理超过 24 小时的孤儿目录，保护新建面板未保存的草稿附件。
+    /// </summary>
+    public static void CleanupOrphans(IEnumerable<Models.TodoItem> roots) =>
+        CleanupOrphans(roots, EmptyListOrphanMinAge);
+
+    internal static void CleanupOrphans(IEnumerable<Models.TodoItem> roots, TimeSpan emptyListMinAge)
     {
         try
         {
             if (TodoStorage.LastLoadFailed) return;
             if (roots == null) return;
+            if (!Directory.Exists(Root)) return;
 
             static IEnumerable<Models.TodoItem> Walk(IEnumerable<Models.TodoItem> items)
             {
@@ -115,14 +125,14 @@ public static class Attachments
                 .Select(i => i.Id.ToString("N"))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            // 空列表（如 todos.json 丢失/重置）时绝不清空全部附件，避免灾难性误删
-            if (keep.Count == 0) return;
-            if (!Directory.Exists(Root)) return;
+            var emptyList = keep.Count == 0;
+            var cutoffUtc = DateTime.UtcNow - (emptyListMinAge < TimeSpan.Zero ? TimeSpan.Zero : emptyListMinAge);
 
             foreach (var d in Directory.GetDirectories(Root))
             {
-                if (!keep.Contains(Path.GetFileName(d)))
-                    Directory.Delete(d, true);
+                if (keep.Contains(Path.GetFileName(d))) continue;
+                if (emptyList && Directory.GetLastWriteTimeUtc(d) >= cutoffUtc) continue;
+                Directory.Delete(d, true);
             }
         }
         catch (Exception ex)

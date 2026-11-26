@@ -89,6 +89,9 @@ public partial class DateField : UserControl
         BuildQuickRow();
         BuildWeekHeader();
         RefreshText();
+        System.Windows.Automation.AutomationProperties.SetName(Field, Loc.Get("Controls.DateFieldName"));
+        System.Windows.Automation.AutomationProperties.SetName(PrevBtn, Loc.Get("Controls.DatePrevName"));
+        System.Windows.Automation.AutomationProperties.SetName(NextBtn, Loc.Get("Controls.DateNextName"));
     }
 
     void RefreshText()
@@ -118,6 +121,31 @@ public partial class DateField : UserControl
         BuildView();
         CalPopup.PlacementTarget = Field;
         CalPopup.IsOpen = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!CalPopup.IsOpen) return;
+            if (QuickRow.Children.Count > 0 && QuickRow.Children[0] is Button firstChip)
+                firstChip.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    void Field_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape && CalPopup.IsOpen)
+        {
+            CalPopup.IsOpen = false;
+            e.Handled = true;
+        }
+    }
+
+    void CalPopup_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape && CalPopup.IsOpen)
+        {
+            CalPopup.IsOpen = false;
+            Field.Focus();
+            e.Handled = true;
+        }
     }
 
     void TitleBtn_Click(object sender, RoutedEventArgs e)
@@ -182,6 +210,7 @@ public partial class DateField : UserControl
         }
         CalPopup.IsOpen = false;
         NotifyDateCommitted(date);
+        Field.Focus();
     }
 
     // ---------- 构建 ----------
@@ -266,6 +295,7 @@ public partial class DateField : UserControl
                 BuildYearsJump();
                 break;
         }
+        System.Windows.Automation.AutomationProperties.SetName(TitleBtn, TitleText.Text);
     }
 
     void BuildMonth()
@@ -290,7 +320,6 @@ public partial class DateField : UserControl
                 FontSize = 12,
                 Content = d.ToString(),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Focusable = false,
                 Style = (Style)FindResource("DayBtn"),
                 Tag = SelectedDate?.Date == date ? "selected"
                     : date == today ? "today" : null,
@@ -325,7 +354,6 @@ public partial class DateField : UserControl
                 FontSize = 12.5,
                 Content = label,
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Focusable = false,
                 Style = style,
                 Tag = isSel ? "selected" : isToday ? "today" : null,
             };
@@ -362,7 +390,6 @@ public partial class DateField : UserControl
                 FontSize = 13,
                 Content = y.ToString(),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Focusable = false,
                 Style = style,
                 Tag = isSel ? "selected" : isToday ? "today" : null,
             };

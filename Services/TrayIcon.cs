@@ -82,14 +82,31 @@ public sealed class TrayIcon : IDisposable
 
     readonly HwndSource _hwndSource;
     readonly uint _taskbarCreatedMsg;
+    ContextMenu? _contextMenu;
+    TodoApp.Native.POINT _pendingMenuCursor;
+    TodoApp.Native.RECT _pendingMenuWorkArea;
+    IntPtr _pendingMenuMon;
     IntPtr _hIcon;
     bool _ownsIcon;
     string _text = "";
     bool _visible;
     bool _added;
     bool _disposed;
+    bool _suppressNextLButtonUp;
 
-    public ContextMenu? ContextMenu { get; set; }
+    public ContextMenu? ContextMenu
+    {
+        get => _contextMenu;
+        set
+        {
+            if (ReferenceEquals(_contextMenu, value)) return;
+            if (_contextMenu != null)
+                _contextMenu.Opened -= ContextMenu_Opened;
+            _contextMenu = value;
+            if (_contextMenu != null && !_disposed)
+                _contextMenu.Opened += ContextMenu_Opened;
+        }
+    }
 
     public string Text
     {
@@ -138,7 +155,25 @@ public sealed class TrayIcon : IDisposable
         _hwndSource = new HwndSource(p);
         _hwndSource.AddHook(WndProc);
         _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
-        (_hIcon, _ownsIcon) = LoadExeIcon();
+        (_hIcon, _ownsIcon) = LoadExeIcon(TodoApp.Native.GetDpiForWindowSafe(_hwndSource.Handle));
+    }
+
+    public void ReloadIcon(uint? dpi = null)
+    {
+        if (_disposed) return;
+        var targetDpi = dpi is > 0 ? dpi.Value : TodoApp.Native.GetDpiForWindowSafe(_hwndSource.Handle);
+        var (newIcon, newOwned) = LoadExeIcon(targetDpi);
+        if (_ownsIcon && _hIcon != IntPtr.Zero)
+            DestroyIcon(_hIcon);
+        _hIcon = newIcon;
+        _ownsIcon = newOwned;
+        if (_added)
+        {
+            var nid = CreateData();
+            nid.uFlags = NIF_ICON;
+            nid.hIcon = _hIcon;
+            Shell_NotifyIconW(NIM_MODIFY, ref nid);
+        }
     }
 
     public void ShowBalloonTip(int timeoutMs, string title, string text, TrayBalloonIcon icon = TrayBalloonIcon.Info)
@@ -190,10 +225,17 @@ public sealed class TrayIcon : IDisposable
             switch (ev)
             {
                 case WM_LBUTTONUP:
+                    if (_suppressNextLButtonUp)
+                    {
+                        _suppressNextLButtonUp = false;
+                        handled = true;
+                        break;
+                    }
                     LeftClick?.Invoke();
                     handled = true;
                     break;
                 case WM_LBUTTONDBLCLK:
+                    _suppressNextLButtonUp = true;
                     DoubleClick?.Invoke();
                     handled = true;
                     break;
@@ -207,10 +249,16 @@ public sealed class TrayIcon : IDisposable
                     break;
             }
         }
+        else if (msg == TodoApp.Native.WM_DPICHANGED)
+        {
+            var newDpi = (uint)(wParam.ToInt64() & 0xFFFF);
+            ReloadIcon(newDpi);
+        }
         else if (_taskbarCreatedMsg != 0 && msg == (int)_taskbarCreatedMsg && _visible)
         {
             // Explorer 重启后重注册托盘图标
             _added = false;
+            ReloadIcon();
             AddIcon();
         }
         return IntPtr.Zero;
@@ -218,11 +266,76 @@ public sealed class TrayIcon : IDisposable
 
     void OpenContextMenu()
     {
-        if (ContextMenu == null || _disposed) return;
+        if (_contextMenu == null || _disposed) return;
         // 必须先把消息宿主置于前台，点击菜单外区域时 WPF 弹层才会自动失焦关闭
         TodoApp.Native.SetForegroundWindow(_hwndSource.Handle);
-        ContextMenu.Placement = PlacementMode.MousePoint;
-        ContextMenu.IsOpen = true;
+
+        if (TodoApp.Native.GetCursorPos(out var pt))
+        {
+            _pendingMenuCursor = pt;
+            _pendingMenuMon = TodoApp.Native.MonitorFromPoint(pt, TodoApp.Native.MONITOR_DEFAULTTONEAREST);
+            var mi = new TodoApp.Native.MONITORINFO
+            {
+                cbSize = Marshal.SizeOf<TodoApp.Native.MONITORINFO>(),
+            };
+            if (TodoApp.Native.GetMonitorInfo(_pendingMenuMon, ref mi))
+                _pendingMenuWorkArea = mi.rcWork;
+            else
+                _pendingMenuWorkArea = default;
+
+            var hostDpi = TodoApp.Native.GetDpiForWindowSafe(_hwndSource.Handle);
+            double scale = hostDpi / 96.0;
+            _contextMenu.Placement = PlacementMode.AbsolutePoint;
+            _contextMenu.HorizontalOffset = pt.x / scale;
+            _contextMenu.VerticalOffset = pt.y / scale;
+        }
+        else
+        {
+            _pendingMenuMon = IntPtr.Zero;
+            _pendingMenuWorkArea = default;
+            _contextMenu.Placement = PlacementMode.MousePoint;
+        }
+        _contextMenu.IsOpen = true;
+    }
+
+    void ContextMenu_Opened(object sender, System.Windows.RoutedEventArgs e)
+    {
+        if (_contextMenu == null || _disposed || _pendingMenuMon == IntPtr.Zero) return;
+        if (_pendingMenuWorkArea.right <= _pendingMenuWorkArea.left ||
+            _pendingMenuWorkArea.bottom <= _pendingMenuWorkArea.top)
+            return;
+
+        if (System.Windows.PresentationSource.FromVisual(_contextMenu) is not HwndSource menuSrc ||
+            menuSrc.Handle == IntPtr.Zero)
+            return;
+
+        if (!TodoApp.Native.GetWindowRect(menuSrc.Handle, out var mr))
+            return;
+
+        var menuDpi = TodoApp.Native.GetDpiForWindowSafe(menuSrc.Handle);
+        var targetDpi = TodoApp.Native.GetMonitorDpiSafe(_pendingMenuMon);
+        int curW = Math.Max(1, mr.right - mr.left);
+        int curH = Math.Max(1, mr.bottom - mr.top);
+        int scaledW = menuDpi > 0 ? (int)Math.Round(curW * ((double)targetDpi / menuDpi)) : curW;
+        int scaledH = menuDpi > 0 ? (int)Math.Round(curH * ((double)targetDpi / menuDpi)) : curH;
+
+        var pos = WindowBounds.ComputeTrayMenuPlacement(_pendingMenuCursor, _pendingMenuWorkArea, scaledW, scaledH);
+        TodoApp.Native.SetWindowPos(
+            menuSrc.Handle, IntPtr.Zero, pos.x, pos.y, 0, 0,
+            TodoApp.Native.SWP_NOSIZE | TodoApp.Native.SWP_NOZORDER | TodoApp.Native.SWP_NOACTIVATE);
+
+        // 若跨屏引发 WM_DPICHANGED 缩放，二次按实际物理尺寸夹回目标显示器工作区
+        if (TodoApp.Native.GetWindowRect(menuSrc.Handle, out var mr2))
+        {
+            var finalPos = WindowBounds.ComputeTrayMenuPlacement(
+                _pendingMenuCursor, _pendingMenuWorkArea, mr2.right - mr2.left, mr2.bottom - mr2.top);
+            if (mr2.left != finalPos.x || mr2.top != finalPos.y)
+            {
+                TodoApp.Native.SetWindowPos(
+                    menuSrc.Handle, IntPtr.Zero, finalPos.x, finalPos.y, 0, 0,
+                    TodoApp.Native.SWP_NOSIZE | TodoApp.Native.SWP_NOZORDER | TodoApp.Native.SWP_NOACTIVATE);
+            }
+        }
     }
 
     static string Clamp(string? s, int maxLen)
@@ -231,15 +344,15 @@ public sealed class TrayIcon : IDisposable
         return s.Length <= maxLen ? s : s[..maxLen];
     }
 
-    static (IntPtr Handle, bool Owned) LoadExeIcon()
+    static (IntPtr Handle, bool Owned) LoadExeIcon(uint dpi)
     {
         try
         {
             var exe = Environment.ProcessPath;
             if (!string.IsNullOrEmpty(exe))
             {
-                int cx = TodoApp.Native.GetSystemMetrics(49); // SM_CXSMICON
-                int cy = TodoApp.Native.GetSystemMetrics(50); // SM_CYSMICON
+                int cx = TodoApp.Native.GetSystemMetricsForDpiSafe(49, dpi); // SM_CXSMICON
+                int cy = TodoApp.Native.GetSystemMetricsForDpiSafe(50, dpi); // SM_CYSMICON
                 if (cx <= 0) cx = 16;
                 if (cy <= 0) cy = 16;
                 var hIcons = new IntPtr[1];
@@ -255,7 +368,10 @@ public sealed class TrayIcon : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("TrayIcon.LoadExeIcon", "Failed extracting exe icon", ex);
+        }
         return (LoadIconW(IntPtr.Zero, (IntPtr)32512), false); // IDI_APPLICATION 共享句柄不可 DestroyIcon
     }
 
@@ -263,10 +379,11 @@ public sealed class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (ContextMenu != null)
+        if (_contextMenu != null)
         {
-            ContextMenu.IsOpen = false;
-            ContextMenu = null;
+            _contextMenu.Opened -= ContextMenu_Opened;
+            _contextMenu.IsOpen = false;
+            _contextMenu = null;
         }
         DeleteIcon();
         if (_ownsIcon && _hIcon != IntPtr.Zero)

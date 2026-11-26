@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -8,6 +7,9 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Application = System.Windows.Application;
+using ExitEventArgs = System.Windows.ExitEventArgs;
+using ExitEventHandler = System.Windows.ExitEventHandler;
 
 namespace TodoApp.Services;
 
@@ -18,7 +20,9 @@ public static class IconExtract
 {
     public const int MaxCacheSize = 256;
     const int CustomIconDecodeWidth = 64;
-    const int StaWorkerCount = 4;
+    internal const int MaxStaWorkers = 2;
+    internal static readonly TimeSpan DefaultStaIdleTimeout = TimeSpan.FromSeconds(60);
+    internal static TimeSpan StaIdleTimeout = DefaultStaIdleTimeout;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEINFO
@@ -68,7 +72,10 @@ public static class IconExtract
                 if (info.hIcon != IntPtr.Zero) DestroyIcon(info.hIcon);
                 if (res != IntPtr.Zero) _shellReady = true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLog.Warn("IconExtract.EnsureShellInitialized", "Shell icon warmup failed", ex);
+            }
         }
     }
 
@@ -158,8 +165,9 @@ public static class IconExtract
                 DestroyIcon(info.hIcon); // 任何路径都不泄漏 GDI 句柄
             }
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("IconExtract.Get", $"Failed extracting icon for {path}", ex);
             return null;
         }
     }
@@ -192,8 +200,9 @@ public static class IconExtract
             // .ico / .exe / .dll / 其他 → Shell 图标
             return Get(path, folder: false);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("IconExtract.GetCustom", $"Failed loading custom icon {path}", ex);
             return null;
         }
     }
@@ -294,34 +303,252 @@ public static class IconExtract
     }
 
     // ---------- 后台 STA 工作池：防止 UNC/离线盘卡住 UI 线程，且满足 SHGetFileInfo 的 STA 要求 ----------
+    // 按需创建（上限 2 线程）、空闲超时自动回收、应用退出时显式停止。
+
+    readonly record struct StaWorkItem(Action Run, Action Cancel);
 
     static readonly object PoolLock = new();
-    static BlockingCollection<Action>? _staQueue;
+    static readonly Queue<StaWorkItem> StaQueue = new();
+    static readonly List<Thread> StaThreads = new();
+    static int _staWaitingCount;
+    static int _currentGenWorkerCount;
+    static int _staWorkerSeq;
+    static int _staPoolGeneration;
 
-    static void EnsureStaPool()
+    static readonly object HookLock = new();
+    static Application? _hookedApp;
+    static bool _processExitHooked;
+    static readonly ExitEventHandler ExitHandler = OnApplicationExit;
+
+    internal static int ActiveStaWorkerCount
     {
-        if (_staQueue != null) return;
+        get { lock (PoolLock) return StaThreads.Count; }
+    }
+
+    internal static bool IsExitHooked
+    {
+        get { lock (HookLock) return _hookedApp != null; }
+    }
+
+    static void OnApplicationExit(object? sender, ExitEventArgs e)
+    {
+        StopStaPool(waitMs: 200);
+        DetachExitHook();
+    }
+
+    /// <summary>在 UI 线程与进程退出时注册 STA 线程池显式停止钩子</summary>
+    public static void EnsureExitHook()
+    {
+        lock (HookLock)
+        {
+            if (!_processExitHooked)
+            {
+                _processExitHooked = true;
+                AppDomain.CurrentDomain.ProcessExit += (_, _) => StopStaPool(waitMs: 100);
+            }
+        }
+
+        var app = Application.Current;
+        if (app == null) return;
+
+        void Attach()
+        {
+            Application? prevToDetach = null;
+            lock (HookLock)
+            {
+                if (ReferenceEquals(_hookedApp, app)) return;
+                prevToDetach = _hookedApp;
+                _hookedApp = app;
+            }
+            if (prevToDetach != null)
+                UnhookApp(prevToDetach);
+            app.Exit += ExitHandler;
+        }
+
+        if (app.Dispatcher.CheckAccess())
+            Attach();
+        else if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
+            app.Dispatcher.BeginInvoke(Attach);
+    }
+
+    /// <summary>解绑应用退出时的 STA 线程池清理钩子</summary>
+    public static void DetachExitHook()
+    {
+        Application? app;
+        lock (HookLock)
+        {
+            app = _hookedApp;
+            _hookedApp = null;
+        }
+        if (app != null)
+            UnhookApp(app);
+    }
+
+    static void UnhookApp(Application app)
+    {
+        try
+        {
+            if (app.Dispatcher.CheckAccess())
+                app.Exit -= ExitHandler;
+            else if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
+                app.Dispatcher.Invoke(() => app.Exit -= ExitHandler);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("IconExtract.DetachExitHook", "Failed detaching exit hook", ex);
+        }
+    }
+
+    /// <summary>显式停止所有后台 STA 图标工作线程并取消队列中尚未开始的任务</summary>
+    public static void StopStaPool(int waitMs = 200)
+    {
+        List<StaWorkItem>? cancelled = null;
+        Thread[] threadsToJoin;
         lock (PoolLock)
         {
-            if (_staQueue != null) return;
-            var q = new BlockingCollection<Action>();
-            for (int i = 0; i < StaWorkerCount; i++)
+            _staPoolGeneration++;
+            _currentGenWorkerCount = 0;
+            if (StaQueue.Count > 0)
             {
-                var t = new Thread(() =>
-                {
-                    foreach (var work in q.GetConsumingEnumerable())
-                    {
-                        try { work(); } catch { }
-                    }
-                })
+                cancelled = new List<StaWorkItem>(StaQueue.Count);
+                while (StaQueue.Count > 0)
+                    cancelled.Add(StaQueue.Dequeue());
+            }
+            threadsToJoin = StaThreads.ToArray();
+            Monitor.PulseAll(PoolLock);
+        }
+
+        if (cancelled != null)
+        {
+            foreach (var item in cancelled)
+            {
+                try { item.Cancel(); }
+                catch (Exception ex) { AppLog.Warn("IconExtract.StopStaPool", "Cancel callback failed", ex); }
+            }
+        }
+
+        if (waitMs > 0 && threadsToJoin.Length > 0)
+        {
+            var deadline = Environment.TickCount64 + waitMs;
+            foreach (var t in threadsToJoin)
+            {
+                if (ReferenceEquals(t, Thread.CurrentThread)) continue;
+                var remaining = deadline - Environment.TickCount64;
+                if (remaining <= 0) break;
+                try { t.Join((int)remaining); }
+                catch (Exception ex) { AppLog.Warn("IconExtract.StopStaPool", "Worker join failed", ex); }
+            }
+        }
+    }
+
+    internal static void ResetForTests()
+    {
+        StopStaPool(waitMs: 500);
+        DetachExitHook();
+        StaIdleTimeout = DefaultStaIdleTimeout;
+        ClearCache();
+    }
+
+    static bool EnqueueStaWork(Action run, Action cancel)
+    {
+        if (Application.Current?.Dispatcher is { HasShutdownStarted: true })
+        {
+            cancel();
+            return false;
+        }
+
+        EnsureExitHook();
+
+        lock (PoolLock)
+        {
+            StaQueue.Enqueue(new StaWorkItem(run, cancel));
+            if (_staWaitingCount < StaQueue.Count && _currentGenWorkerCount < MaxStaWorkers)
+            {
+                var myGen = _staPoolGeneration;
+                var workerId = Interlocked.Increment(ref _staWorkerSeq);
+                _currentGenWorkerCount++;
+                var t = new Thread(() => StaWorkerLoop(myGen))
                 {
                     IsBackground = true,
-                    Name = $"JeffBox-IconSTA-{i}",
+                    Name = $"JeffBox-IconSTA-{workerId}",
                 };
                 t.SetApartmentState(ApartmentState.STA);
+                StaThreads.Add(t);
                 t.Start();
             }
-            _staQueue = q;
+            Monitor.Pulse(PoolLock);
+        }
+        return true;
+    }
+
+    static void RemoveSelfLocked(int myGen)
+    {
+        if (StaThreads.Remove(Thread.CurrentThread) && myGen == _staPoolGeneration && _currentGenWorkerCount > 0)
+            _currentGenWorkerCount--;
+    }
+
+    static void StaWorkerLoop(int myGen)
+    {
+        try
+        {
+            while (true)
+            {
+                StaWorkItem item;
+                lock (PoolLock)
+                {
+                    if (myGen != _staPoolGeneration)
+                    {
+                        RemoveSelfLocked(myGen);
+                        return;
+                    }
+
+                    if (StaQueue.Count == 0)
+                    {
+                        var timeoutMs = (int)Math.Clamp(StaIdleTimeout.TotalMilliseconds, 1, int.MaxValue);
+                        var deadline = Environment.TickCount64 + timeoutMs;
+                        _staWaitingCount++;
+                        try
+                        {
+                            while (StaQueue.Count == 0 && myGen == _staPoolGeneration)
+                            {
+                                var remaining = deadline - Environment.TickCount64;
+                                if (remaining <= 0)
+                                {
+                                    RemoveSelfLocked(myGen);
+                                    return;
+                                }
+                                Monitor.Wait(PoolLock, (int)Math.Min(remaining, int.MaxValue));
+                            }
+                        }
+                        finally
+                        {
+                            _staWaitingCount--;
+                        }
+
+                        if (myGen != _staPoolGeneration || StaQueue.Count == 0)
+                        {
+                            RemoveSelfLocked(myGen);
+                            return;
+                        }
+                    }
+
+                    item = StaQueue.Dequeue();
+                }
+
+                try
+                {
+                    item.Run();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("IconExtract.StaWorker", "STA icon worker unhandled exception", ex);
+                }
+            }
+        }
+        finally
+        {
+            lock (PoolLock)
+                RemoveSelfLocked(myGen);
         }
     }
 
@@ -334,24 +561,25 @@ public static class IconExtract
         if (ct.IsCancellationRequested)
             return Task.FromCanceled<BitmapSource?>(ct);
 
-        EnsureStaPool();
         var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _staQueue!.Add(() =>
-        {
-            if (ct.IsCancellationRequested)
+        EnqueueStaWork(
+            () =>
             {
-                tcs.TrySetCanceled(ct);
-                return;
-            }
-            try
-            {
-                tcs.TrySetResult(GetTileIcon(targetPath, iconPath));
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
+                if (ct.IsCancellationRequested)
+                {
+                    tcs.TrySetCanceled(ct);
+                    return;
+                }
+                try
+                {
+                    tcs.TrySetResult(GetTileIcon(targetPath, iconPath));
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            () => tcs.TrySetCanceled(ct.IsCancellationRequested ? ct : CancellationToken.None));
         return tcs.Task;
     }
 
@@ -364,24 +592,25 @@ public static class IconExtract
         if (ct.IsCancellationRequested)
             return Task.FromCanceled<BitmapSource?>(ct);
 
-        EnsureStaPool();
         var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _staQueue!.Add(() =>
-        {
-            if (ct.IsCancellationRequested)
+        EnqueueStaWork(
+            () =>
             {
-                tcs.TrySetCanceled(ct);
-                return;
-            }
-            try
-            {
-                tcs.TrySetResult(GetCustomCached(path));
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
+                if (ct.IsCancellationRequested)
+                {
+                    tcs.TrySetCanceled(ct);
+                    return;
+                }
+                try
+                {
+                    tcs.TrySetResult(GetCustomCached(path));
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            () => tcs.TrySetCanceled(ct.IsCancellationRequested ? ct : CancellationToken.None));
         return tcs.Task;
     }
 }

@@ -30,11 +30,27 @@ public sealed class MdFolderIndex
         public required List<string> Tokens { get; init; }
     }
 
-    const long MaxIndexBytes = 4L * 1024 * 1024;
+    public const int DefaultMaxFiles = 2000;
+    public const long DefaultMaxTotalBytes = 64L * 1024 * 1024;
+    const long MaxSingleFileBytes = 4L * 1024 * 1024;
+
+    readonly int _maxFiles;
+    readonly long _maxTotalBytes;
     readonly object _gate = new();
     string _folder = "";
+    long _totalBytes;
+    bool _isTruncated;
     readonly Dictionary<string, IndexedDoc> _docs = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, HashSet<string>> _inverted = new(StringComparer.OrdinalIgnoreCase);
+
+    public MdFolderIndex(int maxFiles = DefaultMaxFiles, long maxTotalBytes = DefaultMaxTotalBytes)
+    {
+        _maxFiles = Math.Max(1, maxFiles);
+        _maxTotalBytes = Math.Max(1, maxTotalBytes);
+    }
+
+    public int MaxFiles => _maxFiles;
+    public long MaxTotalBytes => _maxTotalBytes;
 
     public string CurrentFolder
     {
@@ -46,14 +62,40 @@ public sealed class MdFolderIndex
         get { lock (_gate) return _docs.Count; }
     }
 
-    public async Task<int> BuildOrRefreshAsync(string folder, CancellationToken ct = default)
+    public long TotalBytes
+    {
+        get { lock (_gate) return _totalBytes; }
+    }
+
+    public bool IsTruncated
+    {
+        get { lock (_gate) return _isTruncated; }
+    }
+
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _folder = "";
+            _docs.Clear();
+            _inverted.Clear();
+            _totalBytes = 0;
+            _isTruncated = false;
+        }
+    }
+
+    public Task<int> BuildOrRefreshAsync(string folder, CancellationToken ct = default)
     {
         var fullRoot = Path.GetFullPath(folder).TrimEnd('\\', '/');
-        return await Task.Run(() =>
+        return Task.Run(() =>
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var diskFiles = EnumerateSearchableFiles(fullRoot).ToList();
+            diskFiles.Sort(StringComparer.OrdinalIgnoreCase);
             var toIndex = new List<(string Path, long WriteTicks, long Length)>();
+            int keptCount = 0;
+            long keptBytes = 0;
+            bool truncated = false;
 
             lock (_gate)
             {
@@ -62,6 +104,8 @@ public sealed class MdFolderIndex
                     _folder = fullRoot;
                     _docs.Clear();
                     _inverted.Clear();
+                    _totalBytes = 0;
+                    _isTruncated = false;
                 }
 
                 foreach (var f in diskFiles)
@@ -70,15 +114,28 @@ public sealed class MdFolderIndex
                     try
                     {
                         var info = new FileInfo(f);
-                        if (!info.Exists || info.Length > MaxIndexBytes) continue;
+                        if (!info.Exists || info.Length > MaxSingleFileBytes) continue;
+
+                        if (keptCount >= _maxFiles || keptBytes + info.Length > _maxTotalBytes)
+                        {
+                            truncated = true;
+                            break;
+                        }
+
                         seen.Add(f);
+                        keptCount++;
+                        keptBytes += info.Length;
+
                         if (_docs.TryGetValue(f, out var existing) &&
                             existing.WriteTicks == info.LastWriteTimeUtc.Ticks &&
                             existing.Length == info.Length)
                             continue;
                         toIndex.Add((f, info.LastWriteTimeUtc.Ticks, info.Length));
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("MdFolderIndexStat", $"Failed to stat {f}", ex);
+                    }
                 }
 
                 var removed = _docs.Keys.Where(k => !seen.Contains(k)).ToList();
@@ -107,7 +164,10 @@ public sealed class MdFolderIndex
                         Tokens = tokens,
                     });
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("MdFolderIndexRead", $"Failed to read {item.Path}", ex);
+                }
             }
 
             lock (_gate)
@@ -128,6 +188,8 @@ public sealed class MdFolderIndex
                         set.Add(doc.Path);
                     }
                 }
+                _totalBytes = _docs.Values.Sum(d => d.Length);
+                _isTruncated = truncated;
                 return _docs.Count;
             }
         }, ct);
@@ -302,7 +364,7 @@ public sealed class MdFolderIndex
             var dir = stack.Pop();
             IEnumerable<string> subs;
             try { subs = Directory.EnumerateDirectories(dir); }
-            catch { continue; }
+            catch (Exception ex) { AppLog.Warn("MdFolderIndexEnumDirs", $"Failed to enumerate {dir}", ex); continue; }
             foreach (var sub in subs)
             {
                 var name = Path.GetFileName(sub);
@@ -317,7 +379,7 @@ public sealed class MdFolderIndex
 
             IEnumerable<string> files;
             try { files = Directory.EnumerateFiles(dir); }
-            catch { continue; }
+            catch (Exception ex) { AppLog.Warn("MdFolderIndexEnumFiles", $"Failed to enumerate files in {dir}", ex); continue; }
             foreach (var f in files)
             {
                 var ext = Path.GetExtension(f);
