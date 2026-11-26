@@ -57,6 +57,8 @@ public partial class MainWindow
             _suppressSaveOnClose = true;
             _forceExit = true;
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
+            CancelTodoPendingSave();
+            LauncherStorage.CancelPendingSave();
 
             // 覆盖前把当前数据先存一份临时安全副本，误导入还能救
             _ = DataBackup.ExportToTemp();
