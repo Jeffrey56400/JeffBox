@@ -48,7 +48,7 @@ public static class MdDraftStore
         }
         catch (Exception ex)
         {
-            App.LogCrash("MdDraftSave", ex);
+            AppLog.Error("MdDraftSave", ex);
         }
     }
 

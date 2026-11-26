@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Text;
@@ -19,8 +20,8 @@ using DataObjectPastingEventArgs = System.Windows.DataObjectPastingEventArgs;
 
 /// <summary>
 /// Markdown 编辑阅读器：支持「编辑 ⇄ 预览」、宽窗口分屏实时预览（防抖增量刷新）、
-/// 单遍大纲 O(1) 跳转、编码与 BOM 保持、原子保存、预览态 Ctrl+F、划词复制、
-/// 滚动同步、剪贴板贴图、草稿自动暂存/崩溃恢复、外部修改监测、HTML/PDF 导出及跨文档检索。
+/// 虚拟化块渲染、单遍大纲 O(1) 跳转、编码与 BOM 保持、原子保存、预览态 Ctrl+F、
+/// 划词复制、滚动同步、剪贴板贴图、草稿自动暂存/崩溃恢复、外部修改监测、HTML/PDF 导出及跨文档检索。
 /// </summary>
 public partial class MdToolView : UserControl
 {
@@ -54,7 +55,10 @@ public partial class MdToolView : UserControl
 
     MdDocument _doc = MarkdownLite.Parse("");
     long _docVersion;
-    int _renderedCount;
+    ObservableCollection<MdBlock> _previewBlocks = new();
+    VirtualizingStackPanel? _previewVsp;
+    ScrollViewer? _previewHost;
+    int _pendingJumpBlock = -1;
     readonly List<(int Level, string Title, int BlockIndex)> _outline = new();
     readonly MdPreviewSelection _selection;
 
@@ -79,9 +83,8 @@ public partial class MdToolView : UserControl
     readonly MdFolderIndex _folderIndex = new();
     CancellationTokenSource? _folderSearchCts;
 
-    // 超过 2MB 自动切只读阅读；预览分块续载（首屏 300 块，接近底部再续 300）
+    // 超过 2MB 自动切只读阅读
     const long ReadOnlyBytes = 2 * 1024 * 1024;
-    const int ChunkSize = 300;
     const double SplitMinWidth = 680;
 
     public bool IsDirty => _dirty;
@@ -90,14 +93,15 @@ public partial class MdToolView : UserControl
 
     public void FocusEditor()
     {
-        if (_previewMode) PreviewHost.Focus();
+        if (_previewMode) PreviewList.Focus();
         else Editor.Focus();
     }
 
     public MdToolView()
     {
         InitializeComponent();
-        _selection = new MdPreviewSelection(PreviewPanel);
+        _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
+        PreviewList.ItemsSource = _previewBlocks;
         RecentBtn.Click += RecentBtn_Click;
 
         DataObject.AddPastingHandler(Editor, OnEditorPaste);
@@ -129,15 +133,64 @@ public partial class MdToolView : UserControl
         SizeChanged += (_, _) => UpdateSplitState();
         IsVisibleChanged += (_, e) =>
         {
-            if (e.NewValue is true && _pendingExternalCheck)
+            if (e.NewValue is true)
             {
-                _pendingExternalCheck = false;
-                CheckExternalChange();
+                if (_pendingExternalCheck)
+                {
+                    _pendingExternalCheck = false;
+                    CheckExternalChange();
+                }
+                if (_file != null)
+                    UpdateWindowTitle();
             }
         };
 
         UpdateModeControls();
         UpdatePathLabel();
+    }
+
+    string GetFullPreviewPlainText()
+    {
+        var sb = new StringBuilder();
+        foreach (var b in _doc.Blocks)
+        {
+            var t = MarkdownLite.GetBlockPlainText(b);
+            if (t.Length == 0) continue;
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append(t);
+        }
+        return sb.ToString();
+    }
+
+    void PreviewVsp_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not VirtualizingStackPanel vsp) return;
+        _previewVsp = vsp;
+        _previewHost = FindAncestor<ScrollViewer>(vsp);
+        _selection.AttachPanel(vsp);
+        if (_pendingJumpBlock >= 0)
+        {
+            int bIdx = _pendingJumpBlock;
+            _pendingJumpBlock = -1;
+            JumpToBlockIndex(bIdx);
+        }
+    }
+
+    void PreviewBlockHost_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is ContentControl cc)
+            cc.Content = e.NewValue is MdBlock block ? MarkdownLite.CreateElement(block, ResolveImage) : null;
+    }
+
+    static T? FindAncestor<T>(DependencyObject d) where T : DependencyObject
+    {
+        var cur = VisualTreeHelper.GetParent(d);
+        while (cur != null)
+        {
+            if (cur is T hit) return hit;
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+        return null;
     }
 
     void MdToolView_Loaded(object sender, RoutedEventArgs e)
@@ -189,7 +242,6 @@ public partial class MdToolView : UserControl
 
     void HostWindow_Closed(object? sender, EventArgs e)
     {
-        // 正常退出（已通过 ConfirmDiscardAsync 确认）：清理草稿避免下次启动误判为崩溃恢复
         MdDraftStore.Clear();
         StopWatcher();
     }
@@ -233,12 +285,20 @@ public partial class MdToolView : UserControl
         }
     }
 
-    /// <summary>切到本工具页时调用：先检查未保存草稿崩溃恢复，否则自动恢复上次编辑的文件</summary>
-    public async void OnShown()
+    /// <summary>切到本工具页时调用：延迟一个 UI tick 以避开紧随其后的 OpenExternalAsync，再检查草稿恢复或 RecentMd</summary>
+    public void OnShown()
     {
         if (_openingExternal) return;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            if (_openingExternal || _file != null || Editor.Text.Length > 0 || _userNew) return;
+            await TryRecoverOrLoadRecentAsync();
+        }, DispatcherPriority.Input);
+    }
 
-        if (!_recoveryChecked && _file == null && Editor.Text.Length == 0 && !_userNew)
+    async Task TryRecoverOrLoadRecentAsync()
+    {
+        if (!_recoveryChecked)
         {
             _recoveryChecked = true;
             var draft = MdDraftStore.TryLoad();
@@ -251,6 +311,7 @@ public partial class MdToolView : UserControl
                 var recover = await ThemeDialog.ConfirmAsync(
                     Loc.F("Md.RecoverPromptFmt", docName, savedAt),
                     okText: Loc.Get("Md.RecoverBtn"));
+                if (_openingExternal) return;
                 if (recover)
                 {
                     RestoreDraft(draft);
@@ -393,7 +454,7 @@ public partial class MdToolView : UserControl
     {
         var s = AppSettings.Current;
         s.RecentFiles.RemoveAll(f => f.Equals(path, StringComparison.OrdinalIgnoreCase));
-        if (s.RecentMd == path) s.RecentMd = "";
+        if (s.RecentMd.Equals(path, StringComparison.OrdinalIgnoreCase)) s.RecentMd = "";
         s.Save();
     }
 
@@ -406,7 +467,7 @@ public partial class MdToolView : UserControl
         _file = null;
         _docText = "";
         _encoding = MdFileIo.Utf8NoBom;
-        _readOnly = false;          // 新建可编辑（不复位会卡在只读预览）
+        _readOnly = false;
         _fileLocked = false;
         Editor.IsReadOnly = false;
         Editor.Clear();
@@ -421,8 +482,10 @@ public partial class MdToolView : UserControl
         SetDirty(false);
         UpdatePathLabel();
         UpdateWindowTitle();
-        if (_previewMode || _splitActive) RenderPreviewFull();
-        EnterEditMode();
+        if (_splitActive)
+            RenderPreviewFull();
+        else if (_previewMode)
+            EnterEditMode();
         Editor.Focus();
     }
 
@@ -463,7 +526,7 @@ public partial class MdToolView : UserControl
             if (_readOnly)
             {
                 _docText = text;
-                Editor.Clear(); // >2MB 只读文档不再整份塞进 Editor.Text
+                Editor.Clear();
             }
             else
             {
@@ -502,7 +565,7 @@ public partial class MdToolView : UserControl
         catch (Exception ex)
         {
             _loading = false;
-            App.LogCrash("MdLoadFile", ex);
+            AppLog.Error("MdLoadFile", ex);
             _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.OpenFailedFmt", path));
             return false;
         }
@@ -515,12 +578,7 @@ public partial class MdToolView : UserControl
             int bIdx = FindBlockIndexByLine(lineIdx);
             if (bIdx >= 0)
             {
-                EnsureBlocksMaterialized(bIdx + 30);
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (bIdx < PreviewPanel.Children.Count && PreviewPanel.Children[bIdx] is FrameworkElement fe)
-                        fe.BringIntoView();
-                }, DispatcherPriority.Loaded);
+                Dispatcher.BeginInvoke(() => JumpToBlockIndex(bIdx), DispatcherPriority.Loaded);
             }
             return;
         }
@@ -596,14 +654,14 @@ public partial class MdToolView : UserControl
         }
         catch (Exception ex)
         {
-            App.LogCrash("MdWriteTo", ex);
+            AppLog.Error("MdWriteTo", ex);
             _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.SaveFailedFmt", path));
             return false;
         }
     }
 
     static Task ShowAlertAsync(string title, string message)
-        => ThemeDialog.ConfirmAsync(title + "\n\n" + message, okText: Loc.Get("Ok"));
+        => ThemeDialog.AlertAsync(title, message);
 
     /// <summary>未保存时询问（主题化三态弹窗）；返回 false = 用户取消操作；选「不保存」时不提前清 _dirty</summary>
     public async Task<bool> ConfirmDiscardAsync()
@@ -778,6 +836,7 @@ public partial class MdToolView : UserControl
 
         _previewMode = false;
         _splitActive = false;
+        _splitWanted = false;
         ApplyPaneLayout();
         UpdateModeControls();
         OutlinePanel.Visibility = Visibility.Collapsed;
@@ -826,7 +885,7 @@ public partial class MdToolView : UserControl
         {
             Editor.Visibility = Visibility.Visible;
             SplitHandle.Visibility = Visibility.Visible;
-            PreviewHost.Visibility = Visibility.Visible;
+            PreviewList.Visibility = Visibility.Visible;
             EditorCol.Width = new GridLength(1, GridUnitType.Star);
             SplitterCol.Width = GridLength.Auto;
             PreviewCol.Width = new GridLength(1, GridUnitType.Star);
@@ -835,7 +894,7 @@ public partial class MdToolView : UserControl
         {
             Editor.Visibility = Visibility.Collapsed;
             SplitHandle.Visibility = Visibility.Collapsed;
-            PreviewHost.Visibility = Visibility.Visible;
+            PreviewList.Visibility = Visibility.Visible;
             EditorCol.Width = new GridLength(0);
             SplitterCol.Width = new GridLength(0);
             PreviewCol.Width = new GridLength(1, GridUnitType.Star);
@@ -844,7 +903,7 @@ public partial class MdToolView : UserControl
         {
             Editor.Visibility = Visibility.Visible;
             SplitHandle.Visibility = Visibility.Collapsed;
-            PreviewHost.Visibility = Visibility.Collapsed;
+            PreviewList.Visibility = Visibility.Collapsed;
             EditorCol.Width = new GridLength(1, GridUnitType.Star);
             SplitterCol.Width = new GridLength(0);
             PreviewCol.Width = new GridLength(0);
@@ -867,7 +926,7 @@ public partial class MdToolView : UserControl
         }
     }
 
-    // ---------- 单遍解析、大纲 O(1) 跳转与分块增量渲染 ----------
+    // ---------- 单遍解析、大纲 O(1) 跳转与虚拟化增量渲染 ----------
 
     void RenderPreviewFull()
     {
@@ -875,10 +934,10 @@ public partial class MdToolView : UserControl
         _selection.ClearFindHighlight();
         _doc = MarkdownLite.Parse(CurrentText);
         _docVersion++;
-        _renderedCount = 0;
-        PreviewPanel.Children.Clear();
-        AppendBlocks(ChunkSize);
+        _previewBlocks = new ObservableCollection<MdBlock>(_doc.Blocks);
+        PreviewList.ItemsSource = _previewBlocks;
         RebuildOutlineFromDoc();
+        _selection.RefreshVisualTree();
     }
 
     void ApplyIncrementalPreviewUpdate()
@@ -886,50 +945,52 @@ public partial class MdToolView : UserControl
         var newDoc = MarkdownLite.Parse(CurrentText);
         var oldBlocks = _doc.Blocks;
         var newBlocks = newDoc.Blocks;
-        int oldRendered = Math.Min(_renderedCount, PreviewPanel.Children.Count);
 
         int prefix = 0;
-        int maxPrefix = Math.Min(oldRendered, newBlocks.Count);
+        int maxPrefix = Math.Min(oldBlocks.Count, newBlocks.Count);
         while (prefix < maxPrefix && oldBlocks[prefix].ContentEquals(newBlocks[prefix]))
+        {
+            _previewBlocks[prefix].StartLine = newBlocks[prefix].StartLine;
+            _previewBlocks[prefix].EndLine = newBlocks[prefix].EndLine;
             prefix++;
+        }
 
-        if (oldBlocks.Count == newBlocks.Count && oldRendered == oldBlocks.Count)
+        if (oldBlocks.Count == newBlocks.Count)
         {
             for (int i = prefix; i < newBlocks.Count; i++)
             {
                 if (!oldBlocks[i].ContentEquals(newBlocks[i]))
                 {
-                    PreviewPanel.Children.RemoveAt(i);
-                    PreviewPanel.Children.Insert(i, MarkdownLite.CreateElement(newBlocks[i], ResolveImage));
+                    _previewBlocks[i] = newBlocks[i];
+                }
+                else
+                {
+                    _previewBlocks[i].StartLine = newBlocks[i].StartLine;
+                    _previewBlocks[i].EndLine = newBlocks[i].EndLine;
                 }
             }
-            _renderedCount = PreviewPanel.Children.Count;
         }
-        else if (oldRendered == oldBlocks.Count)
+        else
         {
             int suffix = 0;
             int maxSuffix = Math.Min(oldBlocks.Count - prefix, newBlocks.Count - prefix);
             while (suffix < maxSuffix &&
                    oldBlocks[oldBlocks.Count - 1 - suffix].ContentEquals(newBlocks[newBlocks.Count - 1 - suffix]))
+            {
+                var oldTail = _previewBlocks[oldBlocks.Count - 1 - suffix];
+                var newTail = newBlocks[newBlocks.Count - 1 - suffix];
+                oldTail.StartLine = newTail.StartLine;
+                oldTail.EndLine = newTail.EndLine;
                 suffix++;
+            }
 
             int removeCount = oldBlocks.Count - prefix - suffix;
             for (int r = 0; r < removeCount; r++)
-                PreviewPanel.Children.RemoveAt(prefix);
+                _previewBlocks.RemoveAt(prefix);
 
             int insertCount = newBlocks.Count - prefix - suffix;
             for (int k = 0; k < insertCount; k++)
-                PreviewPanel.Children.Insert(prefix + k, MarkdownLite.CreateElement(newBlocks[prefix + k], ResolveImage));
-
-            _renderedCount = PreviewPanel.Children.Count;
-        }
-        else
-        {
-            while (PreviewPanel.Children.Count > prefix)
-                PreviewPanel.Children.RemoveAt(PreviewPanel.Children.Count - 1);
-            _renderedCount = prefix;
-            _doc = newDoc;
-            AppendBlocks(ChunkSize);
+                _previewBlocks.Insert(prefix + k, newBlocks[prefix + k]);
         }
 
         bool outlineChanged = IsOutlineChanged(_doc.Outline, newDoc.Outline);
@@ -989,33 +1050,30 @@ public partial class MdToolView : UserControl
         }
     }
 
-    /// <summary>O(1) 标题块索引跳转：按需补齐前面块后直接 BringIntoView，无 guard 上限</summary>
+    /// <summary>O(1) 标题块索引跳转：虚拟化列表直接 BringIndexIntoViewPublic，无 guard 上限也不卡主线程</summary>
     void ScrollToHeading(int idx)
     {
         if (idx < 0 || idx >= _outline.Count) return;
-        int targetBlock = _outline[idx].BlockIndex;
-        if (targetBlock < 0 || targetBlock >= _doc.Blocks.Count) return;
-
-        EnsureBlocksMaterialized(Math.Min(_doc.Blocks.Count, targetBlock + 30));
-        PreviewPanel.UpdateLayout();
-        if (targetBlock < PreviewPanel.Children.Count && PreviewPanel.Children[targetBlock] is FrameworkElement fe)
-            fe.BringIntoView();
+        JumpToBlockIndex(_outline[idx].BlockIndex);
     }
 
-    void EnsureBlocksMaterialized(int upToExclusive)
+    FrameworkElement? JumpToBlockIndex(int blockIdx)
     {
-        int target = Math.Min(upToExclusive, _doc.Blocks.Count);
-        if (_renderedCount >= target) return;
-        AppendBlocks(target - _renderedCount);
-    }
+        if (blockIdx < 0 || blockIdx >= _previewBlocks.Count) return null;
+        if (_previewVsp == null)
+        {
+            _pendingJumpBlock = blockIdx;
+            PreviewList.UpdateLayout();
+        }
+        if (_previewVsp == null) return null;
 
-    void AppendBlocks(int count)
-    {
-        int end = Math.Min(_renderedCount + count, _doc.Blocks.Count);
-        for (int i = _renderedCount; i < end; i++)
-            PreviewPanel.Children.Add(MarkdownLite.CreateElement(_doc.Blocks[i], ResolveImage));
-        _renderedCount = end;
+        _previewVsp.BringIndexIntoViewPublic(blockIdx);
+        PreviewList.UpdateLayout();
+        var container = PreviewList.ItemContainerGenerator.ContainerFromIndex(blockIdx) as FrameworkElement;
+        if (container != null)
+            container.BringIntoView();
         _selection.RefreshVisualTree();
+        return container;
     }
 
     // ---------- 滚动同步（编辑 ⇄ 预览 / 分屏联动） ----------
@@ -1060,30 +1118,29 @@ public partial class MdToolView : UserControl
         {
             if (atBottom)
             {
-                EnsureBlocksMaterialized(_doc.Blocks.Count);
                 Dispatcher.BeginInvoke(() =>
                 {
-                    PreviewHost.ScrollToBottom();
-                    _syncingScroll = false;
+                    try
+                    {
+                        JumpToBlockIndex(_doc.Blocks.Count - 1);
+                        _previewHost?.ScrollToBottom();
+                    }
+                    finally
+                    {
+                        Dispatcher.BeginInvoke(() => _syncingScroll = false, DispatcherPriority.Background);
+                    }
                 }, DispatcherPriority.Loaded);
                 return;
             }
 
             int bIdx = FindBlockIndexByLine(lineIdx);
             if (bIdx < 0) { _syncingScroll = false; return; }
-            EnsureBlocksMaterialized(bIdx + 40);
             Dispatcher.BeginInvoke(() =>
             {
                 try
                 {
-                    if (bIdx < PreviewPanel.Children.Count && PreviewPanel.Children[bIdx] is FrameworkElement fe)
-                    {
-                        PreviewPanel.UpdateLayout();
-                        var top = fe.TransformToAncestor(PreviewPanel).Transform(new System.Windows.Point(0, 0)).Y;
-                        PreviewHost.ScrollToVerticalOffset(Math.Max(0, top));
-                    }
+                    JumpToBlockIndex(bIdx);
                 }
-                catch { }
                 finally
                 {
                     Dispatcher.BeginInvoke(() => _syncingScroll = false, DispatcherPriority.Background);
@@ -1098,23 +1155,28 @@ public partial class MdToolView : UserControl
 
     int GetPreviewTopSourceLine()
     {
-        int count = PreviewPanel.Children.Count;
-        if (count == 0 || _doc.Blocks.Count == 0) return 0;
-        double offset = PreviewHost.VerticalOffset;
-        int lo = 0, hi = Math.Min(count, _doc.Blocks.Count) - 1, hit = 0;
-        while (lo <= hi)
+        if (_previewVsp == null || _previewHost == null || _previewVsp.Children.Count == 0)
+            return 0;
+
+        int bestLine = 0;
+        double bestY = double.MaxValue;
+        for (int i = 0; i < _previewVsp.Children.Count; i++)
         {
-            int mid = lo + (hi - lo) / 2;
-            if (PreviewPanel.Children[mid] is not FrameworkElement fe) { lo = mid + 1; continue; }
+            if (_previewVsp.Children[i] is not FrameworkElement fe) continue;
+            if (fe.DataContext is not MdBlock block) continue;
             try
             {
-                var y = fe.TransformToAncestor(PreviewPanel).Transform(new System.Windows.Point(0, 0)).Y;
-                if (y <= offset + 4) { hit = mid; lo = mid + 1; }
-                else hi = mid - 1;
+                var pt = fe.TransformToAncestor(_previewHost).Transform(new System.Windows.Point(0, 0));
+                if (pt.Y + fe.ActualHeight > 0 && pt.Y < bestY)
+                {
+                    bestY = pt.Y;
+                    bestLine = block.StartLine;
+                    if (pt.Y >= -4) break;
+                }
             }
-            catch { break; }
+            catch { }
         }
-        return _doc.Blocks[hit].StartLine;
+        return bestLine;
     }
 
     void Editor_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -1125,12 +1187,7 @@ public partial class MdToolView : UserControl
 
     void PreviewHost_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
-        if (_renderedCount < _doc.Blocks.Count &&
-            e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 400)
-        {
-            AppendBlocks(ChunkSize);
-        }
-
+        _selection.RefreshVisualTree();
         if (_splitActive && !_syncingScroll && Math.Abs(e.VerticalChange) >= 0.5 && Editor.LineCount > 0)
         {
             _syncingScroll = true;
@@ -1201,7 +1258,7 @@ public partial class MdToolView : UserControl
             return;
         }
 
-        bool searchPreview = _previewMode || (_splitActive && PreviewHost.IsKeyboardFocusWithin);
+        bool searchPreview = _previewMode || (_splitActive && PreviewList.IsKeyboardFocusWithin);
         if (searchPreview)
             FindNextInPreview(term, backward);
         else
@@ -1289,15 +1346,14 @@ public partial class MdToolView : UserControl
         var m = _previewMatches[_previewFindIdx];
         FindCount.Text = $"{_previewFindIdx + 1}/{_previewMatches.Count}";
 
-        EnsureBlocksMaterialized(m.BlockIndex + 30);
-        PreviewPanel.UpdateLayout();
-        if (m.BlockIndex < PreviewPanel.Children.Count && PreviewPanel.Children[m.BlockIndex] is FrameworkElement fe)
+        var container = JumpToBlockIndex(m.BlockIndex);
+        if (container != null)
         {
-            var rect = _selection.HighlightBlockRange(fe, m.CharOffset, m.Length);
+            var rect = _selection.HighlightBlockRange(container, m.CharOffset, m.Length);
             if (rect.HasValue)
-                PreviewPanel.BringIntoView(rect.Value);
+                container.BringIntoView(rect.Value);
             else
-                fe.BringIntoView();
+                container.BringIntoView();
         }
     }
 
@@ -1381,7 +1437,7 @@ public partial class MdToolView : UserControl
         }
         catch (Exception ex)
         {
-            App.LogCrash("MdExportHtml", ex);
+            AppLog.Error("MdExportHtml", ex);
             _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dlg.FileName));
         }
     }
@@ -1395,7 +1451,7 @@ public partial class MdToolView : UserControl
         }
         catch (Exception ex)
         {
-            App.LogCrash("MdPrint", ex);
+            AppLog.Error("MdPrint", ex);
             _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", title));
         }
     }
@@ -1425,7 +1481,7 @@ public partial class MdToolView : UserControl
         }
         catch (Exception ex)
         {
-            App.LogCrash("MdBatchExport", ex);
+            AppLog.Error("MdBatchExport", ex);
             await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dstDlg.FolderName));
         }
     }
@@ -1446,7 +1502,6 @@ public partial class MdToolView : UserControl
         FolderSearchPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (!open) { FocusEditor(); return; }
 
-        // 若尚未建索引且当前已打开文件，默认按需索引当前文件所在目录
         if (string.IsNullOrEmpty(_folderIndex.CurrentFolder) && !string.IsNullOrEmpty(_file))
         {
             var dir = Path.GetDirectoryName(_file);
@@ -1492,7 +1547,7 @@ public partial class MdToolView : UserControl
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            App.LogCrash("MdFolderIndex", ex);
+            AppLog.Error("MdFolderIndex", ex);
         }
     }
 

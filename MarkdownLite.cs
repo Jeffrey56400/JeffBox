@@ -44,8 +44,8 @@ public sealed record MdTableRow(IReadOnlyList<string> Cells, bool IsHeader);
 public sealed class MdBlock
 {
     public MdBlockKind Kind { get; init; }
-    public int StartLine { get; init; }
-    public int EndLine { get; init; }
+    public int StartLine { get; set; }
+    public int EndLine { get; set; }
     public string Text { get; init; } = "";
     public string Extra { get; init; } = "";
     public int IntParam { get; init; }
@@ -239,7 +239,7 @@ public static partial class MarkdownLite
         catch (Exception ex)
         {
             // 渲染异常绝不冒泡成闪退：显示错误块并保留原文
-            App.LogCrash("MarkdownRender", ex);
+            AppLog.Error("MarkdownRender", ex);
             var tb = MakeText(Loc.Get("MdRenderFail"), 12.5, FontWeights.Normal, "Danger");
             tb.Margin = new Thickness(0, 0, 0, 8);
             host.Children.Add(tb);
@@ -928,7 +928,7 @@ public static partial class MarkdownLite
 
     static void ApplyHighlightBrush(Run run)
     {
-        if (System.Windows.Application.Current?.TryFindResource("HighlightBg") != null)
+        if (System.Windows.Application.Current != null)
             run.SetResourceReference(TextElement.BackgroundProperty, "HighlightBg");
         else
             run.Background = Theme.Current == Theme.Dark ? HighlightDark : HighlightLight;

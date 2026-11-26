@@ -11,24 +11,30 @@ using Clipboard = System.Windows.Clipboard;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Panel = System.Windows.Controls.Panel;
 using Point = System.Windows.Point;
 
 namespace TodoApp.Views;
 
 /// <summary>
 /// Markdown 预览区文字划词选择与搜索高亮：
-/// 在保持轻量 TextBlock + 分块加载的同时支持跨块拖拽选区、Ctrl+C 复制、Ctrl+A 全选、右键复制，
-/// 以及 Ctrl+F 搜索命中的精确字符范围高亮。
+/// 支持虚拟化预览面板上的可见块跨段拖拽选区、Ctrl+C 复制、Ctrl+A 全选（含大文档全文复制）、
+/// 右键复制以及 Ctrl+F 搜索命中的精确字符范围高亮。
 /// </summary>
 public sealed class MdPreviewSelection
 {
-    readonly StackPanel _panel;
-    readonly PreviewAdorner _adorner;
+    readonly FrameworkElement _host;
+    readonly Func<string>? _fullTextProvider;
+    Panel? _panel;
+    PreviewAdorner? _adorner;
     readonly List<TextBlock> _textBlocks = new();
+    readonly Action<string> _themeChangedHandler;
     bool _adorned;
+    bool _themeHooked;
 
     bool _mouseDown;
     bool _dragging;
+    bool _allDocumentSelected;
     Point _downPoint;
 
     int _anchorIdx = -1;
@@ -40,26 +46,70 @@ public sealed class MdPreviewSelection
     int _findStart;
     int _findLength;
 
-    public bool HasSelection => _anchorIdx >= 0 && _activeIdx >= 0 && _anchorPtr != null && _activePtr != null &&
-                                (_anchorIdx != _activeIdx || _anchorPtr.CompareTo(_activePtr) != 0);
+    public bool HasSelection =>
+        _allDocumentSelected ||
+        (_anchorIdx >= 0 && _activeIdx >= 0 && _anchorPtr != null && _activePtr != null &&
+         (_anchorIdx != _activeIdx || _anchorPtr.CompareTo(_activePtr) != 0));
 
-    public MdPreviewSelection(StackPanel panel)
+    public MdPreviewSelection(FrameworkElement host, Func<string>? fullTextProvider = null)
     {
+        _host = host;
+        _fullTextProvider = fullTextProvider;
+        _themeChangedHandler = _ =>
+        {
+            if (HasSelection || _findTb != null)
+                _host.Dispatcher.BeginInvoke(() => _adorner?.InvalidateVisual());
+        };
+        _host.Loaded += (_, _) =>
+        {
+            if (_themeHooked) return;
+            _themeHooked = true;
+            Theme.Changed += _themeChangedHandler;
+        };
+        _host.Unloaded += (_, _) =>
+        {
+            if (!_themeHooked) return;
+            _themeHooked = false;
+            Theme.Changed -= _themeChangedHandler;
+        };
+    }
+
+    public void AttachPanel(Panel panel)
+    {
+        if (ReferenceEquals(_panel, panel))
+        {
+            RefreshVisualTree();
+            return;
+        }
+        if (_panel != null)
+        {
+            _panel.PreviewMouseLeftButtonDown -= OnMouseDown;
+            _panel.PreviewMouseMove -= OnMouseMove;
+            _panel.PreviewMouseLeftButtonUp -= OnMouseUp;
+            _panel.LayoutUpdated -= OnPanelLayoutUpdated;
+        }
+
         _panel = panel;
-        _adorner = new PreviewAdorner(this, _panel);
         _panel.Background ??= Brushes.Transparent;
+        _adorner = new PreviewAdorner(this, _panel);
+        _adorned = false;
         _panel.PreviewMouseLeftButtonDown += OnMouseDown;
         _panel.PreviewMouseMove += OnMouseMove;
         _panel.PreviewMouseLeftButtonUp += OnMouseUp;
-        _panel.LayoutUpdated += (_, _) =>
-        {
-            if (HasSelection || _findTb != null) _adorner.InvalidateVisual();
-        };
+        _panel.LayoutUpdated += OnPanelLayoutUpdated;
+        RefreshVisualTree();
+    }
+
+    void OnPanelLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (HasSelection || _findTb != null)
+            _adorner?.InvalidateVisual();
     }
 
     public void RefreshVisualTree()
     {
         _textBlocks.Clear();
+        if (_panel == null) return;
         CollectTextBlocks(_panel, _textBlocks);
         foreach (var tb in _textBlocks)
         {
@@ -71,12 +121,13 @@ public sealed class MdPreviewSelection
 
     public void ClearSelection()
     {
-        if (_anchorIdx < 0 && _activeIdx < 0) return;
+        if (!HasSelection) return;
+        _allDocumentSelected = false;
         _anchorIdx = -1;
         _activeIdx = -1;
         _anchorPtr = null;
         _activePtr = null;
-        _adorner.InvalidateVisual();
+        _adorner?.InvalidateVisual();
     }
 
     public void ClearFindHighlight()
@@ -85,12 +136,13 @@ public sealed class MdPreviewSelection
         _findTb = null;
         _findStart = 0;
         _findLength = 0;
-        _adorner.InvalidateVisual();
+        _adorner?.InvalidateVisual();
     }
 
     public Rect? HighlightBlockRange(FrameworkElement blockElement, int charOffset, int length)
     {
         RefreshVisualTree();
+        if (_panel == null) return null;
         var targets = new List<TextBlock>();
         CollectTextBlocks(blockElement, targets);
         int remaining = charOffset;
@@ -103,7 +155,7 @@ public sealed class MdPreviewSelection
                 _findStart = remaining;
                 _findLength = Math.Min(length, plainLen - remaining);
                 EnsureAdornerAttached();
-                _adorner.InvalidateVisual();
+                _adorner?.InvalidateVisual();
 
                 var (p0, p1) = GetPointersByOffset(tb, _findStart, _findLength);
                 if (p0 != null && p1 != null)
@@ -115,14 +167,14 @@ public sealed class MdPreviewSelection
                         if (!r0.IsEmpty && !r1.IsEmpty)
                         {
                             var rect = Rect.Union(r0, r1);
-                            return tb.TransformToAncestor(_panel).TransformBounds(rect);
+                            return tb.TransformToAncestor(blockElement).TransformBounds(rect);
                         }
                     }
                     catch { }
                 }
                 return null;
             }
-            remaining -= plainLen + 1; // +1 对应 GetBlockPlainText 的 \t / \n 分隔
+            remaining -= plainLen + 1;
         }
         return null;
     }
@@ -130,13 +182,16 @@ public sealed class MdPreviewSelection
     public void SelectAll()
     {
         RefreshVisualTree();
-        if (_textBlocks.Count == 0) return;
-        _anchorIdx = 0;
-        _anchorPtr = _textBlocks[0].ContentStart;
-        _activeIdx = _textBlocks.Count - 1;
-        _activePtr = _textBlocks[^1].ContentEnd;
+        _allDocumentSelected = true;
+        if (_textBlocks.Count > 0)
+        {
+            _anchorIdx = 0;
+            _anchorPtr = _textBlocks[0].ContentStart;
+            _activeIdx = _textBlocks.Count - 1;
+            _activePtr = _textBlocks[^1].ContentEnd;
+        }
         EnsureAdornerAttached();
-        _adorner.InvalidateVisual();
+        _adorner?.InvalidateVisual();
     }
 
     public bool CopySelection()
@@ -158,6 +213,12 @@ public sealed class MdPreviewSelection
     public string GetSelectedText()
     {
         if (!HasSelection) return "";
+        if (_allDocumentSelected && _fullTextProvider != null)
+        {
+            var full = _fullTextProvider();
+            if (!string.IsNullOrEmpty(full)) return full;
+        }
+
         RefreshVisualTree();
         if (_textBlocks.Count == 0) return "";
         if (!TryGetNormalizedRange(out var startIdx, out var startPtr, out var endIdx, out var endPtr))
@@ -171,9 +232,7 @@ public sealed class MdPreviewSelection
             var p1 = i == endIdx ? endPtr : tb.ContentEnd;
             var part = new TextRange(p0, p1).Text;
             if (sb.Length > 0)
-            {
                 sb.Append(AreInSameTableRow(_textBlocks[i - 1], tb) ? '\t' : '\n');
-            }
             sb.Append(part);
         }
         return sb.ToString();
@@ -181,7 +240,7 @@ public sealed class MdPreviewSelection
 
     void EnsureAdornerAttached()
     {
-        if (_adorned) return;
+        if (_adorned || _panel == null || _adorner == null) return;
         var layer = AdornerLayer.GetAdornerLayer(_panel);
         if (layer == null) return;
         layer.Add(_adorner);
@@ -190,20 +249,21 @@ public sealed class MdPreviewSelection
 
     void OnMouseDown(object sender, MouseButtonEventArgs e)
     {
+        if (_panel == null) return;
         RefreshVisualTree();
         _mouseDown = true;
         _dragging = false;
         _downPoint = e.GetPosition(_panel);
 
-        // 若未按 Shift 点击且非超链接导航准备，先记录起点；真正拖拽超过阈值才捕获鼠标
         if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift && _anchorIdx >= 0)
         {
+            _allDocumentSelected = false;
             if (HitText(_downPoint, out var idx, out var ptr))
             {
                 _activeIdx = idx;
                 _activePtr = ptr;
                 EnsureAdornerAttached();
-                _adorner.InvalidateVisual();
+                _adorner?.InvalidateVisual();
                 e.Handled = true;
             }
         }
@@ -211,7 +271,7 @@ public sealed class MdPreviewSelection
 
     void OnMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_mouseDown || e.LeftButton != MouseButtonState.Pressed) return;
+        if (_panel == null || !_mouseDown || e.LeftButton != MouseButtonState.Pressed) return;
         var pt = e.GetPosition(_panel);
         if (!_dragging)
         {
@@ -224,6 +284,7 @@ public sealed class MdPreviewSelection
                 _mouseDown = false;
                 return;
             }
+            _allDocumentSelected = false;
             _anchorIdx = aIdx;
             _anchorPtr = aPtr;
             _activeIdx = aIdx;
@@ -237,13 +298,13 @@ public sealed class MdPreviewSelection
             _activeIdx = idx;
             _activePtr = ptr;
             EnsureAdornerAttached();
-            _adorner.InvalidateVisual();
+            _adorner?.InvalidateVisual();
         }
     }
 
     void OnMouseUp(object sender, MouseButtonEventArgs e)
     {
-        if (!_mouseDown) return;
+        if (_panel == null || !_mouseDown) return;
         _mouseDown = false;
         if (_dragging)
         {
@@ -253,8 +314,7 @@ public sealed class MdPreviewSelection
             return;
         }
 
-        // 普通单击（非拖拽且非 Hyperlink）：清除已有选区
-        if (e.OriginalSource is FrameworkContentElement) return; // Hyperlink/Run 自行处理点击
+        if (e.OriginalSource is FrameworkContentElement) return;
         if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
             ClearSelection();
     }
@@ -263,7 +323,7 @@ public sealed class MdPreviewSelection
     {
         tbIndex = -1;
         pointer = null!;
-        if (_textBlocks.Count == 0) return false;
+        if (_panel == null || _textBlocks.Count == 0) return false;
 
         int bestIdx = -1;
         double bestDist = double.MaxValue;
@@ -390,17 +450,28 @@ public sealed class MdPreviewSelection
     sealed class PreviewAdorner : Adorner
     {
         readonly MdPreviewSelection _owner;
+        readonly Panel _panel;
 
-        public PreviewAdorner(MdPreviewSelection owner, UIElement adornedElement) : base(adornedElement)
+        public PreviewAdorner(MdPreviewSelection owner, Panel panel) : base(panel)
         {
             _owner = owner;
+            _panel = panel;
             IsHitTestVisible = false;
         }
 
         protected override void OnRender(DrawingContext dc)
         {
             var selBrush = CreateSelectionBrush();
-            if (_owner.HasSelection && _owner.TryGetNormalizedRange(out var sIdx, out var sPtr, out var eIdx, out var ePtr))
+            if (_owner._allDocumentSelected)
+            {
+                for (int i = 0; i < _owner._textBlocks.Count; i++)
+                {
+                    var tb = _owner._textBlocks[i];
+                    if (tb.IsVisible)
+                        DrawTextRange(dc, tb, tb.ContentStart, tb.ContentEnd, selBrush);
+                }
+            }
+            else if (_owner.HasSelection && _owner.TryGetNormalizedRange(out var sIdx, out var sPtr, out var eIdx, out var ePtr))
             {
                 for (int i = sIdx; i <= eIdx && i < _owner._textBlocks.Count; i++)
                 {
@@ -412,7 +483,7 @@ public sealed class MdPreviewSelection
                 }
             }
 
-            if (_owner._findTb is { IsVisible: true } ftb && _owner._findLength > 0)
+            if (_owner._findTb is { IsVisible: true } ftb && _owner._findLength > 0 && _panel.IsAncestorOf(ftb))
             {
                 var (p0, p1) = GetPointersByOffset(ftb, _owner._findStart, _owner._findLength);
                 if (p0 != null && p1 != null)
@@ -424,7 +495,7 @@ public sealed class MdPreviewSelection
             }
         }
 
-        Brush CreateSelectionBrush()
+        static Brush CreateSelectionBrush()
         {
             var color = Theme.Current == Theme.Dark
                 ? Color.FromArgb(95, 123, 149, 255)
@@ -436,14 +507,14 @@ public sealed class MdPreviewSelection
 
         void DrawTextRange(DrawingContext dc, TextBlock tb, TextPointer p0, TextPointer p1, Brush brush)
         {
-            if (p0.CompareTo(p1) >= 0) return;
+            if (p0.CompareTo(p1) >= 0 || !_panel.IsAncestorOf(tb)) return;
 
             Geometry? clip = null;
-            if (FindAncestorScrollViewer(tb) is { } sv && sv != null)
+            if (FindAncestorScrollViewer(tb) is { } sv)
             {
                 try
                 {
-                    var svRect = sv.TransformToAncestor(_owner._panel)
+                    var svRect = sv.TransformToAncestor(_panel)
                         .TransformBounds(new Rect(0, 0, sv.ViewportWidth > 0 ? sv.ViewportWidth : sv.ActualWidth, sv.ActualHeight));
                     clip = new RectangleGeometry(svRect);
                 }
@@ -484,7 +555,6 @@ public sealed class MdPreviewSelection
                         break;
                     }
 
-                    // 找当前行末尾：先尝试 nextLine 的 Backward 边界，否则回退前一个插入点
                     var rLineEnd = nextLine.GetCharacterRect(LogicalDirection.Backward);
                     if (rLineEnd.IsEmpty || Math.Abs(rLineEnd.Top - rStart.Top) >= rStart.Height)
                     {
@@ -513,7 +583,7 @@ public sealed class MdPreviewSelection
             if (localRect.IsEmpty || localRect.Width <= 0 || localRect.Height <= 0) return;
             try
             {
-                var rect = tb.TransformToAncestor(_owner._panel).TransformBounds(localRect);
+                var rect = tb.TransformToAncestor(_panel).TransformBounds(localRect);
                 dc.DrawRoundedRectangle(brush, null, rect, 2, 2);
             }
             catch { }
@@ -522,7 +592,7 @@ public sealed class MdPreviewSelection
         ScrollViewer? FindAncestorScrollViewer(DependencyObject d)
         {
             var cur = VisualTreeHelper.GetParent(d);
-            while (cur != null && !ReferenceEquals(cur, _owner._panel))
+            while (cur != null && !ReferenceEquals(cur, _panel))
             {
                 if (cur is ScrollViewer sv) return sv;
                 cur = VisualTreeHelper.GetParent(cur);
