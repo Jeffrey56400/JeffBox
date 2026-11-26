@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 
@@ -72,12 +73,26 @@ public class AppSettings
     /// <summary>MD 全文检索上次选择的文件夹</summary>
     public string MdSearchFolder { get; set; } = "";
 
+    /// <summary>是否已展示过首次启动功能引导</summary>
+    public bool FirstRunGuideShown { get; set; }
+
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
 
     static readonly object SyncLock = new();
     static AppSettings? _current;
     static string? _currentDir;
+    static int _lastLoadFailed;
+
+    /// <summary>是否处于「上次加载失败」状态：为 true 时进入只读保护，禁止覆盖原 settings.json，直到用户确认重置</summary>
+    public static bool LastLoadFailed
+    {
+        get => Volatile.Read(ref _lastLoadFailed) != 0;
+        private set => Volatile.Write(ref _lastLoadFailed, value ? 1 : 0);
+    }
+
+    /// <summary>最近一次因 JSON 损坏产生的 .corrupt 备份路径</summary>
+    public static string? LastLoadBackupPath { get; private set; }
 
     /// <summary>进程内共享设置实例（首次访问按当前 DataDir 加载一次，之后返回同一实例）</summary>
     public static AppSettings Current
@@ -105,11 +120,25 @@ public class AppSettings
             return LoadCore();
     }
 
+    internal static string DetectSystemLanguage(CultureInfo? uiCulture = null)
+    {
+        var culture = uiCulture ?? CultureInfo.CurrentUICulture;
+        return culture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+    }
+
+    static AppSettings CreateFreshInstallDefaults() => new()
+    {
+        MdAssociate = false,
+        Language = DetectSystemLanguage(),
+    };
+
     static AppSettings LoadCore()
     {
+        LastLoadFailed = false;
+        LastLoadBackupPath = null;
         var path = FilePath;
         if (!File.Exists(path))
-            return new AppSettings();
+            return CreateFreshInstallDefaults();
 
         string json;
         try
@@ -118,45 +147,34 @@ public class AppSettings
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new AppSettings();
+            return CreateFreshInstallDefaults();
         }
         catch (Exception ex)
         {
+            LastLoadFailed = true;
             AppLog.Error("AppSettings.Load", ex, $"Failed to read {path}");
-            return new AppSettings();
+            return new AppSettings { MdAssociate = false };
         }
 
         try
         {
             var settings = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings)
-                           ?? new AppSettings();
+                           ?? throw new JsonException("settings.json deserialized to null");
             Normalize(settings);
             return settings;
         }
         catch (Exception ex)
         {
+            LastLoadFailed = true;
             BackupCorruptSettings(path, ex);
-            return new AppSettings();
+            return new AppSettings { MdAssociate = false };
         }
     }
 
     static void BackupCorruptSettings(string path, Exception ex)
     {
-        string? backup = null;
-        try
-        {
-            if (File.Exists(path))
-            {
-                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                if (File.Exists(backup))
-                    backup += "-" + Guid.NewGuid().ToString("N")[..4];
-                File.Copy(path, backup, overwrite: false);
-            }
-        }
-        catch (Exception copyEx)
-        {
-            AppLog.Warn("AppSettings.BackupCorrupt", $"Failed to back up {path}", copyEx);
-        }
+        var backup = CorruptBackups.Backup(path);
+        LastLoadBackupPath = backup;
         AppLog.Error("AppSettings.Load", ex,
             backup != null ? $"Corrupt settings.json backed up to {backup}" : $"Corrupt settings.json at {path}");
     }
@@ -182,8 +200,10 @@ public class AppSettings
 
     public void Save()
     {
+        if (LastLoadFailed) return;
         lock (SyncLock)
         {
+            if (LastLoadFailed) return;
             try
             {
                 Directory.CreateDirectory(Dir);
@@ -197,12 +217,39 @@ public class AppSettings
         }
     }
 
+    /// <summary>用户确认后重置损坏的设置：解除只读保护、写入全新安装缺省设置并刷新 Current 实例</summary>
+    public static AppSettings ResetAfterCorruption()
+    {
+        lock (SyncLock)
+        {
+            var fresh = CreateFreshInstallDefaults();
+            var dir = Dir;
+            try
+            {
+                Directory.CreateDirectory(dir);
+                var json = JsonSerializer.Serialize(fresh, AppSettingsJsonContext.Default.AppSettings);
+                AtomicFile.WriteAllText(FilePath, json);
+                LastLoadFailed = false;
+                LastLoadBackupPath = null;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("AppSettings.ResetAfterCorruption", ex, $"Failed to reset {FilePath}");
+            }
+
+            _currentDir = dir;
+            return _current = fresh;
+        }
+    }
+
     internal static void ResetCurrentForTests()
     {
         lock (SyncLock)
         {
             _current = null;
             _currentDir = null;
+            LastLoadFailed = false;
+            LastLoadBackupPath = null;
         }
     }
 }
