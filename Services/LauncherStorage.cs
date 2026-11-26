@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using System.Windows;
 using Application = System.Windows.Application;
 
 namespace TodoApp.Services;
@@ -61,19 +62,81 @@ public static class LauncherStorage
 
     static readonly object PendingLock = new();
     static readonly object WriteLock = new();
+    static readonly object HookLock = new();
+    static readonly ExitEventHandler ExitHandler = OnApplicationExit;
     static System.Threading.Timer? _debounceTimer;
     static LauncherData? _pendingData;
     static string? _pendingPath;
-    static bool _exitHooked;
+    static Application? _hookedApp;
+
+    internal static bool IsExitHooked
+    {
+        get { lock (HookLock) return _hookedApp != null; }
+    }
+
+    internal static bool HasDebounceTimerForTests
+    {
+        get { lock (PendingLock) return _debounceTimer != null; }
+    }
+
+    static void OnApplicationExit(object? sender, ExitEventArgs e)
+    {
+        Flush();
+        DetachExitHook();
+    }
 
     /// <summary>确保在 UI 线程注册应用退出时的自动 Flush 兜底</summary>
     public static void EnsureExitHook()
     {
-        if (_exitHooked) return;
         var app = Application.Current;
         if (app == null) return;
-        _exitHooked = true;
-        app.Exit += (_, _) => Flush();
+
+        void Attach()
+        {
+            Application? prevToDetach = null;
+            lock (HookLock)
+            {
+                if (ReferenceEquals(_hookedApp, app)) return;
+                prevToDetach = _hookedApp;
+                _hookedApp = app;
+            }
+            if (prevToDetach != null)
+                UnhookApp(prevToDetach);
+            app.Exit += ExitHandler;
+        }
+
+        if (app.Dispatcher.CheckAccess())
+            Attach();
+        else if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
+            app.Dispatcher.Invoke(Attach);
+    }
+
+    /// <summary>解绑应用退出时的自动 Flush 钩子</summary>
+    public static void DetachExitHook()
+    {
+        Application? app;
+        lock (HookLock)
+        {
+            app = _hookedApp;
+            _hookedApp = null;
+        }
+        if (app != null)
+            UnhookApp(app);
+    }
+
+    static void UnhookApp(Application app)
+    {
+        try
+        {
+            if (app.Dispatcher.CheckAccess())
+                app.Exit -= ExitHandler;
+            else if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
+                app.Dispatcher.Invoke(() => app.Exit -= ExitHandler);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("LauncherStorage.DetachExitHook", "Failed detaching exit hook", ex);
+        }
     }
 
     public static LauncherData Load()
@@ -143,27 +206,11 @@ public static class LauncherStorage
         }
         catch (Exception ex)
         {
-            // 文件存在且已读出内容但解析失败：备份原文件为 .corrupt-<时间戳>，进入只读保护，绝不覆盖坏文件
+            // 文件存在且已读出内容但解析失败：备份原文件为 .corrupt-<时间戳>（保留最新 5 份），进入只读保护，绝不覆盖坏文件
             LastLoadFailed = true;
             AppLog.Error("LauncherStorage.Load", ex, $"Corrupt launcher data: {path}");
-            TryBackupCorrupt(path);
+            CorruptBackups.Backup(path);
             return NewData();
-        }
-    }
-
-    static void TryBackupCorrupt(string path)
-    {
-        try
-        {
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            var backup = path + ".corrupt-" + stamp;
-            if (File.Exists(backup))
-                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..4];
-            File.Copy(path, backup, overwrite: false);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn("LauncherStorage.BackupCorrupt", $"Failed creating corrupt backup for {path}", ex);
         }
     }
 
@@ -205,7 +252,7 @@ public static class LauncherStorage
         {
             lock (PendingLock)
             {
-                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                DisposeTimerLocked();
                 _pendingData = null;
                 _pendingPath = null;
             }
@@ -222,7 +269,7 @@ public static class LauncherStorage
         {
             lock (PendingLock)
             {
-                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                DisposeTimerLocked();
                 _pendingData = null;
                 _pendingPath = null;
             }
@@ -239,7 +286,7 @@ public static class LauncherStorage
             string? path;
             lock (PendingLock)
             {
-                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                DisposeTimerLocked();
                 data = _pendingData;
                 path = _pendingPath;
                 _pendingData = null;
@@ -248,6 +295,13 @@ public static class LauncherStorage
             if (data != null && path != null && !LastLoadFailed)
                 WriteAtomic(data, path);
         }
+    }
+
+    static void DisposeTimerLocked()
+    {
+        _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _debounceTimer?.Dispose();
+        _debounceTimer = null;
     }
 
     static void WriteAtomic(LauncherData data, string path)
@@ -266,6 +320,7 @@ public static class LauncherStorage
     internal static void ResetForTests()
     {
         CancelPendingSave();
+        DetachExitHook();
         LastLoadFailed = false;
     }
 

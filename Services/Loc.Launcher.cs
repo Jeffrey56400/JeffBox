@@ -21,5 +21,11 @@ public sealed partial class Loc
         new("Launcher.DataCorruptHint", ("tools.json 已损坏，原文件已备份为 .corrupt-*，本次改动不会写盘，避免覆盖你的数据", "tools.json is corrupt; a .corrupt-* backup was kept and writing is disabled this session to protect your data")),
         new("Launcher.ReadOnlyBanner", ("tools.json 已损坏并开启只读保护（已备份为 .corrupt-*），本次改动不会写盘", "tools.json is corrupt — read-only protection active (.corrupt-* backup kept)")),
         new("Launcher.CtrlKeepTip", ("按住 Ctrl 启动可保留窗口", "Hold Ctrl while launching to keep window open")),
+        new("Launcher.SearchName", ("搜索快捷方式", "Search shortcuts")),
+        new("Launcher.ClearSearch", ("清空搜索", "Clear search")),
+        new("Launcher.CategoriesName", ("分类列表", "Categories")),
+        new("Launcher.PickFolder", ("选择文件夹", "Choose folder")),
+        new("Launcher.PickWorkDir", ("选择工作目录", "Choose working directory")),
+        new("Launcher.TilesName", ("快捷方式列表", "Shortcuts")),
     ];
 }

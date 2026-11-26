@@ -10,6 +10,20 @@
              PreviewKeyDown="View_PreviewKeyDown"
              AllowDrop="True" DragOver="View_DragOver" Drop="View_Drop">
     <UserControl.Resources>
+        <Style x:Key="MdBtnFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-3" CornerRadius="10" BorderThickness="2"
+                                BorderBrush="{DynamicResource FocusRing}" SnapsToDevicePixels="True"
+                                IsHitTestVisible="False">
+                            <Border CornerRadius="8" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Card}" IsHitTestVisible="False" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="MdToolBarBtn" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource ChipBg}" />
             <Setter Property="Foreground" Value="{DynamicResource Accent}" />
@@ -17,7 +31,8 @@
             <Setter Property="Padding" Value="9,5" />
             <Setter Property="Margin" Value="0,0,5,4" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource MdBtnFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -75,24 +90,47 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
                 <Button x:Name="SplitBtn" Style="{StaticResource MdToolBarBtn}"
                         Content="{Binding [Md.Split], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Md.Split], Source={x:Static svc:Loc.Instance}}"
                         Click="SplitBtn_Click" />
                 <Button x:Name="ModeBtn" Style="{StaticResource MdToolBarBtn}" Margin="0,0,0,4"
                         Content="{Binding [Preview], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
                         Click="ModeBtn_Click" />
             </StackPanel>
             <WrapPanel Orientation="Horizontal">
-                <Button Style="{StaticResource MdToolBarBtn}" Content="{Binding [MdNew], Source={x:Static svc:Loc.Instance}}" Click="NewBtn_Click" />
-                <Button Style="{StaticResource MdToolBarBtn}" Content="{Binding [MdOpen], Source={x:Static svc:Loc.Instance}}" Click="OpenBtn_Click" />
+                <Button x:Name="NewBtn" Style="{StaticResource MdToolBarBtn}"
+                        Content="{Binding [MdNew], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [MdNew], Source={x:Static svc:Loc.Instance}}"
+                        Click="NewBtn_Click" />
+                <Button x:Name="OpenBtn" Style="{StaticResource MdToolBarBtn}"
+                        Content="{Binding [MdOpen], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [MdOpen], Source={x:Static svc:Loc.Instance}}"
+                        Click="OpenBtn_Click" />
                 <Button x:Name="RecentBtn" Style="{StaticResource MdToolBarBtn}"
-                        Content="{Binding [MdRecent], Source={x:Static svc:Loc.Instance}}" />
-                <Button Style="{StaticResource MdToolBarBtn}" Content="{Binding [Save], Source={x:Static svc:Loc.Instance}}" Click="SaveBtn_Click" />
-                <Button Style="{StaticResource MdToolBarBtn}" Content="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}" Click="SaveAsBtn_Click" />
+                        Content="{Binding [MdRecent], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [MdRecent], Source={x:Static svc:Loc.Instance}}" />
+                <Button x:Name="SaveBtn" Style="{StaticResource MdToolBarBtn}"
+                        Content="{Binding [Save], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Save], Source={x:Static svc:Loc.Instance}}"
+                        Click="SaveBtn_Click" />
+                <Button x:Name="SaveAsBtn" Style="{StaticResource MdToolBarBtn}"
+                        Content="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}"
+                        Click="SaveAsBtn_Click" />
                 <Button x:Name="ExportBtn" Style="{StaticResource MdToolBarBtn}"
-                        Content="{Binding [Md.Export], Source={x:Static svc:Loc.Instance}}" Click="ExportBtn_Click" />
+                        Content="{Binding [Md.Export], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Md.Export], Source={x:Static svc:Loc.Instance}}"
+                        Click="ExportBtn_Click" />
                 <Button x:Name="SearchDocsBtn" Style="{StaticResource MdToolBarBtn}"
                         Content="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}"
                         ToolTip="{Binding [Md.SearchDocsTip], Source={x:Static svc:Loc.Instance}}"
                         Click="SearchDocsBtn_Click" />
+                <Button x:Name="CleanAssetsBtn" Style="{StaticResource MdToolBarBtn}"
+                        Content="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.Name="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
+                        ToolTip="{Binding [Md.CleanOrphanImagesTip], Source={x:Static svc:Loc.Instance}}"
+                        Click="CleanAssetsBtn_Click" />
             </WrapPanel>
         </DockPanel>
 
@@ -114,17 +152,21 @@
                                  Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource TextBody}" CaretBrush="{DynamicResource Accent}"
                                  VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="{Binding [Md.FindInDocName], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged" />
                         <TextBlock x:Name="FindCount" FontSize="10.5" Foreground="{DynamicResource TextFaint}"
                                    VerticalAlignment="Center" Margin="4,0,4,0" />
-                        <Button Style="{StaticResource MdToolBarBtn}" Content="&#xE74A;" FontFamily="{StaticResource IconFont}"
+                        <Button x:Name="FindPrevBtn" Style="{StaticResource MdToolBarBtn}" Content="&#xE74A;" FontFamily="{StaticResource IconFont}"
                                 FontSize="10" Padding="6,4" Margin="0,0,2,0" Click="FindPrevBtn_Click"
+                                AutomationProperties.Name="{Binding [FindPrev], Source={x:Static svc:Loc.Instance}}"
                                 ToolTip="{Binding [FindPrev], Source={x:Static svc:Loc.Instance}}" />
-                        <Button Style="{StaticResource MdToolBarBtn}" Content="&#xE74B;" FontFamily="{StaticResource IconFont}"
+                        <Button x:Name="FindNextBtn" Style="{StaticResource MdToolBarBtn}" Content="&#xE74B;" FontFamily="{StaticResource IconFont}"
                                 FontSize="10" Padding="6,4" Margin="0,0,2,0" Click="FindNextBtn_Click"
+                                AutomationProperties.Name="{Binding [FindNext], Source={x:Static svc:Loc.Instance}}"
                                 ToolTip="{Binding [FindNext], Source={x:Static svc:Loc.Instance}}" />
-                        <Button Style="{StaticResource MdToolBarBtn}" Content="&#xE711;" FontFamily="{StaticResource IconFont}"
+                        <Button x:Name="FindCloseBtn" Style="{StaticResource MdToolBarBtn}" Content="&#xE711;" FontFamily="{StaticResource IconFont}"
                                 FontSize="10" Padding="6,4" Margin="0" Click="FindCloseBtn_Click"
+                                AutomationProperties.Name="{Binding [Md.Close], Source={x:Static svc:Loc.Instance}}"
                                 ToolTip="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}" />
                     </StackPanel>
                 </Border>
@@ -137,9 +179,12 @@
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                         <Button x:Name="ExternalReloadBtn" Style="{StaticResource MdToolBarBtn}" Margin="6,0,4,0" Padding="8,3"
                                 Content="{Binding [Md.Reload], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Md.Reload], Source={x:Static svc:Loc.Instance}}"
                                 Click="ExternalReloadBtn_Click" />
-                        <Button Style="{StaticResource GhostBtn}" Padding="6,3"
+                        <Button x:Name="ExternalIgnoreBtn" Style="{StaticResource GhostBtn}" Padding="6,3"
+                                Focusable="True" FocusVisualStyle="{StaticResource MdBtnFocusVisual}"
                                 Content="{Binding [Md.Ignore], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Md.Ignore], Source={x:Static svc:Loc.Instance}}"
                                 Click="ExternalIgnoreBtn_Click" />
                     </StackPanel>
                     <TextBlock x:Name="ExternalBannerMsgTb" FontSize="11.5"
@@ -182,6 +227,7 @@
                 </Grid.ColumnDefinitions>
 
                 <TextBox x:Name="Editor" Grid.Column="0" Style="{StaticResource MdEditor}"
+                         AutomationProperties.Name="{Binding [Md.EditorName], Source={x:Static svc:Loc.Instance}}"
                          TextChanged="Editor_TextChanged"
                          PreviewKeyDown="Editor_PreviewKeyDown" />
 
@@ -189,7 +235,10 @@
                               Visibility="Collapsed"
                               HorizontalAlignment="Center" VerticalAlignment="Stretch"
                               ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
-                              Background="Transparent" Cursor="SizeWE">
+                              Background="Transparent" Cursor="SizeWE"
+                              FocusVisualStyle="{StaticResource MdBtnFocusVisual}"
+                              AutomationProperties.Name="{Binding [Md.SplitHandleName], Source={x:Static svc:Loc.Instance}}"
+                              DragCompleted="SplitHandle_DragCompleted">
                     <GridSplitter.Template>
                         <ControlTemplate TargetType="GridSplitter">
                             <Grid Background="Transparent">
@@ -204,7 +253,8 @@
                 <ItemsControl x:Name="PreviewList" Grid.Column="2"
                               Visibility="Collapsed"
                               Focusable="True"
-                              Background="{DynamicResource Surface2}"
+                              Background="{DynamicResource Card}"
+                              AutomationProperties.Name="{Binding [Preview], Source={x:Static svc:Loc.Instance}}"
                               PreviewKeyDown="PreviewHost_PreviewKeyDown"
                               VirtualizingPanel.IsVirtualizing="True"
                               VirtualizingPanel.ScrollUnit="Pixel"
@@ -279,12 +329,14 @@
 
                     <DockPanel Grid.Row="0" LastChildFill="True" Margin="0,0,0,8">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button Style="{StaticResource MdToolBarBtn}" Content="&#xE72C;" FontFamily="{StaticResource IconFont}"
+                            <Button x:Name="RefreshIndexBtn" Style="{StaticResource MdToolBarBtn}" Content="&#xE72C;" FontFamily="{StaticResource IconFont}"
                                     FontSize="10.5" Padding="6,4" Margin="4,0,2,0"
+                                    AutomationProperties.Name="{Binding [Md.RefreshIndex], Source={x:Static svc:Loc.Instance}}"
                                     ToolTip="{Binding [Md.RefreshIndex], Source={x:Static svc:Loc.Instance}}"
                                     Click="RefreshIndexBtn_Click" />
-                            <Button Style="{StaticResource MdToolBarBtn}" Content="&#xE711;" FontFamily="{StaticResource IconFont}"
+                            <Button x:Name="CloseFolderSearchBtn" Style="{StaticResource MdToolBarBtn}" Content="&#xE711;" FontFamily="{StaticResource IconFont}"
                                     FontSize="10.5" Padding="6,4" Margin="0"
+                                    AutomationProperties.Name="{Binding [Md.Close], Source={x:Static svc:Loc.Instance}}"
                                     ToolTip="{Binding [Md.Close], Source={x:Static svc:Loc.Instance}}"
                                     Click="CloseFolderSearchBtn_Click" />
                         </StackPanel>
@@ -294,8 +346,9 @@
                     </DockPanel>
 
                     <DockPanel Grid.Row="1" LastChildFill="True" Margin="0,0,0,6">
-                        <Button DockPanel.Dock="Right" Style="{StaticResource MdToolBarBtn}" Margin="6,0,0,0" Padding="8,4"
+                        <Button x:Name="PickSearchFolderBtn" DockPanel.Dock="Right" Style="{StaticResource MdToolBarBtn}" Margin="6,0,0,0" Padding="8,4"
                                 Content="{Binding [Md.PickFolder], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Md.PickFolder], Source={x:Static svc:Loc.Instance}}"
                                 Click="PickSearchFolderBtn_Click" />
                         <TextBlock x:Name="SearchFolderPathTb" FontSize="10.5" Foreground="{DynamicResource TextFaint}"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
@@ -312,6 +365,7 @@
                                      Background="Transparent" BorderThickness="0"
                                      Foreground="{DynamicResource TextBody}" CaretBrush="{DynamicResource Accent}"
                                      VerticalContentAlignment="Center"
+                                     AutomationProperties.Name="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}"
                                      TextChanged="FolderSearchBox_TextChanged"
                                      KeyDown="FolderSearchBox_KeyDown" />
                         </Grid>
@@ -319,12 +373,14 @@
 
                     <TextBlock x:Name="FolderSearchStatusTb" Grid.Row="3" FontSize="10.5"
                                Foreground="{DynamicResource TextSub}" Margin="2,0,2,6"
+                               TextWrapping="Wrap"
                                Text="{Binding [Md.NoFolderPicked], Source={x:Static svc:Loc.Instance}}" />
 
                     <ListBox x:Name="FolderSearchResults" Grid.Row="4"
                              Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingStackPanel.IsVirtualizing="True"
+                             AutomationProperties.Name="{Binding [Md.SearchResultsName], Source={x:Static svc:Loc.Instance}}"
                              MouseDoubleClick="FolderSearchResults_Open"
                              PreviewKeyDown="FolderSearchResults_KeyDown">
                         <ListBox.ItemContainerStyle>

@@ -43,8 +43,9 @@ public static class MdImageCache
             writeTicks = info.LastWriteTimeUtc.Ticks;
             fileLen = info.Length;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("MdImageCacheStat", $"Failed to stat image: {filePath}", ex);
             return null;
         }
 
@@ -87,8 +88,9 @@ public static class MdImageCache
             bmp.Freeze();
             decoded = bmp;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdImageCacheDecode", ex, fullPath);
             return null;
         }
 
@@ -122,6 +124,11 @@ public static class MdImageCache
         }
 
         return decoded;
+    }
+
+    public static int CachedCount
+    {
+        get { lock (Gate) return Map.Count; }
     }
 
     public static void Clear()

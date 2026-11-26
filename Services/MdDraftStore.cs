@@ -22,13 +22,19 @@ internal partial class MdDraftJsonContext : JsonSerializerContext
 /// <summary>
 /// 未保存笔记草稿自动暂存与崩溃后恢复：
 /// 暂存到 AppPaths.DataDir/md-drafts/draft.json（跟随 JEFFBOX_DATA 沙箱），
-/// 正常保存、切换/新建放弃或干净退出后自动清理；异常崩溃后下次打开提供恢复。
+/// 正常保存、切换/新建放弃或干净退出后自动清理；异常崩溃后下次打开提供恢复，
+/// 过期（超过 30 天）草稿及未被引用的草稿 assets 会自动清理。
 /// </summary>
 public static class MdDraftStore
 {
+    public const int MaxDraftAgeDays = 30;
+    public static readonly TimeSpan MaxDraftAge = TimeSpan.FromDays(MaxDraftAgeDays);
+
     public static string DraftDir => Path.Combine(AppPaths.DataDir, "md-drafts");
     public static string DraftAssetsDir => Path.Combine(DraftDir, "assets");
     static string DraftFilePath => Path.Combine(DraftDir, "draft.json");
+
+    public static bool HasPendingDraft() => TryLoad() != null;
 
     public static void Save(string? filePath, Encoding encoding, string content)
     {
@@ -45,6 +51,7 @@ public static class MdDraftStore
             };
             var json = JsonSerializer.Serialize(data, MdDraftJsonContext.Default.MdDraftData);
             AtomicFile.WriteAllText(DraftFilePath, json, MdFileIo.Utf8NoBom);
+            PruneUnreferencedDraftAssets(content);
         }
         catch (Exception ex)
         {
@@ -52,32 +59,168 @@ public static class MdDraftStore
         }
     }
 
-    public static MdDraftData? TryLoad()
+    public static MdDraftData? TryLoad() => TryLoad(DateTime.UtcNow);
+
+    internal static MdDraftData? TryLoad(DateTime utcNow)
     {
         try
         {
-            if (!File.Exists(DraftFilePath)) return null;
-            var json = File.ReadAllText(DraftFilePath, MdFileIo.Utf8NoBom);
-            var data = JsonSerializer.Deserialize(json, MdDraftJsonContext.Default.MdDraftData);
-            if (data == null || string.IsNullOrEmpty(data.Content))
+            if (!File.Exists(DraftFilePath))
             {
-                Clear(clearAssets: false);
+                CleanupExpiredOrphanAssets(utcNow);
                 return null;
             }
+
+            var json = File.ReadAllText(DraftFilePath, MdFileIo.Utf8NoBom);
+            var data = JsonSerializer.Deserialize(json, MdDraftJsonContext.Default.MdDraftData);
+            var savedUtc = data is { SavedAtUtcTicks: > 0 }
+                ? new DateTime(data.SavedAtUtcTicks, DateTimeKind.Utc)
+                : File.GetLastWriteTimeUtc(DraftFilePath);
+
+            if (utcNow - savedUtc >= MaxDraftAge)
+            {
+                Clear(clearAssets: true);
+                return null;
+            }
+
+            if (data == null || string.IsNullOrEmpty(data.Content))
+            {
+                Clear(clearAssets: true);
+                return null;
+            }
+
             if (!string.IsNullOrEmpty(data.FilePath) && File.Exists(data.FilePath))
             {
-                var (diskText, _) = MdFileIo.ReadSmart(data.FilePath);
-                if (string.Equals(diskText, data.Content, StringComparison.Ordinal))
+                try
                 {
-                    Clear(clearAssets: false);
-                    return null;
+                    var (diskText, _) = MdFileIo.ReadSmart(data.FilePath);
+                    if (string.Equals(diskText, data.Content, StringComparison.Ordinal))
+                    {
+                        Clear(clearAssets: true);
+                        return null;
+                    }
+                }
+                catch (Exception readEx)
+                {
+                    AppLog.Warn("MdDraftCompareDisk", $"Failed to compare draft with {data.FilePath}", readEx);
                 }
             }
             return data;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdDraftLoad", ex);
             return null;
+        }
+    }
+
+    public static int CleanupExpired(DateTime? utcNow = null)
+    {
+        var now = utcNow ?? DateTime.UtcNow;
+        int cleaned = 0;
+        try
+        {
+            if (File.Exists(DraftFilePath))
+            {
+                DateTime savedUtc;
+                try
+                {
+                    var json = File.ReadAllText(DraftFilePath, MdFileIo.Utf8NoBom);
+                    var data = JsonSerializer.Deserialize(json, MdDraftJsonContext.Default.MdDraftData);
+                    savedUtc = data is { SavedAtUtcTicks: > 0 }
+                        ? new DateTime(data.SavedAtUtcTicks, DateTimeKind.Utc)
+                        : File.GetLastWriteTimeUtc(DraftFilePath);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("MdDraftCleanupRead", ex);
+                    savedUtc = File.GetLastWriteTimeUtc(DraftFilePath);
+                }
+
+                if (now - savedUtc >= MaxDraftAge)
+                {
+                    if (Directory.Exists(DraftAssetsDir))
+                        cleaned += Directory.GetFiles(DraftAssetsDir, "*", SearchOption.AllDirectories).Length;
+                    Clear(clearAssets: true);
+                    cleaned++;
+                }
+                return cleaned;
+            }
+
+            cleaned += CleanupExpiredOrphanAssets(now);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdDraftCleanupExpired", ex);
+        }
+        return cleaned;
+    }
+
+    static int CleanupExpiredOrphanAssets(DateTime utcNow)
+    {
+        if (!Directory.Exists(DraftAssetsDir)) return 0;
+        int removed = 0;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(DraftAssetsDir, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if (utcNow - File.GetLastWriteTimeUtc(f) >= MaxDraftAge)
+                    {
+                        File.Delete(f);
+                        removed++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("MdDraftCleanupAsset", $"Failed to delete expired draft asset {f}", ex);
+                }
+            }
+            DeleteEmptyDraftAssetsDir();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdDraftCleanupAssetDir", "Failed to enumerate draft assets", ex);
+        }
+        return removed;
+    }
+
+    public static void PruneUnreferencedDraftAssets(string? content)
+    {
+        if (!Directory.Exists(DraftAssetsDir)) return;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(DraftAssetsDir, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if (!MdAssetCleaner.IsAssetReferenced(content, DraftDir, f))
+                        File.Delete(f);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("MdDraftPruneAsset", $"Failed to delete unreferenced draft asset {f}", ex);
+                }
+            }
+            DeleteEmptyDraftAssetsDir();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdDraftPruneAssetDir", "Failed to enumerate draft assets", ex);
+        }
+    }
+
+    static void DeleteEmptyDraftAssetsDir()
+    {
+        try
+        {
+            if (Directory.Exists(DraftAssetsDir) && !Directory.EnumerateFileSystemEntries(DraftAssetsDir).Any())
+                Directory.Delete(DraftAssetsDir, recursive: false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdDraftAssetsDirCleanup", "Failed to remove empty draft assets folder", ex);
         }
     }
 
@@ -89,6 +232,9 @@ public static class MdDraftStore
             if (clearAssets && Directory.Exists(DraftAssetsDir))
                 Directory.Delete(DraftAssetsDir, recursive: true);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdDraftClear", ex);
+        }
     }
 }

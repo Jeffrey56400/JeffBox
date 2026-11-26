@@ -48,9 +48,13 @@ public partial class MdToolView : UserControl
     bool _userNew;                  // 用户主动新建过：切回本页时不自动恢复 RecentMd
     bool _recoveryChecked;
     bool _openingExternal;
+    bool _fileActionBusy;
+    bool _onShownQueued;
+    bool _recoveringDraft;
     bool _findNoMatch;
     bool _syncingScroll;
     bool _eventsHooked;
+    double _splitRatio = 0.5;
     Window? _hostWindow;
 
     MdDocument _doc = MarkdownLite.Parse("");
@@ -132,20 +136,18 @@ public partial class MdToolView : UserControl
         Loaded += MdToolView_Loaded;
         Unloaded += MdToolView_Unloaded;
         SizeChanged += (_, _) => UpdateSplitState();
-        IsVisibleChanged += (_, e) =>
-        {
-            if (e.NewValue is true)
-            {
-                if (_pendingExternalCheck)
-                {
-                    _pendingExternalCheck = false;
-                    CheckExternalChange();
-                }
-                if (_file != null)
-                    UpdateWindowTitle();
-            }
-        };
+        IsVisibleChanged += (_, _) => SyncVisibilityState();
 
+        var st = AppSettings.Current;
+        _splitRatio = ClampSplitRatio(st.MdSplitRatio);
+        _splitWanted = st.MdSplit;
+        _previewMode = !st.MdSplit && st.MdPreviewMode;
+        if (!string.IsNullOrWhiteSpace(st.MdSearchFolder))
+            SearchFolderPathTb.Text = st.MdSearchFolder;
+
+        ApplyPaneLayout();
+        if (_previewMode)
+            RenderPreviewFull();
         UpdateModeControls();
         UpdatePathLabel();
     }
@@ -198,10 +200,12 @@ public partial class MdToolView : UserControl
         {
             _hostWindow.Activated += HostWindow_Activated;
             _hostWindow.Deactivated += HostWindow_Deactivated;
+            _hostWindow.StateChanged += HostWindow_StateChanged;
             _hostWindow.Closed += HostWindow_Closed;
         }
         UpdateSplitState();
         RefreshLocale();
+        SyncVisibilityState();
     }
 
     void MdToolView_Unloaded(object sender, RoutedEventArgs e)
@@ -213,6 +217,7 @@ public partial class MdToolView : UserControl
         {
             _hostWindow.Activated -= HostWindow_Activated;
             _hostWindow.Deactivated -= HostWindow_Deactivated;
+            _hostWindow.StateChanged -= HostWindow_StateChanged;
             _hostWindow.Closed -= HostWindow_Closed;
             _hostWindow = null;
         }
@@ -220,18 +225,19 @@ public partial class MdToolView : UserControl
         _splitRenderTimer.Stop();
         _draftTimer.Stop();
         _watcherTimer.Stop();
-        _folderSearchTimer.Stop();
-        _folderSearchCts?.Cancel();
+        ReleaseSearchAndImageCaches(clearFolderIndex: true);
     }
 
     void HostWindow_Activated(object? sender, EventArgs e)
     {
-        if (_pendingExternalCheck && IsVisible)
+        if (_pendingExternalCheck && IsEffectivelyVisible)
         {
             _pendingExternalCheck = false;
             CheckExternalChange();
         }
     }
+
+    void HostWindow_StateChanged(object? sender, EventArgs e) => SyncVisibilityState();
 
     void HostWindow_Deactivated(object? sender, EventArgs e) => SaveDraftNow();
 
@@ -239,6 +245,45 @@ public partial class MdToolView : UserControl
     {
         MdDraftStore.Clear();
         StopWatcher();
+        ReleaseSearchAndImageCaches(clearFolderIndex: true);
+    }
+
+    bool IsEffectivelyVisible =>
+        IsVisible && (_hostWindow == null || _hostWindow.WindowState != WindowState.Minimized);
+
+    void SyncVisibilityState()
+    {
+        if (IsEffectivelyVisible)
+        {
+            ResumeWatcher();
+            if (_file != null)
+                UpdateWindowTitle();
+            if (FolderSearchPanel.Visibility == Visibility.Visible &&
+                string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+            {
+                var folder = AppSettings.Current.MdSearchFolder;
+                if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
+                    _ = IndexFolderAsync(folder, alertOnTruncated: false, saveSearchFolder: false);
+            }
+        }
+        else
+        {
+            PauseWatcher();
+            ReleaseSearchAndImageCaches(clearFolderIndex: true);
+        }
+    }
+
+    void ReleaseSearchAndImageCaches(bool clearFolderIndex)
+    {
+        _folderSearchTimer.Stop();
+        _folderSearchCts?.Cancel();
+        if (clearFolderIndex)
+        {
+            _folderIndex.Clear();
+            FolderSearchResults.ItemsSource = null;
+            UpdateFolderSearchStatus(0);
+        }
+        MdImageCache.Clear();
     }
 
     void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) => RefreshLocale();
@@ -264,6 +309,8 @@ public partial class MdToolView : UserControl
     /// <summary>外部打开（双击 / 打开方式 / 拖入）：加载后进入阅读（预览）模式</summary>
     public async Task OpenExternalAsync(string path)
     {
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
         _openingExternal = true;
         try
         {
@@ -271,33 +318,41 @@ public partial class MdToolView : UserControl
             if (LoadFile(path))
             {
                 _recoveryChecked = true;
-                EnterPreviewMode();
+                EnterPreviewModeCore(persist: false);
             }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdOpenExternal", ex, path);
         }
         finally
         {
             _openingExternal = false;
+            _fileActionBusy = false;
         }
     }
 
-    /// <summary>切到本工具页时调用：延迟一个 UI tick 以避开紧随其后的 OpenExternalAsync，再检查草稿恢复或 RecentMd</summary>
-    public void OnShown()
-    {
-        if (_openingExternal) return;
-        Dispatcher.BeginInvoke(async () =>
-        {
-            if (_openingExternal || _file != null || Editor.Text.Length > 0 || _userNew) return;
-            await TryRecoverOrLoadRecentAsync();
-        }, DispatcherPriority.Input);
-    }
+    /// <summary>
+    /// 供主窗口在启动草稿提示被点击、并切到笔记页后调用的草稿恢复入口。
+    /// promptConfirm = true 时弹出确认框展示文件名与时间；false 时直接恢复草稿。
+    /// </summary>
+    public Task<bool> RecoverPendingDraftAsync(bool promptConfirm = true)
+        => RecoverPendingDraftCoreAsync(promptConfirm);
 
-    async Task TryRecoverOrLoadRecentAsync()
+    async Task<bool> RecoverPendingDraftCoreAsync(bool promptConfirm)
     {
-        if (!_recoveryChecked)
+        if (_recoveringDraft || _openingExternal) return false;
+        _recoveringDraft = true;
+        _recoveryChecked = true;
+        try
         {
-            _recoveryChecked = true;
             var draft = MdDraftStore.TryLoad();
-            if (draft != null)
+            if (draft == null) return false;
+
+            if (_dirty && !await ConfirmDiscardAsync())
+                return false;
+
+            if (promptConfirm)
             {
                 var docName = string.IsNullOrEmpty(draft.FilePath)
                     ? Loc.Get("MdUntitled")
@@ -306,17 +361,58 @@ public partial class MdToolView : UserControl
                 var recover = await ThemeDialog.ConfirmAsync(
                     Loc.F("Md.RecoverPromptFmt", docName, savedAt),
                     okText: Loc.Get("Md.RecoverBtn"));
-                if (_openingExternal) return;
-                if (recover)
+                if (_openingExternal) return false;
+                if (!recover)
                 {
-                    RestoreDraft(draft);
-                    return;
+                    MdDraftStore.Clear();
+                    return false;
                 }
-                MdDraftStore.Clear();
             }
+
+            RestoreDraft(draft);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdRecoverDraft", ex);
+            return false;
+        }
+        finally
+        {
+            _recoveringDraft = false;
+        }
+    }
+
+    /// <summary>切到本工具页时调用：延迟一个 UI tick 以避开紧随其后的 OpenExternalAsync，再检查草稿恢复或 RecentMd</summary>
+    public void OnShown()
+    {
+        if (_openingExternal || _onShownQueued || _recoveringDraft) return;
+        _onShownQueued = true;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            _onShownQueued = false;
+            try
+            {
+                if (_openingExternal || _recoveringDraft || _file != null || Editor.Text.Length > 0 || _userNew)
+                    return;
+                await TryRecoverOrLoadRecentAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MdOnShown", ex);
+            }
+        }, DispatcherPriority.Input);
+    }
+
+    async Task TryRecoverOrLoadRecentAsync()
+    {
+        if (!_recoveryChecked)
+        {
+            if (await RecoverPendingDraftCoreAsync(promptConfirm: true))
+                return;
         }
 
-        if (_file == null && Editor.Text.Length == 0 && !_userNew)
+        if (_file == null && Editor.Text.Length == 0 && !_userNew && !_openingExternal)
         {
             var last = AppSettings.Current.RecentMd;
             if (!string.IsNullOrEmpty(last) && File.Exists(last))
@@ -349,7 +445,7 @@ public partial class MdToolView : UserControl
         SetDirty(true);
         UpdatePathLabel();
         UpdateWindowTitle();
-        EnterEditMode();
+        EnterEditModeCore(persist: false);
     }
 
     // ---------- 状态 ----------
@@ -425,14 +521,27 @@ public partial class MdToolView : UserControl
             };
             mi.Click += async (_, _) =>
             {
-                if (!File.Exists(path))
+                if (_fileActionBusy) return;
+                _fileActionBusy = true;
+                try
                 {
-                    RemoveRecent(path);
-                    await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("MdFileMissing") + " · " + path);
-                    return;
+                    if (!File.Exists(path))
+                    {
+                        RemoveRecent(path);
+                        await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("MdFileMissing") + " · " + path);
+                        return;
+                    }
+                    if (!await ConfirmDiscardAsync()) return;
+                    LoadFile(path);
                 }
-                if (!await ConfirmDiscardAsync()) return;
-                LoadFile(path);
+                catch (Exception ex)
+                {
+                    AppLog.Error("MdOpenRecent", ex, path);
+                }
+                finally
+                {
+                    _fileActionBusy = false;
+                }
             };
             menu.Items.Add(mi);
         }
@@ -457,43 +566,69 @@ public partial class MdToolView : UserControl
 
     async void NewBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (!await ConfirmDiscardAsync()) return;
-        _loading = true;
-        _file = null;
-        _docText = "";
-        _encoding = MdFileIo.Utf8NoBom;
-        _readOnly = false;
-        _fileLocked = false;
-        Editor.IsReadOnly = false;
-        Editor.Clear();
-        _loading = false;
-        _userNew = true;
-        StopWatcher();
-        HideExternalBanner();
-        MdDraftStore.Clear();
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
+        try
+        {
+            if (!await ConfirmDiscardAsync()) return;
+            _loading = true;
+            _file = null;
+            _docText = "";
+            _encoding = MdFileIo.Utf8NoBom;
+            _readOnly = false;
+            _fileLocked = false;
+            Editor.IsReadOnly = false;
+            Editor.Clear();
+            _loading = false;
+            _userNew = true;
+            StopWatcher();
+            HideExternalBanner();
+            MdDraftStore.Clear();
 
-        var st = AppSettings.Current;
-        if (st.RecentMd.Length > 0) { st.RecentMd = ""; st.Save(); }
-        SetDirty(false);
-        UpdatePathLabel();
-        UpdateWindowTitle();
-        if (_splitActive)
-            RenderPreviewFull();
-        else if (_previewMode)
-            EnterEditMode();
-        Editor.Focus();
+            var st = AppSettings.Current;
+            if (st.RecentMd.Length > 0) { st.RecentMd = ""; st.Save(); }
+            SetDirty(false);
+            UpdatePathLabel();
+            UpdateWindowTitle();
+            if (_splitActive)
+                RenderPreviewFull();
+            else if (_previewMode)
+                EnterEditMode();
+            Editor.Focus();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdNewDoc", ex);
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
     }
 
     async void OpenBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (!await ConfirmDiscardAsync()) return;
-        var ofd = new Microsoft.Win32.OpenFileDialog
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
+        try
         {
-            Filter = Loc.Get("FilterMd"),
-            Title = Loc.Get("MdOpen"),
-        };
-        if (ofd.ShowDialog(Window.GetWindow(this)) != true) return;
-        LoadFile(ofd.FileName);
+            if (!await ConfirmDiscardAsync()) return;
+            var ofd = new Microsoft.Win32.OpenFileDialog
+            {
+                Filter = Loc.Get("FilterMd"),
+                Title = Loc.Get("MdOpen"),
+            };
+            if (ofd.ShowDialog(Window.GetWindow(this)) != true) return;
+            LoadFile(ofd.FileName);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdOpenDoc", ex);
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
     }
 
     bool LoadFile(string path, int? jumpToLine = null)
@@ -512,8 +647,9 @@ public partial class MdToolView : UserControl
             {
                 _fileLocked = _readOnly || (info.Attributes & FileAttributes.ReadOnly) != 0;
             }
-            catch
+            catch (Exception attrEx)
             {
+                AppLog.Warn("MdLoadFileAttr", $"Failed to inspect attributes for {path}", attrEx);
                 _fileLocked = _readOnly;
             }
 
@@ -543,9 +679,8 @@ public partial class MdToolView : UserControl
 
             if (_readOnly)
             {
-                _splitWanted = false;
                 UpdateSplitState();
-                EnterPreviewMode();
+                EnterPreviewModeCore(persist: false);
             }
             else if (_previewMode || _splitActive)
             {
@@ -630,8 +765,9 @@ public partial class MdToolView : UserControl
                 _readOnly = info.Length > ReadOnlyBytes;
                 _fileLocked = _readOnly || (info.Attributes & FileAttributes.ReadOnly) != 0;
             }
-            catch
+            catch (Exception attrEx)
             {
+                AppLog.Warn("MdWriteToAttr", $"Failed to inspect attributes for {path}", attrEx);
                 _readOnly = false;
                 _fileLocked = false;
             }
@@ -681,7 +817,10 @@ public partial class MdToolView : UserControl
                 _lastDiskLength = info.Length;
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdRecordDiskStamp", $"Failed to stat {path}", ex);
+        }
     }
 
     void StartWatcher(string path)
@@ -698,21 +837,52 @@ public partial class MdToolView : UserControl
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
                 IncludeSubdirectories = false,
-                EnableRaisingEvents = true,
+                EnableRaisingEvents = IsEffectivelyVisible,
             };
             _watcher.Changed += OnWatcherEvent;
             _watcher.Created += OnWatcherEvent;
             _watcher.Deleted += OnWatcherEvent;
             _watcher.Renamed += OnWatcherEvent;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdStartWatcher", ex, path);
             StopWatcher();
         }
     }
 
+    void PauseWatcher()
+    {
+        _watcherTimer.Stop();
+        if (_watcher != null && _watcher.EnableRaisingEvents)
+        {
+            try { _watcher.EnableRaisingEvents = false; }
+            catch (Exception ex) { AppLog.Warn("MdPauseWatcher", "Failed to pause FileSystemWatcher", ex); }
+        }
+    }
+
+    void ResumeWatcher()
+    {
+        if (_file == null || !IsEffectivelyVisible) return;
+        if (_watcher != null)
+        {
+            if (!_watcher.EnableRaisingEvents)
+            {
+                try { _watcher.EnableRaisingEvents = true; }
+                catch (Exception ex) { AppLog.Error("MdResumeWatcher", ex, _file); }
+            }
+        }
+        else
+        {
+            StartWatcher(_file);
+        }
+        _pendingExternalCheck = false;
+        CheckExternalChange();
+    }
+
     void StopWatcher()
     {
+        _watcherTimer.Stop();
         if (_watcher == null) return;
         try
         {
@@ -723,7 +893,10 @@ public partial class MdToolView : UserControl
             _watcher.Renamed -= OnWatcherEvent;
             _watcher.Dispose();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdStopWatcher", "Failed to dispose FileSystemWatcher", ex);
+        }
         _watcher = null;
     }
 
@@ -741,7 +914,7 @@ public partial class MdToolView : UserControl
     void CheckExternalChange()
     {
         if (_file == null) return;
-        if (!IsVisible)
+        if (!IsEffectivelyVisible)
         {
             _pendingExternalCheck = true;
             return;
@@ -762,7 +935,11 @@ public partial class MdToolView : UserControl
             if (info.LastWriteTimeUtc.Ticks == _lastDiskWriteTicks && info.Length == _lastDiskLength)
                 return;
         }
-        catch { return; }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdCheckExternal", $"Failed to stat {_file}", ex);
+            return;
+        }
 
         ExternalBannerMsgTb.Text = Loc.Get("Md.ExternalModified");
         ExternalReloadBtn.Visibility = Visibility.Visible;
@@ -786,6 +963,20 @@ public partial class MdToolView : UserControl
 
     // ---------- 编辑 ⇄ 预览 ⇄ 宽窗口分屏 ----------
 
+    static double ClampSplitRatio(double ratio) =>
+        !double.IsFinite(ratio) || ratio <= 0 || ratio >= 1
+            ? 0.5
+            : Math.Clamp(ratio, 0.15, 0.85);
+
+    void PersistViewSettings()
+    {
+        var s = AppSettings.Current;
+        s.MdSplit = _splitWanted;
+        s.MdSplitRatio = _splitRatio;
+        s.MdPreviewMode = _previewMode;
+        s.Save();
+    }
+
     void ModeBtn_Click(object sender, RoutedEventArgs e) => ToggleMode();
 
     void SplitBtn_Click(object sender, RoutedEventArgs e)
@@ -793,6 +984,28 @@ public partial class MdToolView : UserControl
         if (_readOnly || ActualWidth < SplitMinWidth) return;
         _splitWanted = !_splitWanted;
         UpdateSplitState();
+        PersistViewSettings();
+    }
+
+    void SplitHandle_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (!_splitActive) return;
+        double edW = EditorCol.ActualWidth;
+        double pvW = PreviewCol.ActualWidth;
+        double total = edW + pvW;
+        if (total <= 1 && EditorCol.Width.IsStar && PreviewCol.Width.IsStar)
+        {
+            edW = EditorCol.Width.Value;
+            pvW = PreviewCol.Width.Value;
+            total = edW + pvW;
+        }
+        if (total > 1)
+        {
+            _splitRatio = ClampSplitRatio(edW / total);
+            var s = AppSettings.Current;
+            s.MdSplitRatio = _splitRatio;
+            s.Save();
+        }
     }
 
     void ToggleMode()
@@ -810,23 +1023,30 @@ public partial class MdToolView : UserControl
             EnterEditMode();
     }
 
-    void EnterPreviewMode()
+    void EnterPreviewMode() => EnterPreviewModeCore(persist: true);
+
+    void EnterPreviewModeCore(bool persist)
     {
         int editTopLine = GetEditorAnchorLine();
         bool atBottom = IsEditorAtBottom();
 
         _previewMode = true;
         _splitActive = false;
+        if (persist) _splitWanted = false;
         ApplyPaneLayout();
         UpdateModeControls();
         CloseFindBar();
         RenderPreviewFull();
         SyncPreviewScrollFromLine(editTopLine, atBottom);
+        if (persist)
+            PersistViewSettings();
     }
 
-    void EnterEditMode()
+    void EnterEditMode() => EnterEditModeCore(persist: true);
+
+    void EnterEditModeCore(bool persist)
     {
-        if (_readOnly) { EnterPreviewMode(); return; }
+        if (_readOnly) { EnterPreviewModeCore(persist: false); return; }
         int previewLine = GetPreviewTopSourceLine();
 
         _previewMode = false;
@@ -836,6 +1056,8 @@ public partial class MdToolView : UserControl
         UpdateModeControls();
         OutlinePanel.Visibility = Visibility.Collapsed;
         CloseFindBar();
+        if (persist)
+            PersistViewSettings();
         Dispatcher.BeginInvoke(() =>
         {
             if (previewLine > 0 && Editor.LineCount > 0)
@@ -878,12 +1100,13 @@ public partial class MdToolView : UserControl
     {
         if (_splitActive)
         {
+            double ratio = ClampSplitRatio(_splitRatio);
             Editor.Visibility = Visibility.Visible;
             SplitHandle.Visibility = Visibility.Visible;
             PreviewList.Visibility = Visibility.Visible;
-            EditorCol.Width = new GridLength(1, GridUnitType.Star);
+            EditorCol.Width = new GridLength(ratio, GridUnitType.Star);
             SplitterCol.Width = GridLength.Auto;
-            PreviewCol.Width = new GridLength(1, GridUnitType.Star);
+            PreviewCol.Width = new GridLength(1.0 - ratio, GridUnitType.Star);
         }
         else if (_previewMode)
         {
@@ -912,7 +1135,7 @@ public partial class MdToolView : UserControl
         if (_splitActive)
         {
             SplitBtn.SetResourceReference(BackgroundProperty, "Accent");
-            SplitBtn.Foreground = System.Windows.Media.Brushes.White;
+            SplitBtn.SetResourceReference(ForegroundProperty, "OnAccent");
         }
         else
         {
@@ -1023,13 +1246,15 @@ public partial class MdToolView : UserControl
             : Visibility.Collapsed;
 
         var tpl = (ControlTemplate)FindResource("OutlineBtnTemplate");
+        var focusStyle = TryFindResource("MdBtnFocusVisual") as Style;
         for (int i = 0; i < _outline.Count; i++)
         {
             var idx = i;
             var (level, text, _) = _outline[i];
+            var display = text.Length == 0 ? " " : text;
             var btn = new Button
             {
-                Content = text.Length == 0 ? " " : text,
+                Content = display,
                 FontSize = level <= 1 ? 12 : 11,
                 FontWeight = level <= 1 ? FontWeights.SemiBold : FontWeights.Normal,
                 Margin = new Thickness(6 + (level - 1) * 10, 1, 6, 1),
@@ -1038,7 +1263,9 @@ public partial class MdToolView : UserControl
                 HorizontalContentAlignment = System.Windows.HorizontalAlignment.Left,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Template = tpl,
+                FocusVisualStyle = focusStyle,
             };
+            System.Windows.Automation.AutomationProperties.SetName(btn, display);
             btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, level <= 1 ? "TextBody" : "TextSub");
             btn.Click += (_, _) => ScrollToHeading(idx);
             OutlineList.Children.Add(btn);
@@ -1142,8 +1369,9 @@ public partial class MdToolView : UserControl
                 }
             }, DispatcherPriority.Loaded);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("MdScrollSync", "Preview scroll sync failed", ex);
             _syncingScroll = false;
         }
     }
@@ -1453,55 +1681,158 @@ public partial class MdToolView : UserControl
 
     async Task BatchExportFolderAsync(bool darkTheme)
     {
-        var srcDlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.BatchPickSource") };
-        if (!string.IsNullOrEmpty(_file))
-            srcDlg.InitialDirectory = Path.GetDirectoryName(_file);
-        if (srcDlg.ShowDialog(Window.GetWindow(this)) != true) return;
-
-        var dstDlg = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = Loc.Get("Md.BatchPickOutput"),
-            InitialDirectory = srcDlg.FolderName,
-        };
-        if (dstDlg.ShowDialog(Window.GetWindow(this)) != true) return;
-
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
         try
         {
-            var res = await MdExport.BatchExportFolderAsync(srcDlg.FolderName, dstDlg.FolderName, darkTheme);
-            if (res.Succeeded == 0 && res.Failed == 0)
-                await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"), Loc.Get("Md.BatchEmpty"));
-            else
-                await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"),
-                    Loc.F("Md.BatchDoneFmt", res.Succeeded, res.Failed, res.OutputDir));
+            var srcDlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.BatchPickSource") };
+            if (!string.IsNullOrEmpty(_file))
+                srcDlg.InitialDirectory = Path.GetDirectoryName(_file);
+            if (srcDlg.ShowDialog(Window.GetWindow(this)) != true) return;
+
+            var dstDlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = Loc.Get("Md.BatchPickOutput"),
+                InitialDirectory = srcDlg.FolderName,
+            };
+            if (dstDlg.ShowDialog(Window.GetWindow(this)) != true) return;
+
+            try
+            {
+                var res = await MdExport.BatchExportFolderAsync(srcDlg.FolderName, dstDlg.FolderName, darkTheme);
+                if (res.Succeeded == 0 && res.Failed == 0)
+                    await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"), Loc.Get("Md.BatchEmpty"));
+                else
+                    await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"),
+                        Loc.F("Md.BatchDoneFmt", res.Succeeded, res.Failed, res.OutputDir));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MdBatchExport", ex);
+                await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dstDlg.FolderName));
+            }
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
+    }
+
+    // ---------- 清理未引用 assets 图片 ----------
+
+    async void CleanAssetsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
+        try
+        {
+            await CleanOrphanImagesAsync();
         }
         catch (Exception ex)
         {
-            AppLog.Error("MdBatchExport", ex);
-            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dstDlg.FolderName));
+            AppLog.Error("MdCleanOrphanImages", ex);
         }
+        finally
+        {
+            _fileActionBusy = false;
+        }
+    }
+
+    async Task CleanOrphanImagesAsync()
+    {
+        if (string.IsNullOrEmpty(_file))
+        {
+            await ShowAlertAsync(Loc.Get("Md.CleanOrphanImages"), Loc.Get("Md.CleanOrphanNoDoc"));
+            return;
+        }
+
+        var docDir = Path.GetDirectoryName(_file);
+        if (string.IsNullOrEmpty(docDir))
+        {
+            await ShowAlertAsync(Loc.Get("Md.CleanOrphanImages"), Loc.Get("Md.CleanOrphanNoDoc"));
+            return;
+        }
+
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Path.GetFullPath(_file)] = CurrentText,
+        };
+        var scan = MdAssetCleaner.FindOrphanImages(docDir, overrides);
+        if (scan.HadReadErrors)
+        {
+            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.CleanOrphanScanFailed"));
+            return;
+        }
+
+        if (scan.OrphanFiles.Count == 0)
+        {
+            await ShowAlertAsync(Loc.Get("Md.CleanOrphanImages"), Loc.Get("Md.CleanOrphanNone"));
+            return;
+        }
+
+        const int maxPreview = 12;
+        var lines = scan.OrphanFiles
+            .Take(maxPreview)
+            .Select(p => "• " + Path.GetRelativePath(docDir, p).Replace('\\', '/'))
+            .ToList();
+        if (scan.OrphanFiles.Count > maxPreview)
+            lines.Add(Loc.F("Md.CleanOrphanMoreFmt", scan.OrphanFiles.Count - maxPreview));
+
+        var confirm = await ThemeDialog.ConfirmAsync(
+            Loc.F("Md.CleanOrphanConfirmFmt", scan.OrphanFiles.Count, string.Join("\n", lines)),
+            okText: Loc.Get("Md.MoveToRecycleBin"),
+            danger: true);
+        if (!confirm) return;
+
+        var owner = Window.GetWindow(this);
+        IntPtr hwnd = owner != null ? new System.Windows.Interop.WindowInteropHelper(owner).Handle : IntPtr.Zero;
+        var res = MdAssetCleaner.MoveToRecycleBin(scan.OrphanFiles, hwnd);
+        MdImageCache.Clear();
+
+        if (res.FailedCount == 0)
+            await ShowAlertAsync(Loc.Get("Md.CleanOrphanImages"), Loc.F("Md.CleanOrphanDoneFmt", res.MovedCount));
+        else if (res.MovedCount > 0)
+            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.CleanOrphanPartialFmt", res.MovedCount, res.FailedCount));
+        else
+            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.CleanOrphanFailed"));
     }
 
     // ---------- 跨文档全文检索（按需建索引） ----------
 
     void SearchDocsBtn_Click(object sender, RoutedEventArgs e) => ToggleFolderSearchPanel();
 
-    void CloseFolderSearchBtn_Click(object sender, RoutedEventArgs e)
+    void CloseFolderSearchBtn_Click(object sender, RoutedEventArgs e) => CloseFolderSearchPanel();
+
+    void CloseFolderSearchPanel()
     {
         FolderSearchPanel.Visibility = Visibility.Collapsed;
+        ReleaseSearchAndImageCaches(clearFolderIndex: true);
         FocusEditor();
     }
 
     void ToggleFolderSearchPanel()
     {
         bool open = FolderSearchPanel.Visibility != Visibility.Visible;
-        FolderSearchPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        if (!open) { FocusEditor(); return; }
-
-        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder) && !string.IsNullOrEmpty(_file))
+        if (!open)
         {
-            var dir = Path.GetDirectoryName(_file);
-            if (!string.IsNullOrEmpty(dir))
-                _ = IndexFolderAsync(dir);
+            CloseFolderSearchPanel();
+            return;
+        }
+
+        FolderSearchPanel.Visibility = Visibility.Visible;
+        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+        {
+            var savedFolder = AppSettings.Current.MdSearchFolder;
+            if (!string.IsNullOrEmpty(savedFolder) && Directory.Exists(savedFolder))
+            {
+                _ = IndexFolderAsync(savedFolder, alertOnTruncated: true, saveSearchFolder: false);
+            }
+            else if (!string.IsNullOrEmpty(_file))
+            {
+                var dir = Path.GetDirectoryName(_file);
+                if (!string.IsNullOrEmpty(dir))
+                    _ = IndexFolderAsync(dir, alertOnTruncated: true, saveSearchFolder: true);
+            }
         }
         FolderSearchBox.Focus();
         FolderSearchBox.SelectAll();
@@ -1512,32 +1843,53 @@ public partial class MdToolView : UserControl
         var dlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.PickFolder") };
         if (!string.IsNullOrEmpty(_folderIndex.CurrentFolder))
             dlg.InitialDirectory = _folderIndex.CurrentFolder;
+        else if (!string.IsNullOrEmpty(AppSettings.Current.MdSearchFolder) && Directory.Exists(AppSettings.Current.MdSearchFolder))
+            dlg.InitialDirectory = AppSettings.Current.MdSearchFolder;
         else if (!string.IsNullOrEmpty(_file))
             dlg.InitialDirectory = Path.GetDirectoryName(_file);
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        _ = IndexFolderAsync(dlg.FolderName);
+        _ = IndexFolderAsync(dlg.FolderName, alertOnTruncated: true, saveSearchFolder: true);
     }
 
     void RefreshIndexBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+        var target = !string.IsNullOrEmpty(_folderIndex.CurrentFolder)
+            ? _folderIndex.CurrentFolder
+            : AppSettings.Current.MdSearchFolder;
+        if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
         {
             PickSearchFolderBtn_Click(sender, e);
             return;
         }
-        _ = IndexFolderAsync(_folderIndex.CurrentFolder);
+        _ = IndexFolderAsync(target, alertOnTruncated: true, saveSearchFolder: false);
     }
 
-    async Task IndexFolderAsync(string folder)
+    async Task IndexFolderAsync(string folder, bool alertOnTruncated = true, bool saveSearchFolder = true)
     {
         _folderSearchCts?.Cancel();
         _folderSearchCts = new CancellationTokenSource();
         var ct = _folderSearchCts.Token;
         SearchFolderPathTb.Text = folder;
+        if (saveSearchFolder)
+        {
+            var st = AppSettings.Current;
+            if (!string.Equals(st.MdSearchFolder, folder, StringComparison.OrdinalIgnoreCase))
+            {
+                st.MdSearchFolder = folder;
+                st.Save();
+            }
+        }
         try
         {
             await _folderIndex.BuildOrRefreshAsync(folder, ct);
             RunFolderQuery();
+            if (alertOnTruncated && _folderIndex.IsTruncated)
+            {
+                var maxMb = Math.Max(1L, _folderIndex.MaxTotalBytes / (1024 * 1024));
+                _ = ShowAlertAsync(
+                    Loc.Get("Md.IndexTruncatedTitle"),
+                    Loc.F("Md.IndexTruncatedMsgFmt", _folderIndex.MaxFiles, maxMb, _folderIndex.DocumentCount));
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1558,8 +1910,7 @@ public partial class MdToolView : UserControl
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            FolderSearchPanel.Visibility = Visibility.Collapsed;
-            FocusEditor();
+            CloseFolderSearchPanel();
         }
         else if (e.Key == Key.Enter)
         {
@@ -1592,6 +1943,8 @@ public partial class MdToolView : UserControl
     {
         if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
             FolderSearchStatusTb.Text = Loc.Get("Md.NoFolderPicked");
+        else if (_folderIndex.IsTruncated)
+            FolderSearchStatusTb.Text = Loc.F("Md.IndexTruncatedStatsFmt", _folderIndex.DocumentCount, hitCount);
         else
             FolderSearchStatusTb.Text = Loc.F("Md.IndexStatsFmt", _folderIndex.DocumentCount, hitCount);
     }
@@ -1609,13 +1962,26 @@ public partial class MdToolView : UserControl
 
     async Task OpenSelectedSearchHitAsync()
     {
+        if (_fileActionBusy) return;
         if (FolderSearchResults.SelectedItem is not SearchHitItem item) return;
         var hit = item.Hit;
         if (!File.Exists(hit.FilePath)) return;
         if (!string.Equals(_file, hit.FilePath, StringComparison.OrdinalIgnoreCase))
         {
-            if (!await ConfirmDiscardAsync()) return;
-            LoadFile(hit.FilePath, hit.LineNumber);
+            _fileActionBusy = true;
+            try
+            {
+                if (!await ConfirmDiscardAsync()) return;
+                LoadFile(hit.FilePath, hit.LineNumber);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MdOpenSearchHit", ex, hit.FilePath);
+            }
+            finally
+            {
+                _fileActionBusy = false;
+            }
         }
         else
         {
@@ -1636,8 +2002,9 @@ public partial class MdToolView : UserControl
             var p = Path.GetFullPath(Path.Combine(dir, name));
             return File.Exists(p) ? p : null;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("MdResolveImage", $"Failed to resolve image path: {name}", ex);
             return null;
         }
     }
@@ -1650,7 +2017,10 @@ public partial class MdToolView : UserControl
             if (TryHandleClipboardImagePaste())
                 e.CancelCommand();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdEditorPaste", ex);
+        }
     }
 
     bool TryHandleClipboardImagePaste()
@@ -1706,7 +2076,10 @@ public partial class MdToolView : UserControl
                     e.Handled = true;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLog.Error("MdEditorPasteKey", ex);
+            }
         }
     }
 
@@ -1724,8 +2097,7 @@ public partial class MdToolView : UserControl
             if (FolderSearchPanel.Visibility == Visibility.Visible)
             {
                 e.Handled = true;
-                FolderSearchPanel.Visibility = Visibility.Collapsed;
-                FocusEditor();
+                CloseFolderSearchPanel();
                 return;
             }
         }
@@ -1764,9 +2136,22 @@ public partial class MdToolView : UserControl
         });
         if (md == null) return;
         e.Handled = true;
-        if (!await ConfirmDiscardAsync()) return;
-        if (LoadFile(md))
-            EnterPreviewMode();
+        if (_fileActionBusy) return;
+        _fileActionBusy = true;
+        try
+        {
+            if (!await ConfirmDiscardAsync()) return;
+            if (LoadFile(md))
+                EnterPreviewModeCore(persist: false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdViewDrop", ex, md);
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
     }
 
     void UpdateWindowTitle()

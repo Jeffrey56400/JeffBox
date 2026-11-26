@@ -27,40 +27,84 @@ public static class Theme
         ["Line"] = (FromHex("#E6E8F1"), FromHex("#383E4E")),
         ["HoverBg"] = (FromHex("#EAECF4"), FromHex("#2C3140")),
         ["ChipBg"] = (FromHex("#F1F3FA"), FromHex("#2C3140")),
+        ["CalEmptyBg"] = (FromHex("#EAEDF5"), FromHex("#1D212B")),
+        ["CalTaskBg"] = (FromHex("#FFFFFF"), FromHex("#2A3040")),
         ["TrackOff"] = (FromHex("#DCE0EC"), FromHex("#3A4050")),
         ["ScrollThumb"] = (FromHex("#D4D8E6"), FromHex("#3E4456")),
         ["TextMain"] = (FromHex("#262B3B"), FromHex("#EEF0F6")),
         ["TextBody"] = (FromHex("#3A3F55"), FromHex("#C9CDDA")),
-        ["TextSub"] = (FromHex("#8B90A6"), FromHex("#8F96AB")),
-        ["TextFaint"] = (FromHex("#A2A7BC"), FromHex("#6A7186")),
-        ["Accent"] = (FromHex("#5B7CFF"), FromHex("#7B95FF")),
-        ["AccentHover"] = (FromHex("#4968F2"), FromHex("#6B87F5")),
-        ["AccentPress"] = (FromHex("#3D5AE0"), FromHex("#5A78E8")),
-        ["Danger"] = (FromHex("#FF5A5F"), FromHex("#FF6B6F")),
+        ["TextSub"] = (FromHex("#51576E"), FromHex("#A6ADBF")),
+        ["TextFaint"] = (FromHex("#636A82"), FromHex("#959CB0")),
+        ["Accent"] = (FromHex("#3C5AE4"), FromHex("#849DFF")),
+        ["AccentHover"] = (FromHex("#314DD0"), FromHex("#97ADFF")),
+        ["AccentPress"] = (FromHex("#2740B8"), FromHex("#718CF7")),
+        ["OnAccent"] = (FromHex("#FFFFFF"), FromHex("#111521")),
+        ["AccentDisabledBg"] = (FromHex("#DFE4F6"), FromHex("#2C3349")),
+        ["AccentDisabledFg"] = (FromHex("#515B7D"), FromHex("#9CA8D4")),
+        ["Danger"] = (FromHex("#C4282E"), FromHex("#FF7579")),
+        ["DangerHover"] = (FromHex("#AE2026"), FromHex("#FF8B8E")),
+        ["DangerPress"] = (FromHex("#961A1F"), FromHex("#F06065")),
+        ["OnDanger"] = (FromHex("#FFFFFF"), FromHex("#111521")),
+        ["DangerDisabledBg"] = (FromHex("#F7DFE0"), FromHex("#412B32")),
+        ["DangerDisabledFg"] = (FromHex("#8B4246"), FromHex("#E49A9D")),
         ["DangerBg"] = (FromHex("#FFECEC"), FromHex("#3A2730")),
+        ["Success"] = (FromHex("#207A55"), FromHex("#43C896")),
         ["DueChipBg"] = (FromHex("#F1F2F8"), FromHex("#2C3140")),
-        ["DueChipFg"] = (FromHex("#6A7089"), FromHex("#9BA1B5")),
+        ["DueChipFg"] = (FromHex("#5D637C"), FromHex("#9EA5B8")),
         ["OverdueBg"] = (FromHex("#FFE9EA"), FromHex("#3B2730")),
-        ["OverdueFg"] = (FromHex("#E5484D"), FromHex("#FF7B7F")),
+        ["OverdueFg"] = (FromHex("#C4282E"), FromHex("#FF8084")),
         ["SubPillBg"] = (FromHex("#EEF7F1"), FromHex("#24332C")),
-        ["SubPillFg"] = (FromHex("#3DA97B"), FromHex("#43C896")),
-        ["HighlightBg"] = (FromHex("#FFE58A"), FromHex("#6B5A18")),
+        ["SubPillFg"] = (FromHex("#207A55"), FromHex("#43C896")),
+        ["HighlightBg"] = (FromHex("#FFE58A"), FromHex("#5C4D14")),
+        ["FocusRing"] = (FromHex("#1E2438"), FromHex("#EEF0F6")),
+        ["OverlayMask"] = (FromHex("#73161C2E"), FromHex("#99080A10")),
+    };
+
+    static readonly Dictionary<string, (Color Light, Color Dark)> ColorPalette = new()
+    {
+        ["ShadowColor"] = (FromHex("#1A2038"), FromHex("#000000")),
+        ["AccentShadowColor"] = (FromHex("#3C5AE4"), FromHex("#849DFF")),
     };
 
     public static string Current { get; private set; } = Light;
 
+    public static bool IsDark => Current == Dark;
+
     public static IReadOnlyCollection<string> Keys => Palette.Keys;
+
+    public static IReadOnlyCollection<string> ColorKeys => ColorPalette.Keys;
 
     public static event Action<string>? Changed;
 
     public static bool HasBrush(string key) => Palette.ContainsKey(key);
 
+    public static bool HasColor(string key) => ColorPalette.ContainsKey(key);
+
     public static Color Color(string key, string? mode = null)
     {
         var dark = (mode ?? Current) == Dark;
-        return Palette.TryGetValue(key, out var c)
-            ? (dark ? c.Dark : c.Light)
-            : Colors.Gray;
+        if (Palette.TryGetValue(key, out var c) || ColorPalette.TryGetValue(key, out c))
+            return dark ? c.Dark : c.Light;
+        return Colors.Gray;
+    }
+
+    public static double RelativeLuminance(Color c)
+    {
+        static double Linearize(byte v)
+        {
+            var s = v / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linearize(c.R) + 0.7152 * Linearize(c.G) + 0.0722 * Linearize(c.B);
+    }
+
+    /// <summary>WCAG 2.1 相对对比度（1:1 ~ 21:1）</summary>
+    public static double ContrastRatio(Color a, Color b)
+    {
+        var l1 = RelativeLuminance(a);
+        var l2 = RelativeLuminance(b);
+        if (l1 < l2) (l1, l2) = (l2, l1);
+        return (l1 + 0.05) / (l2 + 0.05);
     }
 
     /// <summary>在窗口创建前注册全部画刷（冻结实例，供 DynamicResource / SetResourceReference 解析）</summary>
@@ -77,6 +121,11 @@ public static class Theme
                 brush.Freeze();
                 res[kv.Key] = brush;
             }
+        }
+        foreach (var kv in ColorPalette)
+        {
+            if (!res.Contains(kv.Key))
+                res[kv.Key] = dark ? kv.Value.Dark : kv.Value.Light;
         }
     }
 
@@ -96,6 +145,8 @@ public static class Theme
                 brush.Freeze();
                 res[kv.Key] = brush;
             }
+            foreach (var kv in ColorPalette)
+                res[kv.Key] = dark ? kv.Value.Dark : kv.Value.Light;
         }
         Changed?.Invoke(Current);
     }
