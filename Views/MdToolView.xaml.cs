@@ -101,6 +101,7 @@ public partial class MdToolView : UserControl
     {
         InitializeComponent();
         _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
+        PreviewList.Tag = (Func<string, string?>)ResolveImage;
         PreviewList.ItemsSource = _previewBlocks;
         RecentBtn.Click += RecentBtn_Click;
 
@@ -174,12 +175,6 @@ public partial class MdToolView : UserControl
             _pendingJumpBlock = -1;
             JumpToBlockIndex(bIdx);
         }
-    }
-
-    void PreviewBlockHost_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        if (sender is ContentControl cc)
-            cc.Content = e.NewValue is MdBlock block ? MarkdownLite.CreateElement(block, ResolveImage) : null;
     }
 
     static T? FindAncestor<T>(DependencyObject d) where T : DependencyObject

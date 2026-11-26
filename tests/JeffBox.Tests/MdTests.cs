@@ -247,8 +247,8 @@ public class MdTests
         using var sb = new SandboxScope();
         var bigPath = sb.PathInData("huge.md");
         var bigSb = new StringBuilder();
-        for (int i = 0; i < 31000; i++)
-            bigSb.AppendLine(i == 30500 ? "# DeepAnchor\nTargetPreviewNeedle" : $"Filler line {i:D6} padding content to exceed 2MB threshold cleanly.");
+        for (int i = 0; i < 62000; i++)
+            bigSb.AppendLine(i == 61000 ? "# DeepAnchor\nTargetPreviewNeedle" : $"Filler line {i:D6} padding content to exceed 2MB threshold cleanly.");
         File.WriteAllText(bigPath, bigSb.ToString(), MdFileIo.Utf8NoBom);
         Assert.True(new FileInfo(bigPath).Length > 2 * 1024 * 1024);
 
@@ -270,17 +270,48 @@ public class MdTests
                 Assert.Equal(0, editor.Text.Length);
                 Assert.True(editor.IsReadOnly);
 
+                // Verify initial viewport items actually render with non-null Content and positive ActualHeight, and ScrollViewer has scrollable extent
+                var previewHost = GetField<ScrollViewer?>(view, "_previewHost");
+                Assert.NotNull(previewHost);
+                Assert.True(previewHost!.ExtentHeight > previewHost.ViewportHeight, $"Expected ExtentHeight ({previewHost.ExtentHeight}) > ViewportHeight ({previewHost.ViewportHeight})");
+                Assert.True(previewHost.ScrollableHeight > 0);
+
+                var c0 = previewList.ItemContainerGenerator.ContainerFromIndex(0) as ContentPresenter;
+                Assert.NotNull(c0);
+                var host0 = FindVisualChildren<MdBlockHost>(c0!).FirstOrDefault();
+                Assert.NotNull(host0);
+                Assert.NotNull(host0!.Content);
+                Assert.True(host0.ActualHeight > 0, $"Expected positive ActualHeight for block 0, got {host0.ActualHeight}");
+
+                // Verify VirtualizingStackPanel is truly virtualizing (not realizing all 62,000 containers)
+                var vsp = GetField<VirtualizingStackPanel?>(view, "_previewVsp");
+                Assert.NotNull(vsp);
+                Assert.True(vsp!.Children.Count < 500, $"Expected viewport-only virtualization (<500), got {vsp.Children.Count}");
+
+                // Jump past 60,000 blocks
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 InvokeNonPublic(view, "ScrollToHeading", 0);
                 WpfStaHost.Pump();
                 var elapsedMs = sw.ElapsedMilliseconds;
                 Assert.True(elapsedMs < 3000, $"Virtualization jump should be fast, took {elapsedMs}ms");
-                Assert.NotNull(previewList.ItemContainerGenerator.ContainerFromIndex(30500));
+                Assert.True(previewHost.VerticalOffset > 0, $"Expected VerticalOffset > 0 after jumping to block 61000, got {previewHost.VerticalOffset}");
 
+                var cJump = previewList.ItemContainerGenerator.ContainerFromIndex(61000) as ContentPresenter;
+                Assert.NotNull(cJump);
+                var hostJump = FindVisualChildren<MdBlockHost>(cJump!).FirstOrDefault();
+                Assert.NotNull(hostJump);
+                Assert.NotNull(hostJump!.Content);
+                Assert.True(hostJump.ActualHeight > 0);
+
+                // Preview Ctrl+F on >2MB doc
                 findBox.Text = "TargetPreviewNeedle";
                 WpfStaHost.Pump();
                 Assert.Equal("1/1", findCount.Text);
-                Assert.NotNull(previewList.ItemContainerGenerator.ContainerFromIndex(30501));
+                var cFind = previewList.ItemContainerGenerator.ContainerFromIndex(61001) as ContentPresenter;
+                Assert.NotNull(cFind);
+                var hostFind = FindVisualChildren<MdBlockHost>(cFind!).FirstOrDefault();
+                Assert.NotNull(hostFind?.Content);
+                Assert.True(hostFind!.ActualHeight > 0);
             }
             finally
             {
@@ -333,11 +364,20 @@ public class MdTests
                 WpfStaHost.Pump();
                 var origH1Container = previewList.ItemContainerGenerator.ContainerFromIndex(0);
                 var origBetaContainer = previewList.ItemContainerGenerator.ContainerFromIndex(2);
+                var splitHost0 = FindVisualChildren<MdBlockHost>(origH1Container!).FirstOrDefault();
+                Assert.NotNull(splitHost0?.Content);
+                Assert.True(splitHost0!.ActualHeight > 0, $"Split mode block 0 height must be > 0, got {splitHost0.ActualHeight}");
+
                 editor.Text = "# H1\nAlpha Edited\nBeta";
                 InvokeNonPublic(view, "ApplyIncrementalPreviewUpdate");
                 WpfStaHost.Pump();
                 Assert.Same(origH1Container, previewList.ItemContainerGenerator.ContainerFromIndex(0));
                 Assert.Same(origBetaContainer, previewList.ItemContainerGenerator.ContainerFromIndex(2));
+                var splitHost1 = FindVisualChildren<MdBlockHost>(previewList.ItemContainerGenerator.ContainerFromIndex(1)!).FirstOrDefault();
+                Assert.NotNull(splitHost1?.Content);
+                Assert.True(splitHost1!.ActualHeight > 0);
+                var tb1 = (TextBlock)splitHost1.Content!;
+                Assert.Contains("Alpha Edited", new System.Windows.Documents.TextRange(tb1.ContentStart, tb1.ContentEnd).Text);
 
                 typeof(MdToolView).GetField("_suppressWatchUntil", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .SetValue(view, 0L);
