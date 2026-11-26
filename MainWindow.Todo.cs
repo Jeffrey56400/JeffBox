@@ -1006,7 +1006,8 @@ public partial class MainWindow
             int val = p;
             var item = new MenuItem
             {
-                Header = (vm.Priority == val ? "✓ " : "   ") + Loc.PriorityName(val),
+                Header = Loc.PriorityName(val),
+                IsChecked = vm.Priority == val,
             };
             item.Click += (_, _) => vm.Priority = val;
             miPriority.Items.Add(item);
@@ -1035,7 +1036,8 @@ public partial class MainWindow
             var rec = r;
             var item = new MenuItem
             {
-                Header = (vm.Recurrence == rec ? "✓ " : "   ") + TodoQuery.RecurrenceLabel(rec),
+                Header = TodoQuery.RecurrenceLabel(rec),
+                IsChecked = vm.Recurrence == rec,
             };
             item.Click += (_, _) => vm.Recurrence = rec;
             miRecurrence.Items.Add(item);
@@ -1487,10 +1489,7 @@ public partial class MainWindow
         NotifyShellPendingCount(counts.RootTotal - counts.RootDone);
     }
 
-    void NotifyShellPendingCount(int pending)
-    {
-        // 待 shell 合入 UpdateTrayPendingCount(int) 接口后接入
-    }
+    void NotifyShellPendingCount(int pending) => UpdateTrayPendingCount(pending);
 
     static Brush BrushOf(string hex)
     {
