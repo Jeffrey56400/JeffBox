@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using TodoApp.Models;
 using TodoApp.Services;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 
@@ -9,7 +10,7 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
-    // 到期提醒（递归覆盖所有层级）
+    // 到期提醒（按下一个到期时间动态调度，避免固定轮询与整树分配）
     readonly DispatcherTimer _reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     readonly HashSet<Guid> _notified = new();
     readonly DispatcherTimer _bannerTimer = new() { Interval = TimeSpan.FromSeconds(8) };
@@ -20,21 +21,78 @@ public partial class MainWindow
     {
         _reminderTimer.Tick += (_, _) => CheckReminders();
         _bannerTimer.Tick += (_, _) => HideBanner();
+        StateChanged += (_, _) => OnTodoWindowVisibilityOrStateChanged();
+        IsVisibleChanged += (_, _) => OnTodoWindowVisibilityOrStateChanged();
+    }
+
+    bool IsTodoWindowVisible() => IsVisible && WindowState != WindowState.Minimized;
+
+    void OnTodoWindowVisibilityOrStateChanged()
+    {
+        if (!_ready) return;
+        if (IsTodoWindowVisible())
+            RefreshDueTree(_all);
+        RescheduleReminderTimer();
     }
 
     void MarkInitialOverdueReminders()
     {
         // 启动前就已过期的提醒不再弹横幅，只通过卡片红色胶囊提示
         var now = DateTime.Now;
-        foreach (var vm in _all.SelectMany(v => v.Flatten()))
-            if (vm.Remind && vm.DueAt is DateTime d && d <= now)
-                _notified.Add(vm.Id);
+        void MarkList(IList<TodoViewModel> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var vm = list[i];
+                if (vm.Remind && vm.DueAt is DateTime d && d <= now)
+                    _notified.Add(vm.Id);
+                if (vm.Children.Count > 0)
+                    MarkList(vm.Children);
+            }
+        }
+        MarkList(_all);
     }
 
-    void StartReminderTimer() => _reminderTimer.Start();
+    void StartReminderTimer() => RescheduleReminderTimer();
 
-    /// <summary>供宿主退出时停止 Todo/提醒相关定时器</summary>
-    internal void StopTodoTimers() { }
+    internal DateTime? ComputeNextReminderWake(DateTime now, bool windowVisible) =>
+        TodoQuery.ComputeNextReminderWake(_all.Select(v => v.Item), _notified, now, windowVisible);
+
+    void RescheduleReminderTimer()
+    {
+        if (!_ready) return;
+        var now = DateTime.Now;
+        var nextWake = ComputeNextReminderWake(now, IsTodoWindowVisible());
+        if (nextWake is not DateTime wake)
+        {
+            _reminderTimer.Stop();
+            return;
+        }
+
+        var delay = wake - now;
+        if (delay < TimeSpan.FromMilliseconds(50))
+            delay = TimeSpan.FromMilliseconds(50);
+        else if (delay > TimeSpan.FromHours(1))
+            delay = TimeSpan.FromHours(1);
+
+        _reminderTimer.Stop();
+        _reminderTimer.Interval = delay;
+        _reminderTimer.Start();
+    }
+
+    /// <summary>供宿主退出时停止 Todo/提醒相关定时器并释放异步预览取消源</summary>
+    internal void StopTodoTimers()
+    {
+        _reminderTimer.Stop();
+        _bannerTimer.Stop();
+        _hoverTimer.Stop();
+        _popupCloseTimer.Stop();
+        _undoTimer.Stop();
+        var cts = _previewCts;
+        _previewCts = null;
+        cts?.Cancel();
+        cts?.Dispose();
+    }
 
     void ApplyRemindersLanguage()
     {
@@ -47,19 +105,48 @@ public partial class MainWindow
 
     // ---------- 到期提醒 ----------
 
+    static void RefreshDueTree(IList<TodoViewModel> list)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            var vm = list[i];
+            if (vm.DueAt != null)
+                vm.RefreshDue();
+            if (vm.Children.Count > 0)
+                RefreshDueTree(vm.Children);
+        }
+    }
+
     void CheckReminders()
     {
         var now = DateTime.Now;
-        foreach (var vm in _all.SelectMany(v => v.Flatten()).ToList())
+        bool visible = IsTodoWindowVisible();
+        List<TodoViewModel>? dueNotify = null;
+
+        void Scan(IList<TodoViewModel> list)
         {
-            vm.RefreshDue();
-            if (vm.IsDone || !vm.Remind || vm.DueAt is not DateTime due) continue;
-            if (due <= now && !_notified.Contains(vm.Id))
+            for (int i = 0; i < list.Count; i++)
             {
-                _notified.Add(vm.Id);
-                ShowBanner(vm);
+                var vm = list[i];
+                if (visible && vm.DueAt != null)
+                    vm.RefreshDue();
+                if (!vm.IsDone && vm.Remind && vm.DueAt is DateTime due && due <= now && !_notified.Contains(vm.Id))
+                {
+                    _notified.Add(vm.Id);
+                    (dueNotify ??= new List<TodoViewModel>()).Add(vm);
+                }
+                if (vm.Children.Count > 0)
+                    Scan(vm.Children);
             }
         }
+
+        Scan(_all);
+        if (dueNotify != null)
+        {
+            foreach (var vm in dueNotify)
+                ShowBanner(vm);
+        }
+        RescheduleReminderTimer();
     }
 
     void ShowBanner(TodoViewModel vm)
@@ -68,9 +155,9 @@ public partial class MainWindow
         _bannerGen++;
         var msg = Loc.F("OverdueBannerFmt", vm.Text);
 
-        if (!IsVisible)
+        if (!IsTodoWindowVisible())
         {
-            NotifyTrayReminder(Loc.Get("ReminderBannerTitle"), msg);
+            NotifyTrayReminder(Loc.Get("ReminderBannerTitle"), msg, vm);
             return;
         }
 
@@ -88,7 +175,22 @@ public partial class MainWindow
         _bannerTimer.Start();
     }
 
-    void NotifyTrayReminder(string title, string msg) => ShowTrayInfo(title, msg);
+    void NotifyTrayReminder(string title, string msg, TodoViewModel vm) =>
+        ShowTrayInfo(title, msg, () => OpenReminderTaskFromTray(vm.Id));
+
+    internal void OpenReminderTaskFromTray(Guid todoId)
+    {
+        ShowFromTray();
+        if (SettingsOverlay.Visibility == Visibility.Visible)
+            CloseSettings();
+        if (MoveOverlay.Visibility == Visibility.Visible)
+            CloseMoveOverlay();
+        if (_tab != ToolTab.Todo)
+            SwitchTool(ToolTab.Todo);
+        var vm = FindVmById(todoId);
+        if (vm != null)
+            OpenDetail(vm);
+    }
 
     void HideBanner()
     {
@@ -134,7 +236,12 @@ public partial class MainWindow
     {
         var vm = _bannerVm;
         HideBanner();
-        if (vm == null) return;
+        if (vm != null)
+            SnoozeTaskBy(vm, newDue);
+    }
+
+    internal void SnoozeTaskBy(TodoViewModel vm, DateTime newDue)
+    {
         vm.Remind = true;
         vm.DueAt = newDue;
         if (_detailVm != null && ReferenceEquals(_detailVm, vm))
@@ -146,6 +253,7 @@ public partial class MainWindow
             UpdateDetailRemindEnabled(true);
             _populatingDetail = false;
         }
+        RescheduleReminderTimer();
     }
 
     void BannerCloseBtn_Click(object sender, RoutedEventArgs e) => HideBanner();

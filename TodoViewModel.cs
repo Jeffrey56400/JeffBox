@@ -265,12 +265,19 @@ public partial class TodoViewModel : INotifyPropertyChanged
     public int SubDone => Children.Count(c => c.IsDone);
     public string SubProgress => HasSubs ? Loc.F("SubProgressFmt", SubDone, Children.Count) : "";
 
-    // 默认展开：子任务创建/加载后立即可见，可手动收起
-    bool _isExpanded = true;
+    // 默认展开：子任务创建/加载后立即可见，可手动收起并持久化到 TodoItem.IsCollapsed
     public bool IsExpanded
     {
-        get => _isExpanded;
-        set { if (_isExpanded != value) { _isExpanded = value; OnPropertyChanged(); } }
+        get => !Item.IsCollapsed;
+        set
+        {
+            var collapsed = !value;
+            if (Item.IsCollapsed != collapsed)
+            {
+                Item.IsCollapsed = collapsed;
+                OnPropertyChanged();
+            }
+        }
     }
 
     public string DueText

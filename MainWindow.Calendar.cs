@@ -29,9 +29,17 @@ public partial class MainWindow
 
     void CalendarViewBtn_Click(object sender, RoutedEventArgs e) => ToggleCalendar();
 
-    void ToggleCalendar()
+    void ToggleCalendar() => SetCalendarMode(!_calMode, save: true);
+
+    void SetCalendarMode(bool on, bool save)
     {
-        _calMode = !_calMode;
+        if (_calMode == on) return;
+        _calMode = on;
+        if (save && _ready)
+        {
+            _settings.TodoCalendarView = on;
+            _settings.Save();
+        }
         CalendarPanel.Visibility = _calMode ? Visibility.Visible : Visibility.Collapsed;
         ListItems.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
         ListToolbar.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
@@ -150,8 +158,17 @@ public partial class MainWindow
     {
         if (_calSelected is DateTime prev && _calCells.TryGetValue(prev.Date, out var oldCell))
         {
-            oldCell.BorderBrush = null;
-            oldCell.BorderThickness = new Thickness(0);
+            bool hadTasks = _calMonthTasks.TryGetValue(prev.Date, out var pt) && pt.Count > 0;
+            if (hadTasks)
+            {
+                oldCell.SetResourceReference(Border.BorderBrushProperty, "Line");
+                oldCell.BorderThickness = new Thickness(1);
+            }
+            else
+            {
+                oldCell.BorderBrush = null;
+                oldCell.BorderThickness = new Thickness(0);
+            }
         }
         _calSelected = date.Date;
         if (_calCells.TryGetValue(_calSelected.Value, out var newCell))
@@ -166,6 +183,7 @@ public partial class MainWindow
     {
         bool isToday = date == today;
         bool selected = _calSelected == date;
+        bool hasTasks = tasks.Count > 0;
         bool overdue = date < today && tasks.Any(t => !t.IsDone);
 
         var cell = new Border
@@ -175,19 +193,23 @@ public partial class MainWindow
             Margin = new Thickness(1.5),
             ClipToBounds = true,
 
-            BorderThickness = new Thickness(selected ? 1.6 : 0),
+            BorderThickness = new Thickness(selected ? 1.6 : hasTasks ? 1 : 0),
             Cursor = System.Windows.Input.Cursors.Hand,
             Tag = date,
-            Effect = tasks.Count > 0
+            Effect = hasTasks
                 ? new System.Windows.Media.Effects.DropShadowEffect
                 {
-                    BlurRadius = 10, ShadowDepth = 1, Direction = 270, Opacity = 0.07, Color = ColorFromHex("#3A4160"),
+                    BlurRadius = 10, ShadowDepth = 1, Direction = 270, Opacity = 0.08, Color = Theme.Color("ShadowColor"),
                 }
                 : null,
         };
-        cell.SetResourceReference(Border.BackgroundProperty, tasks.Count > 0 ? "Card" : "Pill");
+        var taskBgKey = Theme.HasBrush("CalTaskBg") ? "CalTaskBg" : "SegCheckedBg";
+        var emptyBgKey = Theme.HasBrush("CalEmptyBg") ? "CalEmptyBg" : (Theme.Current == Theme.Dark ? "Card" : "Pill");
+        cell.SetResourceReference(Border.BackgroundProperty, hasTasks ? taskBgKey : emptyBgKey);
         if (selected)
             cell.SetResourceReference(Border.BorderBrushProperty, "Accent");
+        else if (hasTasks)
+            cell.SetResourceReference(Border.BorderBrushProperty, "Line");
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition());
@@ -195,12 +217,12 @@ public partial class MainWindow
         {
             Text = date.Day.ToString(),
             FontSize = 12,
-            FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
+            FontWeight = isToday || hasTasks ? FontWeights.SemiBold : FontWeights.Normal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
             Margin = new Thickness(0, 0, 2, 2),
         };
         num.SetResourceReference(TextBlock.ForegroundProperty,
-            isToday ? "Accent" : overdue ? "Danger" : "TextSub");
+            isToday ? "Accent" : overdue ? "Danger" : hasTasks ? "TextMain" : "TextSub");
         Grid.SetRow(num, 0);
         grid.Children.Add(num);
 
@@ -210,24 +232,25 @@ public partial class MainWindow
         {
             if (shown >= 2)
             {
-                list.Children.Add(new TextBlock
+                var moreTb = new TextBlock
                 {
                     Text = "+" + (tasks.Count - 2),
                     FontSize = 10,
-                    Foreground = Theme.Brush("TextFaint"),
                     Margin = new Thickness(2, 1, 0, 0),
-                });
+                };
+                moreTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+                list.Children.Add(moreTb);
                 break;
             }
-            list.Children.Add(new TextBlock
+            var itemTb = new TextBlock
             {
                 Text = (t.IsDone ? "✓ " : "• ") + t.Text,
                 FontSize = 10,
-                Foreground = t.IsDone ? Theme.Brush("TextFaint") : Theme.Brush("TextBody"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Opacity = t.IsDone ? 0.65 : 1,
                 Margin = new Thickness(2, 0, 0, 0),
-            });
+            };
+            itemTb.SetResourceReference(TextBlock.ForegroundProperty, t.IsDone ? "TextSub" : "TextBody");
+            list.Children.Add(itemTb);
             shown++;
         }
         Grid.SetRow(list, 1);
@@ -277,7 +300,6 @@ public partial class MainWindow
             Content = Loc.Get("Todo.CalNewOnDay"),
             Padding = new Thickness(8, 3, 8, 3),
             FontSize = 11,
-            Focusable = false,
         };
         Grid.SetColumn(newOnDayBtn, 1);
         header.Children.Add(newOnDayBtn);
@@ -294,7 +316,7 @@ public partial class MainWindow
         {
             Text = Loc.Get("Todo.CalNewPlaceholder"),
             FontSize = 11.5,
-            Foreground = Theme.Brush("TextFaint"),
+            Foreground = Theme.Brush("TextSub"),
             IsHitTestVisible = false,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(10, 0, 0, 0),
@@ -320,6 +342,7 @@ public partial class MainWindow
                     ApplyFilter();
                     ScheduleTodoSave();
                     BuildCalendar();
+                    RescheduleReminderTimer();
                 }
             }
             else if (e.Key == Key.Escape)
@@ -345,7 +368,7 @@ public partial class MainWindow
             {
                 Text = Loc.Get("CalNoDue"),
                 FontSize = 12,
-                Foreground = Theme.Brush("TextFaint"),
+                Foreground = Theme.Brush("TextSub"),
                 Margin = new Thickness(2, 2, 0, 4),
             });
             return;
@@ -362,7 +385,9 @@ public partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 6, 0),
                 DataContext = vm,
+                Tag = vm.Id,
             };
+            System.Windows.Automation.AutomationProperties.SetName(cb, vm.Text);
             cb.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
                 new System.Windows.Data.Binding(nameof(TodoViewModel.IsDone)) { Mode = BindingMode.TwoWay });
             Grid.SetColumn(cb, 0);
@@ -373,32 +398,31 @@ public partial class MainWindow
                 Text = vm.Text,
                 FontSize = 12.5,
                 FontWeight = FontWeights.Medium,
-                Foreground = vm.IsDone ? Theme.Brush("TextFaint") : Theme.Brush("TextBody"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 TextDecorations = vm.IsDone ? TextDecorations.Strikethrough : null,
             };
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, vm.IsDone ? "TextSub" : "TextBody");
             var metaTb = new TextBlock
             {
                 Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm") + " · " : "")
                        + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
                 FontSize = 10.5,
-                Foreground = Theme.Brush("TextFaint"),
                 Margin = new Thickness(0, 2, 0, 0),
             };
+            metaTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
             var stack = new StackPanel { Children = { titleTb, metaTb } };
             Grid.SetColumn(stack, 1);
             rowGrid.Children.Add(stack);
 
             var row = new Border
             {
-                Background = Theme.Brush("Surface2"),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(8, 6, 9, 6),
                 Margin = new Thickness(0, 0, 0, 5),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Opacity = vm.IsDone ? 0.62 : 1,
                 Child = rowGrid,
             };
+            row.SetResourceReference(Border.BackgroundProperty, "Surface2");
             row.MouseLeftButtonUp += (_, e) =>
             {
                 if (e.OriginalSource is DependencyObject src && FindParent<CheckBox>(src) != null)

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -10,6 +11,7 @@ using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using TextBox = System.Windows.Controls.TextBox;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
 using DataObject = System.Windows.DataObject;
+using ComboBox = System.Windows.Controls.ComboBox;
 
 namespace TodoApp;
 
@@ -45,8 +47,56 @@ public partial class MainWindow
         }
         if (DetailOverlay.Visibility == Visibility.Visible && e.Key == Key.Escape)
         {
+            if (TryCloseOpenDetailDropdown(e.OriginalSource as DependencyObject, out bool deferToControl))
+            {
+                if (!deferToControl)
+                    e.Handled = true;
+                return !deferToControl;
+            }
             CloseDetail();
             e.Handled = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool TryCloseOpenDetailDropdown(DependencyObject? source, out bool deferToControl)
+    {
+        deferToControl = false;
+        if (source != null && FindParent<ContextMenu>(source) != null)
+        {
+            deferToControl = true;
+            return true;
+        }
+        if (HourCombo.IsDropDownOpen)
+        {
+            HourCombo.IsDropDownOpen = false;
+            HourCombo.Focus();
+            return true;
+        }
+        if (MinCombo.IsDropDownOpen)
+        {
+            MinCombo.IsDropDownOpen = false;
+            MinCombo.Focus();
+            return true;
+        }
+        if (DetailRecurrenceCombo.IsDropDownOpen)
+        {
+            DetailRecurrenceCombo.IsDropDownOpen = false;
+            DetailRecurrenceCombo.Focus();
+            return true;
+        }
+        if (DueDatePicker.FindName("CalPopup") is Popup { IsOpen: true } calPopup)
+        {
+            calPopup.IsOpen = false;
+            DueDatePicker.FocusField();
+            return true;
+        }
+        if (source != null &&
+            (FindParent<ComboBox>(source) is { IsDropDownOpen: true } ||
+             FindParent<Popup>(source) is { IsOpen: true }))
+        {
+            deferToControl = true;
             return true;
         }
         return false;
@@ -64,6 +114,9 @@ public partial class MainWindow
         RemindLabelTb.Text = Loc.Get("RemindLabel");
         RemindTextTb.Text = Loc.Get("RemindText");
         RemindHintTb.Text = Loc.Get("RemindHint");
+        DetailSnooze15mBtn.Content = Loc.Get("Todo.Snooze15m");
+        DetailSnooze1hBtn.Content = Loc.Get("Todo.Snooze1h");
+        DetailSnoozeTomorrowBtn.Content = Loc.Get("Todo.SnoozeTomorrow");
         PriorityLabelTb.Text = Loc.Get("PriorityLabel");
         DetailRecurrenceLabelTb.Text = Loc.Get("Todo.RecurrenceLabel");
         DetailP0.Content = Loc.PriorityName(0);
@@ -142,8 +195,11 @@ public partial class MainWindow
         DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         foreach (var tb in FindChildren<TextBox>(OverlaySubList))
             tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        var closedId = _detailVm?.Id;
         DetailOverlay.Visibility = Visibility.Collapsed;
         _detailVm = null;
+        if (closedId is Guid id)
+            FocusTaskItem(id);
     }
 
     void DueDatePicker_DatePicked() => CommitDue();
@@ -174,6 +230,26 @@ public partial class MainWindow
         RemindToggle.Opacity = hasDue ? 1.0 : 0.45;
         RemindTextTb.Opacity = hasDue ? 1.0 : 0.55;
         RemindHintTb.Opacity = hasDue ? 1.0 : 0.55;
+        DetailSnoozePanel.Visibility = hasDue && _detailVm is { IsDone: false }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    void DetailSnooze15m_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detailVm is { } vm) SnoozeTaskBy(vm, DateTime.Now.AddMinutes(15));
+    }
+
+    void DetailSnooze1h_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detailVm is { } vm) SnoozeTaskBy(vm, DateTime.Now.AddHours(1));
+    }
+
+    void DetailSnoozeTomorrow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detailVm is not { } vm) return;
+        var time = vm.DueAt is DateTime cur ? cur.TimeOfDay : TimeSpan.FromHours(9);
+        SnoozeTaskBy(vm, DateTime.Today.AddDays(1).Add(time));
     }
 
     void DetailP_Checked(object sender, RoutedEventArgs e)
@@ -233,6 +309,7 @@ public partial class MainWindow
         AddSubtaskBox.Clear();
         SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
         ApplyFilter();
+        RescheduleReminderTimer();
         AddSubtaskBox.Focus();
     }
 

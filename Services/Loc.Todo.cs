@@ -41,5 +41,13 @@ public sealed partial class Loc
         new("Todo.MoveNoTarget", ("没有可移动的目标任务", "No valid target tasks")),
         new("Todo.AddSubPromptTitle", ("添加子任务", "Add subtask")),
         new("Todo.AddSubPromptMsg", ("输入子任务标题", "Enter subtask title")),
+        new("Todo.ClearSearch", ("清除搜索", "Clear search")),
+        new("Todo.CalPrevMonth", ("上个月", "Previous month")),
+        new("Todo.CalNextMonth", ("下个月", "Next month")),
+        new("Todo.DismissUndo", ("关闭撤销提示", "Dismiss undo toast")),
+        new("Todo.DismissReminder", ("关闭提醒", "Dismiss reminder")),
+        new("Todo.CloseDetail", ("关闭详情", "Close details")),
+        new("Todo.DeleteSubtask", ("删除子任务", "Delete subtask")),
+        new("Todo.SnoozeLabel", ("推迟提醒", "Snooze")),
     ];
 }
