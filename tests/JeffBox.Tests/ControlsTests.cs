@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -18,50 +17,61 @@ namespace JeffBox.Tests;
 
 internal static class WpfStaHost
 {
-    sealed class WorkItem
+    static Dispatcher? _fallbackDispatcher;
+    static readonly object LockObj = new();
+
+    static Dispatcher GetDispatcher()
     {
-        public required Action Action;
-        public Exception? Error;
-        public readonly ManualResetEventSlim Done = new();
-    }
-
-    static readonly BlockingCollection<WorkItem> WorkItems = new();
-    static readonly Thread StaThread;
-
-    static WpfStaHost()
-    {
-        StaThread = new Thread(() =>
+        lock (LockObj)
         {
-            if (Application.Current == null)
-            {
-                var app = new TodoApp.App();
-                app.InitializeComponent();
-                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            }
-            Theme.EnsureRegistered();
+            if (Application.Current != null)
+                return Application.Current.Dispatcher;
 
-            foreach (var item in WorkItems.GetConsumingEnumerable())
+            var shellEnsure = typeof(ShellTests).GetMethod(
+                "EnsureWpfDispatcher",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            if (shellEnsure != null)
+                return (Dispatcher)shellEnsure.Invoke(null, null)!;
+
+            if (_fallbackDispatcher != null)
+                return _fallbackDispatcher;
+
+            using var ready = new ManualResetEventSlim();
+            Exception? initErr = null;
+            var t = new Thread(() =>
             {
-                try { item.Action(); }
-                catch (Exception ex) { item.Error = ex; }
-                finally { item.Done.Set(); }
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "JeffBox.Tests.WPF.STA",
-        };
-        StaThread.SetApartmentState(ApartmentState.STA);
-        StaThread.Start();
+                try
+                {
+                    if (Application.Current == null)
+                    {
+                        TodoApp.App.SkipStartupForTests = true;
+                        var app = new TodoApp.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                        app.InitializeComponent();
+                        Theme.EnsureRegistered();
+                    }
+                    _fallbackDispatcher = Dispatcher.CurrentDispatcher;
+                }
+                catch (Exception ex) { initErr = ex; }
+                finally { ready.Set(); }
+                if (initErr == null)
+                    Dispatcher.Run();
+            })
+            {
+                IsBackground = true,
+                Name = "JeffBox.Tests.WPF.STA",
+            };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            ready.Wait();
+            if (initErr != null)
+                throw new TargetInvocationException(initErr);
+            return _fallbackDispatcher!;
+        }
     }
 
     public static void Run(Action action)
     {
-        var item = new WorkItem { Action = action };
-        WorkItems.Add(item);
-        item.Done.Wait();
-        if (item.Error != null)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(item.Error).Throw();
+        GetDispatcher().Invoke(action);
     }
 
     public static void Pump()
