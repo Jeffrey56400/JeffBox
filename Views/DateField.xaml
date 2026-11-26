@@ -82,9 +82,24 @@
                                 </ControlTemplate>
                             </Button.Template>
                         </Button>
-                        <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextMain}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Button x:Name="TitleBtn" Focusable="False" Cursor="Hand"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Click="TitleBtn_Click">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="10,4">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextMain}" />
+                        </Button>
                         <Button x:Name="NextBtn" Width="26" Height="26" HorizontalAlignment="Right"
                                 Focusable="False" Cursor="Hand" Click="NextBtn_Click">
                             <Button.Template>
@@ -105,6 +120,7 @@
                     </Grid>
                     <UniformGrid x:Name="WeekHeader" Columns="7" Margin="0,0,0,4" />
                     <UniformGrid x:Name="Days" Columns="7" />
+                    <UniformGrid x:Name="JumpGrid" Columns="3" Visibility="Collapsed" Margin="0,2,0,0" />
                 </StackPanel>
             </Border>
         </Popup>
