@@ -9,7 +9,7 @@ using Application = System.Windows.Application;
 namespace TodoApp.Views;
 
 /// <summary>
-/// 现代化日期选择：字段按钮 + 应用内自绘日历下拉（今天/明天/一周后快捷 + 清除）。
+/// 现代化日期选择：字段按钮 + 应用内自绘日历下拉（今天/明天/一周后快捷 + 清除 + 年/月九宫格快跳）。
 /// 完全替代框架 DatePicker——不受其样式解析与 UIA Peer 竞态影响。
 /// 日期与时钟解耦：这里只管日期，时间由旁边的小时/分钟组合框负责。
 /// </summary>
@@ -17,7 +17,7 @@ public partial class DateField : UserControl
 {
     public static readonly DependencyProperty SelectedDateProperty =
         DependencyProperty.Register(nameof(SelectedDate), typeof(DateTime?), typeof(DateField),
-            new PropertyMetadata(null, (d, _) => ((DateField)d).RefreshText()));
+            new PropertyMetadata(null, OnSelectedDateChanged));
 
     /// <summary>选中的日期（日期部分；时间由宿主的小时/分钟组合框负责）</summary>
     public DateTime? SelectedDate
@@ -29,7 +29,15 @@ public partial class DateField : UserControl
     /// <summary>用户挑了日期（或清除）后触发；宿主负责提交业务</summary>
     public event Action? DatePicked;
 
+    /// <summary>明确的日期变更通知（携带新值，清除时参数为 null）</summary>
+    public event Action<DateTime?>? DateCommitted;
+
+    enum PickerMode { Days, Months, Years }
+
     DateTime _month = new(DateTime.Now.Year, DateTime.Now.Month, 1);
+    PickerMode _mode = PickerMode.Days;
+    int _yearStart = ClampYearStart((DateTime.Now.Year / 9) * 9);
+    bool _suppressNotify;
 
     public DateField()
     {
@@ -45,7 +53,36 @@ public partial class DateField : UserControl
     /// <summary>宿主把焦点给字段按钮（替代原 DatePicker.Focus 的调用点）</summary>
     public void FocusField() => Field.Focus();
 
-    public void RefreshLocale() => RebuildAll();
+    /// <summary>清空已选日期并触发 DatePicked / DateCommitted(null)</summary>
+    public void Clear()
+    {
+        CalPopup.IsOpen = false;
+        if (SelectedDate != null)
+            SelectedDate = null; // 经 OnSelectedDateChanged 触发刷新与清除事件
+        else
+            NotifyDateCommitted(null);
+    }
+
+    public void RefreshLocale()
+    {
+        RebuildAll();
+        if (CalPopup.IsOpen) BuildView();
+    }
+
+    static void OnSelectedDateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var df = (DateField)d;
+        df.RefreshText();
+        // 外部直接把 SelectedDate 设为 null（如详情浮层「无期限」）时，同样通知宿主提交清除
+        if (!df._suppressNotify && e.OldValue != null && e.NewValue == null)
+            df.NotifyDateCommitted(null);
+    }
+
+    void NotifyDateCommitted(DateTime? date)
+    {
+        DatePicked?.Invoke();
+        DateCommitted?.Invoke(date);
+    }
 
     void RebuildAll()
     {
@@ -62,12 +99,12 @@ public partial class DateField : UserControl
             ValueText.Text = Loc.Lang == "en"
                 ? d.ToString("ddd, MMM d", System.Globalization.CultureInfo.InvariantCulture)
                 : d.ToString("M月d日 ddd", new System.Globalization.CultureInfo("zh-CN"));
-            ValueText.Foreground = Theme.Brush("TextBody");
+            ValueText.SetResourceReference(TextBlock.ForegroundProperty, "TextBody");
         }
         else
         {
             ValueText.Text = Loc.Get("PickDateHint");
-            ValueText.Foreground = Theme.Brush("TextFaint");
+            ValueText.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
         }
     }
 
@@ -77,28 +114,74 @@ public partial class DateField : UserControl
     {
         var anchor = SelectedDate ?? DateTime.Today;
         _month = new DateTime(anchor.Year, anchor.Month, 1);
-        BuildMonth();
+        _mode = PickerMode.Days;
+        BuildView();
         CalPopup.PlacementTarget = Field;
         CalPopup.IsOpen = true;
     }
 
+    void TitleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_mode == PickerMode.Days)
+        {
+            _mode = PickerMode.Months;
+            BuildView();
+        }
+        else if (_mode == PickerMode.Months)
+        {
+            _yearStart = ClampYearStart((_month.Year / 9) * 9);
+            _mode = PickerMode.Years;
+            BuildView();
+        }
+    }
+
     void PrevBtn_Click(object sender, RoutedEventArgs e)
     {
-        _month = _month.AddMonths(-1);
-        BuildMonth();
+        switch (_mode)
+        {
+            case PickerMode.Days:
+                if (_month.Year > 1 || _month.Month > 1) _month = _month.AddMonths(-1);
+                break;
+            case PickerMode.Months:
+                if (_month.Year > 1) _month = _month.AddYears(-1);
+                break;
+            case PickerMode.Years:
+                _yearStart = ClampYearStart(_yearStart - 9);
+                break;
+        }
+        BuildView();
     }
 
     void NextBtn_Click(object sender, RoutedEventArgs e)
     {
-        _month = _month.AddMonths(1);
-        BuildMonth();
+        switch (_mode)
+        {
+            case PickerMode.Days:
+                if (_month.Year < 9999 || _month.Month < 12) _month = _month.AddMonths(1);
+                break;
+            case PickerMode.Months:
+                if (_month.Year < 9999) _month = _month.AddYears(1);
+                break;
+            case PickerMode.Years:
+                _yearStart = ClampYearStart(_yearStart + 9);
+                break;
+        }
+        BuildView();
     }
 
     void Pick(DateTime? date)
     {
-        SelectedDate = date;
+        _suppressNotify = true;
+        try
+        {
+            SelectedDate = date;
+        }
+        finally
+        {
+            _suppressNotify = false;
+        }
         CalPopup.IsOpen = false;
-        DatePicked?.Invoke();
+        NotifyDateCommitted(date);
     }
 
     // ---------- 构建 ----------
@@ -145,14 +228,44 @@ public partial class DateField : UserControl
             ? new[] { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" }
             : new[] { "日", "一", "二", "三", "四", "五", "六" };
         foreach (var n in names)
-            WeekHeader.Children.Add(new TextBlock
+        {
+            var tb = new TextBlock
             {
                 Text = n,
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Brush("TextSub"),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-            });
+            };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+            WeekHeader.Children.Add(tb);
+        }
+    }
+
+    void BuildView()
+    {
+        var dayMode = _mode == PickerMode.Days;
+        WeekHeader.Visibility = dayMode ? Visibility.Visible : Visibility.Collapsed;
+        Days.Visibility = dayMode ? Visibility.Visible : Visibility.Collapsed;
+        JumpGrid.Visibility = dayMode ? Visibility.Collapsed : Visibility.Visible;
+
+        switch (_mode)
+        {
+            case PickerMode.Days:
+                TitleBtn.IsHitTestVisible = true;
+                TitleBtn.ToolTip = Loc.Get("Controls.DateJumpTip");
+                BuildMonth();
+                break;
+            case PickerMode.Months:
+                TitleBtn.IsHitTestVisible = true;
+                TitleBtn.ToolTip = Loc.Get("Controls.DateJumpMonthTip");
+                BuildMonthsJump();
+                break;
+            case PickerMode.Years:
+                TitleBtn.IsHitTestVisible = false;
+                TitleBtn.ToolTip = null;
+                BuildYearsJump();
+                break;
+        }
     }
 
     void BuildMonth()
@@ -187,4 +300,81 @@ public partial class DateField : UserControl
             Days.Children.Add(btn);
         }
     }
+
+    void BuildMonthsJump()
+    {
+        TitleText.Text = Loc.F("Controls.DateYearFmt", _month.Year);
+        JumpGrid.Children.Clear();
+        JumpGrid.Columns = 3;
+
+        var today = DateTime.Today;
+        var sel = SelectedDate;
+        var enNames = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.AbbreviatedMonthNames;
+        var style = (Style)FindResource("DayBtn");
+
+        for (int m = 1; m <= 12; m++)
+        {
+            var monthNum = m;
+            var label = Loc.Lang == "en" ? enNames[m - 1] : m + "月";
+            var isSel = sel is DateTime sd && sd.Year == _month.Year && sd.Month == m;
+            var isToday = today.Year == _month.Year && today.Month == m;
+            var btn = new Button
+            {
+                Height = 38,
+                Margin = new Thickness(2),
+                FontSize = 12.5,
+                Content = label,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Focusable = false,
+                Style = style,
+                Tag = isSel ? "selected" : isToday ? "today" : null,
+            };
+            btn.Click += (_, _) =>
+            {
+                _month = new DateTime(_month.Year, monthNum, 1);
+                _mode = PickerMode.Days;
+                BuildView();
+            };
+            JumpGrid.Children.Add(btn);
+        }
+    }
+
+    void BuildYearsJump()
+    {
+        var endYear = _yearStart + 8;
+        TitleText.Text = Loc.F("Controls.DateYearRangeFmt", _yearStart, endYear);
+        JumpGrid.Children.Clear();
+        JumpGrid.Columns = 3;
+
+        var todayYear = DateTime.Today.Year;
+        var selYear = SelectedDate?.Year;
+        var style = (Style)FindResource("DayBtn");
+
+        for (int y = _yearStart; y <= endYear; y++)
+        {
+            var yearVal = y;
+            var isSel = selYear == y;
+            var isToday = todayYear == y;
+            var btn = new Button
+            {
+                Height = 48,
+                Margin = new Thickness(2),
+                FontSize = 13,
+                Content = y.ToString(),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Focusable = false,
+                Style = style,
+                Tag = isSel ? "selected" : isToday ? "today" : null,
+            };
+            btn.Click += (_, _) =>
+            {
+                _month = new DateTime(yearVal, _month.Month, 1);
+                _mode = PickerMode.Months;
+                BuildView();
+            };
+            JumpGrid.Children.Add(btn);
+        }
+    }
+
+    static int ClampYearStart(int start) => Math.Clamp(start, 1, 9991);
 }

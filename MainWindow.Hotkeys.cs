@@ -1,0 +1,217 @@
+using System.Windows;
+using System.Windows.Interop;
+using TodoApp.Services;
+
+namespace TodoApp;
+
+public partial class MainWindow
+{
+    static readonly Dictionary<string, (uint Mods, uint Vk)> Hotkeys = new()
+    {
+        ["Ctrl+Alt+T"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x54),
+        ["Ctrl+Alt+D"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x44),
+        ["Ctrl+Alt+J"] = (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x4A),
+        ["Alt+Q"] = (Native.MOD_ALT | Native.MOD_NOREPEAT, 0x51),
+    };
+
+    const int WM_HOTKEY = 0x0312;
+
+    IntPtr _hwnd;
+    HwndSource? _hookSource;
+
+    // ---------- 全局快捷键：主热键 + 三工具直达，共四槽位 ----------
+
+    enum HkSlot { Main = 0, Todo = 1, Md = 2, Launch = 3 }
+
+    static readonly int[] HkIds = { 0x3230, 0x3231, 0x3232, 0x3233 };
+    readonly bool[] _slotOk = new bool[4];
+
+    string SlotText(HkSlot s) => s switch
+    {
+        HkSlot.Main => _settings.Hotkey,
+        HkSlot.Todo => _settings.HotkeyTodo,
+        HkSlot.Md => _settings.HotkeyMd,
+        HkSlot.Launch => _settings.HotkeyLaunch,
+        _ => "",
+    };
+
+    void SetSlotText(HkSlot s, string v)
+    {
+        switch (s)
+        {
+            case HkSlot.Main: _settings.Hotkey = v; break;
+            case HkSlot.Todo: _settings.HotkeyTodo = v; break;
+            case HkSlot.Md: _settings.HotkeyMd = v; break;
+            case HkSlot.Launch: _settings.HotkeyLaunch = v; break;
+        }
+    }
+
+    static string SlotLabel(HkSlot s) => Loc.Get(s switch
+    {
+        HkSlot.Main => "HotkeyMainLabel",
+        HkSlot.Todo => "HotkeyTodoLabel",
+        HkSlot.Md => "HotkeyMdLabel",
+        _ => "HotkeyLaunchLabel",
+    });
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_HOTKEY)
+        {
+            var id = wParam.ToInt32();
+            if (id == HkIds[(int)HkSlot.Main]) { ToggleWindow(); handled = true; }
+            else if (id == HkIds[(int)HkSlot.Todo]) { SummonTool(ToolTab.Todo); handled = true; }
+            else if (id == HkIds[(int)HkSlot.Md]) { SummonTool(ToolTab.Md); handled = true; }
+            else if (id == HkIds[(int)HkSlot.Launch]) { SummonTool(ToolTab.Launch); handled = true; }
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>工具直达：窗口隐藏/最小化→呼出并切换；已在目标页→收起；在其他页→切换。
+    /// 最小化的窗口 IsVisible 仍是 true，必须一并视作"未呼出"，否则同页热键会把它藏掉而不是还原</summary>
+    void SummonTool(ToolTab tab)
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized) { ShowFromTray(); SwitchTool(tab); }
+        else if (tab == _tab) Hide();
+        else SwitchTool(tab);
+        // 热键呼出意味着用户要立刻用工具，浮层不应挡着
+        if (SettingsOverlay.Visibility == Visibility.Visible) CloseSettings();
+        if (DetailOverlay.Visibility == Visibility.Visible) CloseDetail();
+    }
+
+    void InitHotkeyBoxes()
+    {
+        HkMain.LabelKey = "HotkeyMainLabel";
+        HkTodo.LabelKey = "HotkeyTodoLabel";
+        HkMd.LabelKey = "HotkeyMdLabel";
+        HkLaunch.LabelKey = "HotkeyLaunchLabel";
+        HkMain.Apply += t => TrySetSlot(HkSlot.Main, t);
+        HkTodo.Apply += t => TrySetSlot(HkSlot.Todo, t);
+        HkMd.Apply += t => TrySetSlot(HkSlot.Md, t);
+        HkLaunch.Apply += t => TrySetSlot(HkSlot.Launch, t);
+        HkMain.Disable += () => TrySetSlot(HkSlot.Main, "");
+        HkTodo.Disable += () => TrySetSlot(HkSlot.Todo, "");
+        HkMd.Disable += () => TrySetSlot(HkSlot.Md, "");
+        HkLaunch.Disable += () => TrySetSlot(HkSlot.Launch, "");
+        // 捕获时吞掉与自己其他槽位重复的组合，避免按键真实触发那个槽
+        HkMain.ShouldSwallow = t => DupInOtherSlot(HkSlot.Main, t);
+        HkTodo.ShouldSwallow = t => DupInOtherSlot(HkSlot.Todo, t);
+        HkMd.ShouldSwallow = t => DupInOtherSlot(HkSlot.Md, t);
+        HkLaunch.ShouldSwallow = t => DupInOtherSlot(HkSlot.Launch, t);
+    }
+
+    bool DupInOtherSlot(HkSlot self, string text) =>
+        !string.IsNullOrEmpty(text) && Enum.GetValues<HkSlot>().Any(o =>
+            o != self && SlotText(o).Equals(text, StringComparison.OrdinalIgnoreCase));
+
+    static bool SkipHotkeysInSandbox =>
+        AppPaths.IsSandbox && Environment.GetEnvironmentVariable("JEFFBOX_HOTKEYS") != "1";
+
+    /// <summary>注册槽位当前热键（不落盘）。空串视为成功停用。</summary>
+    bool RegisterSlot(HkSlot s)
+    {
+        if (SkipHotkeysInSandbox)
+        {
+            _slotOk[(int)s] = false;
+            return true;
+        }
+        var id = HkIds[(int)s];
+        Native.UnregisterHotKey(_hwnd, id);
+        var text = SlotText(s);
+        if (string.IsNullOrEmpty(text))
+        {
+            _slotOk[(int)s] = false;
+            return true;
+        }
+        if (!HotkeyInfo.TryParse(text, out var mods, out var vk))
+        {
+            _slotOk[(int)s] = false;
+            return false;
+        }
+        _slotOk[(int)s] = Native.RegisterHotKey(_hwnd, id, mods | Native.MOD_NOREPEAT, vk);
+        return _slotOk[(int)s];
+    }
+
+    void ApplyAllHotkeys()
+    {
+        if (SkipHotkeysInSandbox)
+        {
+            RefreshHotkeyUi();
+            SyncHotkeyChecks();
+            return;
+        }
+        foreach (HkSlot s in Enum.GetValues<HkSlot>())
+            RegisterSlot(s);
+        var main = SlotText(HkSlot.Main);
+        if (!_slotOk[(int)HkSlot.Main] && !string.IsNullOrEmpty(main) && _tray != null)
+            _tray.ShowBalloonTip(3000, Loc.Get("HotkeyFailTitle"),
+                HotkeyInfo.ConflictHint(main), System.Windows.Forms.ToolTipIcon.Warning);
+        RefreshHotkeyUi();
+        SyncHotkeyChecks();
+    }
+
+    void UnregisterAllHotkeys()
+    {
+        if (!SkipHotkeysInSandbox)
+            foreach (var id in HkIds)
+                Native.UnregisterHotKey(_hwnd, id);
+        _hookSource?.RemoveHook(WndProc);
+        _hookSource = null;
+    }
+
+    /// <summary>
+    /// 用户录入后尝试启用。失败时回滚旧热键并恢复注册（回滚后 _slotOk 会变回 true，
+    /// 判定必须用返回值）。返回 null 表示成功，否则返回给用户看的原因。
+    /// </summary>
+    string? TrySetSlot(HkSlot s, string text)
+    {
+        // 一个组合只能绑一个功能：先查其他槽位
+        if (!string.IsNullOrEmpty(text))
+            foreach (HkSlot o in Enum.GetValues<HkSlot>())
+                if (o != s && SlotText(o).Equals(text, StringComparison.OrdinalIgnoreCase))
+                    return Loc.F("HotkeySlotDupFmt", SlotLabel(o));
+
+        var old = SlotText(s);
+        SetSlotText(s, text);
+        if (RegisterSlot(s))
+        {
+            _settings.Save();
+            RefreshHotkeyUi();
+            SyncHotkeyChecks();
+            return null;
+        }
+
+        SetSlotText(s, old);
+        RegisterSlot(s); // 恢复旧热键，保证原有功能不被打断
+        _settings.Save();
+        RefreshHotkeyUi();
+        SyncHotkeyChecks();
+
+        var reason = HotkeyInfo.ConflictHint(text);
+        if (s == HkSlot.Main && _tray != null)
+            _tray.ShowBalloonTip(3000, Loc.Get("HotkeyFailTitle"),
+                reason, System.Windows.Forms.ToolTipIcon.Warning);
+        return reason;
+    }
+
+    void RefreshHotkeyUi()
+    {
+        UpdateTrayText();
+        UpdateHotkeyPill();
+        HkMain?.SetHotkey(SlotText(HkSlot.Main), _slotOk[(int)HkSlot.Main]);
+        HkTodo?.SetHotkey(SlotText(HkSlot.Todo), _slotOk[(int)HkSlot.Todo]);
+        HkMd?.SetHotkey(SlotText(HkSlot.Md), _slotOk[(int)HkSlot.Md]);
+        HkLaunch?.SetHotkey(SlotText(HkSlot.Launch), _slotOk[(int)HkSlot.Launch]);
+    }
+
+    void UpdateHotkeyPill()
+    {
+        var id = _settings.Hotkey;
+        var has = !string.IsNullOrEmpty(id);
+        HotkeyPillText.Text = has ? id : "";
+        HotkeyPill.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        HotkeyPill.ToolTip = has && !_slotOk[(int)HkSlot.Main]
+            ? HotkeyInfo.ConflictHint(id)
+            : Loc.Get("HotkeyPillTip");
+    }
+}
