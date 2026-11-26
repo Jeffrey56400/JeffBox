@@ -85,11 +85,7 @@ public partial class MainWindow
         _bannerTimer.Start();
     }
 
-    void NotifyTrayReminder(string title, string msg)
-    {
-        // 待 shell 合入 ShowTrayInfo 后切为 ShowTrayInfo(title, msg)
-        _tray?.ShowBalloonTip(4000, title, msg, System.Windows.Forms.ToolTipIcon.Info);
-    }
+    void NotifyTrayReminder(string title, string msg) => ShowTrayInfo(title, msg);
 
     void HideBanner()
     {
