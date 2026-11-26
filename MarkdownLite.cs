@@ -775,7 +775,7 @@ public static partial class MarkdownLite
             Margin = MarginImage,
             Child = tb,
         };
-        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
         return bd;
     }
 
@@ -802,7 +802,7 @@ public static partial class MarkdownLite
             Child = tb,
         };
         bd.SetResourceReference(Border.BorderBrushProperty, "Line");
-        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
         return bd;
     }
 
@@ -821,14 +821,15 @@ public static partial class MarkdownLite
         if (done)
         {
             box.SetResourceReference(Border.BackgroundProperty, "Accent");
-            box.Child = new TextBlock
+            var check = new TextBlock
             {
                 Text = "\u2713",
                 FontSize = 10,
-                Foreground = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            check.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
+            box.Child = check;
         }
         var label = MakeText(text, 12.5, FontWeights.Normal, done ? "TextFaint" : "TextBody");
         if (done)
@@ -890,7 +891,7 @@ public static partial class MarkdownLite
             Margin = MarginCode,
             Child = sv,
         };
-        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
         return bd;
     }
 
@@ -945,7 +946,7 @@ public static partial class MarkdownLite
             if (tok.StartsWith('`'))
             {
                 var r = new Run(tok[1..^1]) { FontFamily = Mono };
-                r.SetResourceReference(TextElement.BackgroundProperty, "Surface2");
+                r.SetResourceReference(TextElement.BackgroundProperty, "Pill");
                 tb.Inlines.Add(r);
             }
             else if (tok.StartsWith("**"))
@@ -1003,7 +1004,7 @@ public static partial class MarkdownLite
                             link.RequestNavigate += (_, e) =>
                             {
                                 try { Process.Start(new ProcessStartInfo(e.Uri.ToString()) { UseShellExecute = true }); }
-                                catch { /* 链接打不开就忽略 */ }
+                                catch (Exception ex) { AppLog.Warn("MarkdownOpenLink", $"Failed to open link {e.Uri}", ex); }
                             };
                             linkInline = link;
                         }
