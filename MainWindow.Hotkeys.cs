@@ -198,6 +198,7 @@ public partial class MainWindow
     {
         UpdateTrayText();
         UpdateHotkeyPill();
+        UpdateFirstRunGuideText();
         HkMain?.SetHotkey(SlotText(HkSlot.Main), _slotOk[(int)HkSlot.Main]);
         HkTodo?.SetHotkey(SlotText(HkSlot.Todo), _slotOk[(int)HkSlot.Todo]);
         HkMd?.SetHotkey(SlotText(HkSlot.Md), _slotOk[(int)HkSlot.Md]);

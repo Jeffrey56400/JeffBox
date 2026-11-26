@@ -1,4 +1,5 @@
 using System.IO;
+using TodoApp.Services;
 
 namespace TodoApp;
 
@@ -24,7 +25,7 @@ public partial class MainWindow
         _drainingOpenQueue = true;
         try
         {
-            while (_openFileQueue.Count > 0)
+            while (_openFileQueue.Count > 0 && !_shutdown.IsClosingCommitted)
             {
                 var mdPath = _openFileQueue.Dequeue();
                 if (!File.Exists(mdPath)) continue;
@@ -32,7 +33,10 @@ public partial class MainWindow
                 await EnsureMdView().OpenExternalAsync(mdPath);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Error("MainWindow.OpenExternalFiles", ex);
+        }
         finally
         {
             _drainingOpenQueue = false;

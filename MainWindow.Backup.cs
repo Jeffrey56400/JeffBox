@@ -57,6 +57,7 @@ public partial class MainWindow
             _suppressSaveOnClose = true;
             _forceExit = true;
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
+            _shutdown.PrepareForBackupRestart();
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();
 
@@ -86,6 +87,7 @@ public partial class MainWindow
             _suppressSaveOnClose = false;
             _forceExit = false;
             _mdCloseConfirmed = false;
+            _shutdown.ResetAfterBackupFailure();
             AppLog.Error("BackupImport", ex, zipPath);
             await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("ImportFailed") + " · " + zipPath);
             return false;

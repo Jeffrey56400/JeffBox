@@ -15,6 +15,8 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         PreviewKeyDown="Window_PreviewKeyDown"
+        PreviewTextInput="Window_PreviewTextInput"
+        KeyDown="Window_KeyDown"
         PreviewMouseDown="Window_PreviewMouseDown"
         AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop">
 
@@ -28,6 +30,17 @@
 
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <Style x:Key="ShellFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-2" RadiusX="9" RadiusY="9"
+                                   Stroke="{DynamicResource Accent}" StrokeThickness="1.8"
+                                   StrokeDashArray="2 2" SnapsToDevicePixels="True" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="NavBtn" TargetType="RadioButton">
             <Setter Property="Width" Value="40" />
             <Setter Property="Height" Value="40" />
@@ -36,7 +49,8 @@
             <Setter Property="FontSize" Value="16" />
             <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
@@ -498,7 +512,8 @@
         <!-- ============ 开关 ============ -->
         <Style x:Key="SwitchCheck" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -978,18 +993,26 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                         VerticalAlignment="Center" Margin="0,0,8,0">
                 <Button x:Name="SettingsBtn" Style="{StaticResource CaptionBtn}"
-                        ToolTip="设置" Click="SettingsBtn_Click">
+                        ToolTip="设置"
+                        AutomationProperties.Name="{Binding [SettingsTip], Source={x:Static svc:Loc.Instance}}"
+                        Click="SettingsBtn_Click">
                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE713;" FontSize="12" />
                 </Button>
                 <Button Style="{StaticResource CaptionBtn}" Content="—"
-                        x:Name="MinBtn" Click="MinBtn_Click" />
+                        x:Name="MinBtn"
+                        AutomationProperties.Name="{Binding [Minimize], Source={x:Static svc:Loc.Instance}}"
+                        Click="MinBtn_Click" />
                 <Button x:Name="MaxBtn" Style="{StaticResource CaptionBtn}"
-                        ToolTip="最大化 / 还原" Click="MaxBtn_Click">
+                        ToolTip="最大化 / 还原"
+                        AutomationProperties.Name="{Binding [Shell.MaxBtnTip], Source={x:Static svc:Loc.Instance}}"
+                        Click="MaxBtn_Click">
                     <TextBlock x:Name="MaxBtnIcon" FontFamily="{StaticResource IconFont}"
                                Text="&#xE922;" FontSize="11" />
                 </Button>
                 <Button x:Name="WinCloseBtn" Style="{StaticResource CloseBtn}" Content="✕"
-                        ToolTip="关闭" Click="CloseBtn_Click" />
+                        ToolTip="关闭"
+                        AutomationProperties.Name="{Binding [Shell.CloseBtnName], Source={x:Static svc:Loc.Instance}}"
+                        Click="CloseBtn_Click" />
             </StackPanel>
         </Grid>
 
@@ -1000,14 +1023,17 @@
                 <RadioButton x:Name="NavTodo" Style="{StaticResource NavBtn}"
                              GroupName="nav" IsChecked="True" Checked="NavTodo_Checked"
                              ToolTip="{Binding [NavTodo], Source={x:Static svc:Loc.Instance}}"
+                             AutomationProperties.Name="{Binding [NavTodo], Source={x:Static svc:Loc.Instance}}"
                              Content="&#xE73A;" />
                 <RadioButton x:Name="NavMd" Style="{StaticResource NavBtn}"
                              GroupName="nav" Checked="NavMd_Checked"
                              ToolTip="{Binding [NavMd], Source={x:Static svc:Loc.Instance}}"
+                             AutomationProperties.Name="{Binding [NavMd], Source={x:Static svc:Loc.Instance}}"
                              Content="&#xE70B;" />
                 <RadioButton x:Name="NavLaunch" Style="{StaticResource NavBtn}"
                              GroupName="nav" Checked="NavLaunch_Checked"
                              ToolTip="{Binding [NavLaunch], Source={x:Static svc:Loc.Instance}}"
+                             AutomationProperties.Name="{Binding [NavLaunch], Source={x:Static svc:Loc.Instance}}"
                              Content="&#xE71D;" />
             </StackPanel>
         </Border>
@@ -1709,8 +1735,36 @@
             </Border>
         </Grid>
 
+        <!-- ======== 首次启动功能与热键引导 ======== -->
+        <Border x:Name="FirstRunGuideCard" Grid.Row="1" Grid.Column="1" Visibility="Collapsed"
+                VerticalAlignment="Bottom" HorizontalAlignment="Center" MaxWidth="460"
+                Margin="18,0,18,56" Padding="14,11" CornerRadius="12"
+                Background="{DynamicResource Card}" BorderBrush="{DynamicResource Accent}" BorderThickness="1.3">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.20" Color="#1A2038" />
+            </Border.Effect>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FirstRunTitleTb" Grid.Row="0" Grid.Column="0" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMain}" VerticalAlignment="Center" />
+                <Button x:Name="FirstRunDismissBtn" Grid.Row="0" Grid.Column="1" Style="{StaticResource ChipBtn}"
+                        Padding="10,4" Margin="12,0,0,0" Click="FirstRunDismissBtn_Click" />
+                <TextBlock x:Name="FirstRunBodyTb" Grid.Row="1" Grid.ColumnSpan="2" FontSize="11.5"
+                           Foreground="{DynamicResource TextSub}" TextWrapping="Wrap" Margin="0,6,0,0"
+                           LineHeight="17" />
+            </Grid>
+        </Border>
+
         <!-- ======== 设置浮层 ======== -->
-        <Grid x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed">
+        <Grid x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
+              KeyboardNavigation.TabNavigation="Cycle">
             <Border x:Name="SettingsMask" Background="#73161C2E" Opacity="0"
                     MouseLeftButtonUp="SettingsMask_MouseLeftButtonUp" />
             <Border x:Name="SettingsCard" Width="360" CornerRadius="16" Background="{DynamicResource Card}"
@@ -1732,8 +1786,10 @@
                     <Grid Grid.Row="0" Margin="0,0,8,10">
                         <TextBlock x:Name="SettingsTitleTb" Text="设置" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextMain}" VerticalAlignment="Center" />
-                        <Button Style="{StaticResource GhostBtn}" Content="✕" FontSize="11"
-                                HorizontalAlignment="Right" Click="SettingsCloseBtn_Click" />
+                        <Button x:Name="SettingsCloseBtn" Style="{StaticResource GhostBtn}" Content="✕" FontSize="11"
+                                HorizontalAlignment="Right"
+                                AutomationProperties.Name="{Binding [Shell.CloseSettingsTip], Source={x:Static svc:Loc.Instance}}"
+                                Click="SettingsCloseBtn_Click" />
                     </Grid>
                     <ScrollViewer Grid.Row="1" MaxHeight="556" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <!-- 右侧 8px 让位给覆盖式滚动条，滑块不压「停用」等按钮 -->
@@ -1838,9 +1894,26 @@
                     <TextBlock x:Name="BackupHintTb" FontSize="11" Margin="2,6,0,0" TextWrapping="Wrap"
                                Foreground="{DynamicResource TextFaint}" />
 
+                    <TextBlock x:Name="SysIntLabelTb" Style="{StaticResource SettingsLabel}" Text="系统集成" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="RemoveIntegrationBtn" Style="{StaticResource ChipBtn}"
+                                Content="移除系统集成" Click="RemoveIntegrationBtn_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="RemoveIntegrationHintTb" FontSize="11" Margin="2,6,0,0" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFaint}" />
+
                     <Border Height="1" Background="{DynamicResource Line}" Margin="0,16,0,12" />
-                    <TextBlock x:Name="SettingsAboutTb" Text="JeffBox"
-                               FontSize="11" Foreground="{DynamicResource TextFaint}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="SettingsAboutTb" Grid.Column="0" Text="JeffBox"
+                                   FontSize="11" Foreground="{DynamicResource TextFaint}"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button x:Name="CheckUpdateBtn" Grid.Column="1" Style="{StaticResource ChipBtn}"
+                                Content="检查更新" Margin="8,0,0,0" Click="CheckUpdateBtn_Click" />
+                    </Grid>
                     </StackPanel>
                 </ScrollViewer>
                 </Grid>

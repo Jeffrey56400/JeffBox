@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using TodoApp.Services;
 
 namespace TodoApp;
@@ -17,6 +20,9 @@ public partial class MainWindow
     TrayIcon? _tray;
     MenuItem? _trayToggleItem;
     MenuItem? _hotkeyRoot;
+    DependencyPropertyDescriptor? _titleDesc;
+    DispatcherTimer? _trayClickTimer;
+    Action? _trayBalloonClick;
     bool _forceExit;
     bool _trayTipShown;
     int _pendingCount;
@@ -28,14 +34,65 @@ public partial class MainWindow
             ContextMenu = BuildTrayMenu(),
             Visible = true,
         };
-        _tray.DoubleClick += ShowFromTray;
-        _tray.LeftClick += ShowFromTray;
-        _tray.BalloonTipClicked += ShowFromTray;
+        _tray.DoubleClick += OnTrayDoubleClick;
+        _tray.LeftClick += OnTrayLeftClick;
+        _tray.BalloonTipClicked += OnTrayBalloonClicked;
+
+        _titleDesc = DependencyPropertyDescriptor.FromProperty(TitleProperty, typeof(MainWindow));
+        _titleDesc?.AddValueChanged(this, OnWindowTitleChanged);
+
         UpdateTrayText();
+    }
+
+    void OnWindowTitleChanged(object? sender, EventArgs e) => UpdateTrayText();
+
+    void OnTrayLeftClick()
+    {
+        if (_trayClickTimer == null)
+        {
+            var timer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(Math.Clamp((int)Native.GetDoubleClickTime(), 150, 500)),
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                ToggleWindowFromTray();
+            };
+            _trayClickTimer = timer;
+        }
+        _trayClickTimer.Stop();
+        _trayClickTimer.Start();
+    }
+
+    void OnTrayDoubleClick()
+    {
+        _trayClickTimer?.Stop();
+        ShowFromTray();
+    }
+
+    void OnTrayBalloonClicked()
+    {
+        var act = _trayBalloonClick;
+        _trayBalloonClick = null;
+        if (act != null)
+            act();
+        else
+            ShowFromTray();
     }
 
     void DisposeTray()
     {
+        _trayClickTimer?.Stop();
+        _trayClickTimer = null;
+        _trayBalloonClick = null;
+
+        if (_titleDesc != null)
+        {
+            _titleDesc.RemoveValueChanged(this, OnWindowTitleChanged);
+            _titleDesc = null;
+        }
+
         if (_tray != null)
         {
             _tray.Visible = false;
@@ -52,6 +109,18 @@ public partial class MainWindow
             FontWeight = FontWeights.SemiBold,
         };
         open.Click += (_, _) => ShowFromTray();
+
+        var tabTodo = new MenuItem { Header = Loc.Get("NavTodo") };
+        tabTodo.Click += (_, _) => { SwitchTool(ToolTab.Todo); ShowFromTray(); };
+
+        var tabMd = new MenuItem { Header = Loc.Get("NavMd") };
+        tabMd.Click += (_, _) => { SwitchTool(ToolTab.Md); ShowFromTray(); };
+
+        var tabLaunch = new MenuItem { Header = Loc.Get("NavLaunch") };
+        tabLaunch.Click += (_, _) => { SwitchTool(ToolTab.Launch); ShowFromTray(); };
+
+        var settingsItem = new MenuItem { Header = Loc.Get("SettingsTip") };
+        settingsItem.Click += (_, _) => { ShowFromTray(); ShowSettings(); };
 
         _trayToggleItem = new MenuItem
         {
@@ -84,13 +153,30 @@ public partial class MainWindow
         var exit = new MenuItem { Header = Loc.Get("TrayExit") };
         exit.Click += (_, _) =>
         {
+            if (_shutdown.IsConfirming)
+            {
+                ShowFromTray();
+                return;
+            }
             _forceExit = true;
+            _shutdown.ForceExit = true;
             Close();
         };
 
         var menu = new ContextMenu();
+        menu.Opened += (_, _) =>
+        {
+            tabTodo.IsChecked = _tab == ToolTab.Todo;
+            tabMd.IsChecked = _tab == ToolTab.Md;
+            tabLaunch.IsChecked = _tab == ToolTab.Launch;
+        };
         menu.Items.Add(open);
         menu.Items.Add(new Separator());
+        menu.Items.Add(tabTodo);
+        menu.Items.Add(tabMd);
+        menu.Items.Add(tabLaunch);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(settingsItem);
         menu.Items.Add(_trayToggleItem);
         menu.Items.Add(_hotkeyRoot);
         menu.Items.Add(new Separator());
@@ -193,6 +279,18 @@ public partial class MainWindow
         return !WindowZOrder.IsOccluded(self, above);
     }
 
+    internal bool IsWindowInFrontForTray()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized || _hwnd == IntPtr.Zero)
+            return false;
+        if (!WindowZOrder.IsForegroundOwnedByCurrentProcess() && !WindowZOrder.IsForegroundShellTray())
+            return false;
+        if (!WindowZOrder.TryGetWindowBounds(_hwnd, out var self) || self.right <= self.left || self.bottom <= self.top)
+            return false;
+        var above = WindowZOrder.GetVisibleBoundsAbove(_hwnd);
+        return !WindowZOrder.IsOccluded(self, above);
+    }
+
     void HideToTray(bool showTip)
     {
         Hide();
@@ -214,6 +312,14 @@ public partial class MainWindow
             ShowFromTray();
     }
 
+    internal void ToggleWindowFromTray()
+    {
+        if (WindowZOrder.Decide(IsWindowInFrontForTray(), sameTab: true, isMainHotkey: true) == SummonAction.Hide)
+            HideToTray(showTip: false);
+        else
+            ShowFromTray();
+    }
+
     internal void OnLaunchViewLaunched(bool keepOpen)
     {
         if (!AppSettings.Current.HideAfterLaunch || keepOpen) return;
@@ -224,7 +330,11 @@ public partial class MainWindow
     }
 
     void UpdateCloseTooltip()
-        => WinCloseBtn.ToolTip = Loc.Get(_settings.MinimizeToTray ? "CloseTipTray" : "CloseTipExit");
+    {
+        var tip = Loc.Get(_settings.MinimizeToTray ? "CloseTipTray" : "CloseTipExit");
+        WinCloseBtn.ToolTip = tip;
+        AutomationProperties.SetName(WinCloseBtn, tip);
+    }
 
     public void UpdateTrayPendingCount(int pending)
     {
@@ -258,9 +368,15 @@ public partial class MainWindow
     public void ShowTrayWarning(string msg) =>
         ShowTrayWarning(Loc.Get("AppTitle"), msg);
 
-    public void ShowTrayWarning(string title, string msg) =>
+    public void ShowTrayWarning(string title, string msg)
+    {
+        _trayBalloonClick = null;
         _tray?.ShowBalloonTip(4000, title, msg, TrayBalloonIcon.Warning);
+    }
 
-    public void ShowTrayInfo(string title, string msg) =>
+    public void ShowTrayInfo(string title, string msg, Action? onClick = null)
+    {
+        _trayBalloonClick = onClick;
         _tray?.ShowBalloonTip(3000, title, msg, TrayBalloonIcon.Info);
+    }
 }

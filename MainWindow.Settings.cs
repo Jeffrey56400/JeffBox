@@ -1,21 +1,22 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using Microsoft.Win32;
+using System.Windows.Threading;
 using TodoApp.Services;
 
 namespace TodoApp;
 
 public partial class MainWindow
 {
-    const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string RunValueName = "JeffBox";
-
     long _settingsShownAt;     // 设置浮层独立计时
     AppSettings _settings = new();
     bool _posComboReady;
+    IInputElement? _settingsReturnFocus;
+    bool _checkingUpdates;
+    bool _removingIntegration;
 
     void SyncCloseBehavior()
     {
@@ -28,25 +29,13 @@ public partial class MainWindow
 
     void SetAutoStart(bool on)
     {
-        if (AppPaths.IsSandbox) return;
         try
         {
-            if (on)
-            {
-                if (string.IsNullOrEmpty(Environment.ProcessPath)) return;
-                App.SetRegistryValueIfChanged(Registry.CurrentUser, RunKeyPath, RunValueName,
-                    $"\"{Environment.ProcessPath}\" --minimized");
-            }
-            else
-            {
-                using var existing = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-                if (existing?.GetValue(RunValueName) == null) return;
-                using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-                key?.DeleteValue(RunValueName, false);
-            }
+            SystemIntegration.SetAutoStart(on);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MainWindow.SetAutoStart", ex);
             ShowTrayWarning(Loc.Get("SettingsTitle"), Loc.Get("ImportFailed"));
         }
     }
@@ -116,7 +105,13 @@ public partial class MainWindow
         BackupHintTb.Text = Loc.Get("BackupHint");
         MdAssocLabelTb.Text = Loc.Get("MdAssocLabel");
         MdAssocToggleTb.Text = Loc.Get("MdAssocToggle");
+        SysIntLabelTb.Text = Loc.Get("Shell.SystemIntegrationLabel");
+        RemoveIntegrationBtn.Content = Loc.Get("Shell.RemoveIntegrationBtn");
+        RemoveIntegrationHintTb.Text = Loc.Get("Shell.RemoveIntegrationHint");
         SettingsAboutTb.Text = Loc.F("AboutFmt", AppVersion);
+        if (!_checkingUpdates)
+            CheckUpdateBtn.Content = Loc.Get("Shell.UpdateBtn");
+        UpdateFirstRunGuideText();
 
         // 托盘菜单文本（重建）
         if (_tray != null)
@@ -143,6 +138,15 @@ public partial class MainWindow
 
     void ShowSettings()
     {
+        if (SettingsOverlay.Visibility != Visibility.Visible)
+        {
+            var curFocus = Keyboard.FocusedElement;
+            if (curFocus is DependencyObject dob && !IsDescendantOrOwnedPopup(dob, SettingsOverlay))
+                _settingsReturnFocus = curFocus;
+            else
+                _settingsReturnFocus = null;
+        }
+
         LangZh.IsChecked = Loc.Lang == "zh";
         LangEn.IsChecked = Loc.Lang == "en";
         SyncThemeChecks();
@@ -151,6 +155,7 @@ public partial class MainWindow
         SyncLaunchHide();
         SyncMdAssoc();
         SyncHotkeyChecks();
+        RemoveIntegrationBtn.IsEnabled = !AppPaths.IsSandbox;
 
         SettingsOverlay.Visibility = Visibility.Visible;
         _settingsShownAt = Environment.TickCount64;
@@ -163,9 +168,40 @@ public partial class MainWindow
         SettingsCard.BeginAnimation(UIElement.OpacityProperty, fade);
         SettingsScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
         SettingsScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+
+        FocusSettingsOnOpen();
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (SettingsOverlay.Visibility == Visibility.Visible &&
+                !IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, SettingsOverlay))
+            {
+                FocusSettingsOnOpen();
+            }
+        }, DispatcherPriority.Input);
     }
 
-    void CloseSettings() => SettingsOverlay.Visibility = Visibility.Collapsed;
+    void FocusSettingsOnOpen()
+    {
+        SettingsOverlay.UpdateLayout();
+        if (SettingsCard.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)))
+            return;
+        if (OpenPosCombo.Focusable && OpenPosCombo.Focus())
+            return;
+        SettingsCloseBtn.Focus();
+    }
+
+    void CloseSettings()
+    {
+        if (SettingsOverlay.Visibility != Visibility.Visible) return;
+        SettingsOverlay.Visibility = Visibility.Collapsed;
+
+        var ret = _settingsReturnFocus;
+        _settingsReturnFocus = null;
+        if (ret is UIElement ue && ue.IsVisible && ue.Focusable && PresentationSource.FromVisual(ue) != null)
+            ue.Focus();
+        else if (ret is DependencyObject d && PresentationSource.FromDependencyObject(d) != null)
+            Keyboard.Focus(ret);
+    }
 
     void SettingsMask_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
@@ -245,44 +281,129 @@ public partial class MainWindow
 
     void ApplyMdAssociation(bool on)
     {
-        if (AppPaths.IsSandbox) return;
         try
         {
-            var exe = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(exe)) return;
-            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown",
-                "", "JeffBox Markdown Document");
-            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown\shell\open\command",
-                "", $"\"{exe}\" \"%1\"");
-            App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\JeffBox.Markdown\DefaultIcon",
-                "", $"\"{exe}\"");
-
-            if (on)
-            {
-                foreach (var extName in new[] { ".md", ".markdown" })
-                {
-                    App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName,
-                        "", "JeffBox.Markdown");
-                    App.SetRegistryValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName + @"\OpenWithProgids",
-                        "JeffBox.Markdown", string.Empty);
-                }
-            }
-            else
-            {
-                foreach (var extName in new[] { ".md", ".markdown" })
-                {
-                    using var ro = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: false);
-                    if (ro?.GetValue("") as string != "JeffBox.Markdown") continue;
-                    using var rw = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: true);
-                    rw?.SetValue("", "");
-                }
-            }
+            SystemIntegration.ApplyMdAssociation(on);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MainWindow.ApplyMdAssociation", ex);
             ShowTrayWarning(Loc.Get("ImportFailed"));
         }
     }
+
+    async void RemoveIntegrationBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_removingIntegration || AppPaths.IsSandbox) return;
+        _removingIntegration = true;
+        try
+        {
+            if (!await Views.ThemeDialog.ConfirmAsync(
+                    Loc.Get("Shell.RemoveIntegrationConfirm"),
+                    Loc.Get("Shell.RemoveIntegrationBtn"),
+                    danger: true))
+                return;
+
+            SystemIntegration.RemoveAllIntegration();
+            _settings.AutoStart = false;
+            _settings.MdAssociate = false;
+            _settings.Save();
+            AutoStartToggle.IsChecked = false;
+            MdAssocToggle.IsChecked = false;
+            await Views.ThemeDialog.AlertAsync(
+                Loc.Get("Shell.SystemIntegrationLabel"),
+                Loc.Get("Shell.RemoveIntegrationDone"));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MainWindow.RemoveIntegration", ex);
+            await Views.ThemeDialog.AlertAsync(
+                Loc.Get("Shell.SystemIntegrationLabel"),
+                Loc.Get("ImportFailed"));
+        }
+        finally
+        {
+            _removingIntegration = false;
+        }
+    }
+
+    async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_checkingUpdates) return;
+        _checkingUpdates = true;
+        CheckUpdateBtn.IsEnabled = false;
+        CheckUpdateBtn.Content = Loc.Get("Shell.UpdateChecking");
+        try
+        {
+            var result = await UpdateChecker.CheckLatestAsync(AppVersion, _lifecycleCts.Token);
+            if (_lifecycleCts.IsCancellationRequested) return;
+
+            switch (result.Status)
+            {
+                case UpdateStatus.UpdateAvailable:
+                    if (await Views.ThemeDialog.ConfirmAsync(
+                            Loc.F("Shell.UpdateAvailableFmt", result.LatestVersion ?? "", result.CurrentVersion),
+                            Loc.Get("Shell.UpdateDownload")))
+                    {
+                        var url = result.ReleaseUrl ?? UpdateChecker.ReleasesPageUrl;
+                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    }
+                    break;
+                case UpdateStatus.UpToDate:
+                    await Views.ThemeDialog.AlertAsync(
+                        Loc.Get("Shell.UpdateTitle"),
+                        Loc.F("Shell.UpdateUpToDateFmt", result.CurrentVersion));
+                    break;
+                default:
+                    await Views.ThemeDialog.AlertAsync(
+                        Loc.Get("Shell.UpdateTitle"),
+                        Loc.Get("Shell.UpdateFailed"));
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MainWindow.CheckUpdate", ex);
+            await Views.ThemeDialog.AlertAsync(
+                Loc.Get("Shell.UpdateTitle"),
+                Loc.Get("Shell.UpdateFailed"));
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            CheckUpdateBtn.IsEnabled = true;
+            CheckUpdateBtn.Content = Loc.Get("Shell.UpdateBtn");
+        }
+    }
+
+    internal void ShowFirstRunGuide()
+    {
+        if (FirstRunGuideCard == null) return;
+        UpdateFirstRunGuideText();
+        FirstRunGuideCard.Visibility = Visibility.Visible;
+    }
+
+    internal void DismissFirstRunGuide()
+    {
+        if (FirstRunGuideCard != null)
+            FirstRunGuideCard.Visibility = Visibility.Collapsed;
+    }
+
+    void UpdateFirstRunGuideText()
+    {
+        if (FirstRunTitleTb == null || FirstRunBodyTb == null || FirstRunDismissBtn == null) return;
+        FirstRunTitleTb.Text = Loc.Get("Shell.FirstRunTitle");
+        FirstRunDismissBtn.Content = Loc.Get("Shell.FirstRunDismiss");
+        var hk = _settings.Hotkey;
+        FirstRunBodyTb.Text = string.IsNullOrWhiteSpace(hk)
+            ? Loc.Get("Shell.FirstRunBodyNoHotkey")
+            : Loc.F("Shell.FirstRunBodyFmt", hk);
+    }
+
+    void FirstRunDismissBtn_Click(object sender, RoutedEventArgs e) => DismissFirstRunGuide();
 
     void SyncMdAssoc()
     {

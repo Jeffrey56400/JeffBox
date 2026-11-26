@@ -16,7 +16,7 @@ public sealed class SingleInstanceIpc : IDisposable
     readonly Action<IReadOnlyList<string>> _onWake;
     readonly CancellationTokenSource _cts = new();
     Thread? _thread;
-    bool _disposed;
+    int _disposed;
 
     SingleInstanceIpc(string pipeName, Action<IReadOnlyList<string>> onWake)
     {
@@ -60,35 +60,41 @@ public sealed class SingleInstanceIpc : IDisposable
 
                 server.WaitForConnectionAsync(ct).GetAwaiter().GetResult();
 
-                // 立即把已连接的流交给短任务读取，主循环立刻挂出下一条服务端实例，避免连续并发连接丢失
+                // 立即把已连接的流交给短任务异步读取，主循环立刻挂出下一条服务端实例，避免连续并发连接丢失
                 var connected = server;
                 server = null;
-                _ = Task.Run(() => HandleClient(connected));
+                _ = Task.Run(() => HandleClientAsync(connected, ct));
             }
             catch (OperationCanceledException)
             {
                 server?.Dispose();
                 break;
             }
-            catch
+            catch (Exception ex)
             {
                 server?.Dispose();
-                if (!ct.IsCancellationRequested)
-                    Thread.Sleep(50);
+                if (ct.IsCancellationRequested) break;
+                AppLog.Warn("SingleInstanceIpc.Listen", "IPC server accept error", ex);
+                ct.WaitHandle.WaitOne(50);
             }
         }
     }
 
-    void HandleClient(NamedPipeServerStream stream)
+    async Task HandleClientAsync(NamedPipeServerStream stream, CancellationToken serverCt)
     {
         using (stream)
         {
             try
             {
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+                readCts.CancelAfter(TimeSpan.FromSeconds(5));
                 using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
                 var files = new List<string>();
                 string? line;
-                while ((line = reader.ReadLine()) != null)
+                const int maxLines = 4096;
+                int count = 0;
+                while (count++ < maxLines &&
+                       (line = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false)) != null)
                 {
                     if (line.StartsWith("OPEN\t", StringComparison.Ordinal))
                     {
@@ -97,9 +103,18 @@ public sealed class SingleInstanceIpc : IDisposable
                             files.Add(path);
                     }
                 }
-                _onWake(files);
+                if (!serverCt.IsCancellationRequested)
+                    _onWake(files);
             }
-            catch { }
+            catch (OperationCanceledException ex)
+            {
+                if (!serverCt.IsCancellationRequested)
+                    AppLog.Warn("SingleInstanceIpc.Client", "IPC client read timed out", ex);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("SingleInstanceIpc.Client", ex);
+            }
         }
     }
 
@@ -132,8 +147,9 @@ public sealed class SingleInstanceIpc : IDisposable
                 if (Environment.TickCount64 >= deadline) return false;
                 Thread.Sleep(40);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("SingleInstanceIpc.Send", "Failed sending IPC wake payload", ex);
                 return false;
             }
         }
@@ -141,10 +157,24 @@ public sealed class SingleInstanceIpc : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
-        try { _thread?.Join(200); } catch { }
-        _cts.Dispose();
+        bool joined = true;
+        if (_thread != null && _thread.IsAlive)
+        {
+            try
+            {
+                joined = _thread.Join(2000);
+            }
+            catch (Exception ex)
+            {
+                joined = false;
+                AppLog.Warn("SingleInstanceIpc.Dispose", "Error joining IPC server thread", ex);
+            }
+        }
+        if (joined)
+            _cts.Dispose();
+        else
+            AppLog.Warn("SingleInstanceIpc.Dispose", "IPC server thread did not exit within timeout; skipping CTS dispose");
     }
 }

@@ -49,6 +49,100 @@ static class Native
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern uint GetDoubleClickTime();
+
+    public const int WM_DPICHANGED = 0x02E0;
+    public const int MDT_EFFECTIVE_DPI = 0;
+    public const uint MONITORINFOF_PRIMARY = 1;
+
+    [System.Runtime.InteropServices.DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    public static int GetSystemMetricsForDpiSafe(int nIndex, uint dpi)
+    {
+        try
+        {
+            if (dpi > 0)
+                return GetSystemMetricsForDpi(nIndex, dpi);
+        }
+        catch (EntryPointNotFoundException) { }
+        return GetSystemMetrics(nIndex);
+    }
+
+    public static uint GetDpiForWindowSafe(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return 96;
+        try
+        {
+            var dpi = GetDpiForWindow(hwnd);
+            return dpi > 0 ? dpi : 96;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return 96;
+        }
+    }
+
+    public static uint GetMonitorDpiSafe(IntPtr hMonitor)
+    {
+        if (hMonitor == IntPtr.Zero) return 96;
+        try
+        {
+            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0 && dpiX > 0)
+                return dpiX;
+        }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        return 96;
+    }
+
+    public static List<(RECT WorkArea, bool IsPrimary, uint Dpi)> EnumMonitorInfos()
+    {
+        var list = new List<(RECT WorkArea, bool IsPrimary, uint Dpi)>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT lprc, IntPtr dwData) =>
+        {
+            var mi = new MONITORINFO
+            {
+                cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>(),
+            };
+            if (GetMonitorInfo(hMon, ref mi))
+            {
+                var isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                var dpi = GetMonitorDpiSafe(hMon);
+                list.Add((mi.rcWork, isPrimary, dpi));
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static bool IsWindowTrayShell(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        var buf = new char[256];
+        int len = GetClassNameW(hwnd, buf, buf.Length);
+        if (len <= 0) return false;
+        var name = buf.AsSpan(0, len);
+        return name.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("TopLevelWindowForOverflowXamlIsland", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Progman", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("WorkerW", StringComparison.OrdinalIgnoreCase);
+    }
+
     // 打开位置：鼠标 / 显示器查询（物理像素）
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     public struct POINT { public int x, y; }
