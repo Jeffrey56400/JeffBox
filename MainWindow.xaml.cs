@@ -88,6 +88,7 @@ public partial class MainWindow : Window
         if (_launchView == null)
         {
             _launchView = new Views.LaunchToolView { Visibility = Visibility.Collapsed };
+            _launchView.Launched += OnLaunchViewLaunched;
             ToolHost.Children.Add(_launchView);
         }
         return _launchView;

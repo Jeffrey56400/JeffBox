@@ -104,6 +104,7 @@ public partial class MainWindow
         // 若此前以 --minimized 启动，此时才真正实例化并显示当前选中的工具页
         bool firstShow = !_shownOnce;
         _shownOnce = true;
+        bool wasHiddenOrMinimized = !IsVisible || WindowState == WindowState.Minimized;
         if (firstShow || (_tab == ToolTab.Md && _mdView == null) || (_tab == ToolTab.Launch && _launchView == null))
         {
             TodoView.Visibility = _tab == ToolTab.Todo ? Visibility.Visible : Visibility.Collapsed;
@@ -121,13 +122,16 @@ public partial class MainWindow
         }
 
         // 顺序很关键：必须先把窗口真正显示并还原成 Normal（最小化时 GetWindowRect 是
-        // (-32000,-32000) 假坐标、隐藏时 WindowState 只是缓存值），物理像素定位才有效
-        Show();
+        // (-32000,-32000) 假坐标、隐藏时 WindowState 只是缓存值），物理像素定位才有效；
+        // 窗口已可见只是被遮挡或失焦时不再重定位，避免把用户摆好的窗口移走
+        if (!IsVisible)
+            Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
-        ApplyOpenPosition();
-        Activate();
-        Native.SetForegroundWindow(_hwnd);
+        if (wasHiddenOrMinimized)
+            ApplyOpenPosition();
+
+        BringWindowToFront();
 
         if (_tab == ToolTab.Launch)
             EnsureLaunchView().OnShown();
@@ -135,6 +139,58 @@ public partial class MainWindow
             EnsureMdView().FocusEditor();
         else
             InputBox.Focus();
+    }
+
+    void BringWindowToFront()
+    {
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+
+        Activate();
+        if (_hwnd == IntPtr.Zero) return;
+
+        Native.SetForegroundWindow(_hwnd);
+        if (Native.GetForegroundWindow() == _hwnd) return;
+
+        // 兜底 1：短暂置顶再取消，先把窗口抬到 Z 序最前并重新请求前台
+        var prevTopmost = Topmost;
+        Topmost = true;
+        Topmost = prevTopmost;
+        Native.SetForegroundWindow(_hwnd);
+        Activate();
+        if (Native.GetForegroundWindow() == _hwnd) return;
+
+        // 兜底 2：临时关联当前前台线程输入队列以突破后台进程切换限制，并保证 finally 分离
+        var fg = Native.GetForegroundWindow();
+        uint fgPid = 0;
+        var fgTid = fg != IntPtr.Zero ? Native.GetWindowThreadProcessId(fg, ref fgPid) : 0;
+        var curTid = Native.GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (fgTid != 0 && fgTid != curTid)
+                attached = Native.AttachThreadInput(fgTid, curTid, true);
+
+            Native.SetForegroundWindow(_hwnd);
+            Activate();
+        }
+        finally
+        {
+            if (attached)
+                Native.AttachThreadInput(fgTid, curTid, false);
+        }
+    }
+
+    internal bool IsWindowInFront()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized || _hwnd == IntPtr.Zero)
+            return false;
+        if (!WindowZOrder.IsForegroundOwnedByCurrentProcess())
+            return false;
+        if (!WindowZOrder.TryGetWindowBounds(_hwnd, out var self) || self.right <= self.left || self.bottom <= self.top)
+            return false;
+        var above = WindowZOrder.GetVisibleBoundsAbove(_hwnd);
+        return !WindowZOrder.IsOccluded(self, above);
     }
 
     void HideToTray(bool showTip)
@@ -152,10 +208,19 @@ public partial class MainWindow
 
     void ToggleWindow()
     {
-        if (IsVisible && IsActive)
+        if (WindowZOrder.Decide(IsWindowInFront(), sameTab: true, isMainHotkey: true) == SummonAction.Hide)
             HideToTray(showTip: false);
         else
             ShowFromTray();
+    }
+
+    internal void OnLaunchViewLaunched(bool keepOpen)
+    {
+        if (!AppSettings.Current.HideAfterLaunch || keepOpen) return;
+        if (_tray != null)
+            HideToTray(showTip: false);
+        else
+            WindowState = WindowState.Minimized;
     }
 
     void UpdateCloseTooltip()

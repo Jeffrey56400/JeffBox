@@ -59,17 +59,23 @@ public partial class MainWindow
         return IntPtr.Zero;
     }
 
-    /// <summary>工具直达：窗口隐藏/最小化→呼出并切换；已在目标页→收起；在其他页→切换。
-    /// 最小化的窗口 IsVisible 仍是 true，必须一并视作"未呼出"，否则同页热键会把它藏掉而不是还原</summary>
+    /// <summary>工具直达：未在最前→切换并呼出；在最前且就是目标页→收起；在最前但在其他页→切换。
+    /// 热键呼出意味着用户要立刻用工具，浮层不应挡着</summary>
     void SummonTool(ToolTab tab)
     {
-        if (!IsVisible || WindowState == WindowState.Minimized)
+        switch (WindowZOrder.Decide(IsWindowInFront(), sameTab: tab == _tab, isMainHotkey: false))
         {
-            SwitchTool(tab);
-            ShowFromTray();
+            case SummonAction.BringToFront:
+                SwitchTool(tab);
+                ShowFromTray();
+                break;
+            case SummonAction.Hide:
+                HideToTray(showTip: false);
+                break;
+            case SummonAction.SwitchTab:
+                SwitchTool(tab);
+                break;
         }
-        else if (tab == _tab) Hide();
-        else SwitchTool(tab);
         // 热键呼出意味着用户要立刻用工具，浮层不应挡着
         if (SettingsOverlay.Visibility == Visibility.Visible) CloseSettings();
         if (DetailOverlay.Visibility == Visibility.Visible) CloseDetail();
