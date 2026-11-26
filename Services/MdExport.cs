@@ -151,7 +151,10 @@ public static partial class MdExport
                   .Append("\" alt=\"").Append(WebUtility.HtmlEncode(alt)).AppendLine("\" /></div>");
                 return;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MdExportHtmlImage", $"Failed to embed image {resolved}", ex);
+            }
         }
         sb.Append("<p class=\"faint\">🖼 ").Append(WebUtility.HtmlEncode(alt)).Append(" · ")
           .Append(WebUtility.HtmlEncode(Loc.Get("ImageMissing"))).AppendLine("</p>");
@@ -513,7 +516,10 @@ public static partial class MdExport
                             doc.Blocks.Add(new BlockUIContainer(img) { Margin = new Thickness(0, 6, 0, 6) });
                             break;
                         }
-                        catch { }
+                        catch (Exception ex)
+                        {
+                            AppLog.Warn("MdExportFlowImage", $"Failed to embed image {resolved}", ex);
+                        }
                     }
                     doc.Blocks.Add(new Paragraph(new Run($"🖼 {b.Extra} · {Loc.Get("ImageMissing")}"))
                     {
@@ -590,13 +596,13 @@ public static partial class MdExport
 
     // ---------- 文件夹级批量导出 ----------
 
-    public static async Task<MdBatchExportResult> BatchExportFolderAsync(
+    public static Task<MdBatchExportResult> BatchExportFolderAsync(
         string sourceDir,
         string outputDir,
         bool darkTheme,
         CancellationToken ct = default)
     {
-        return await Task.Run(() =>
+        return Task.Run(() =>
         {
             var srcRoot = Path.GetFullPath(sourceDir).TrimEnd('\\', '/');
             var outRoot = Path.GetFullPath(outputDir).TrimEnd('\\', '/');
@@ -628,8 +634,9 @@ public static partial class MdExport
                     MdFileIo.WriteSmart(dst, html, MdFileIo.Utf8NoBom);
                     ok++;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    AppLog.Warn("MdBatchExportFile", $"Failed to export {file}", ex);
                     fail++;
                 }
             }

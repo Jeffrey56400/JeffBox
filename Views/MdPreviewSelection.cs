@@ -204,8 +204,9 @@ public sealed class MdPreviewSelection
             Clipboard.SetText(text);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdPreviewCopy", ex);
             return false;
         }
     }

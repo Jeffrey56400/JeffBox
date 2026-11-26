@@ -79,7 +79,10 @@ public static class MdClipboard
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLog.Error("MdClipboardPng", ex);
+                }
             }
         }
 
@@ -138,8 +141,9 @@ public static class MdClipboard
             var bytes = File.ReadAllBytes(sourcePath);
             return SaveBytesToAssets(assetsDir, bytes, ext);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdCopyImageToAssets", ex, sourcePath);
             return null;
         }
     }
@@ -161,8 +165,9 @@ public static class MdClipboard
             AtomicFile.WriteAllBytes(full, data);
             return "assets/" + name;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdSaveBytesToAssets", ex, assetsDir);
             return null;
         }
     }
@@ -231,8 +236,9 @@ public static class MdClipboard
 
             return (SaveBytesToAssets(assetsDir, ms.ToArray(), ".png"), blank);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Error("MdSaveClipboardBitmap", ex, assetsDir);
             return (null, true);
         }
     }

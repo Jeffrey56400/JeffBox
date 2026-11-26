@@ -41,8 +41,9 @@ public static class MdFileIo
                 var gb = Encoding.GetEncoding("GB18030");
                 return (gb.GetString(bytes), gb);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("MdFileIoEncoding", "GB18030 fallback failed, using UTF-8", ex);
                 return (Utf8NoBom.GetString(bytes), Utf8NoBom);
             }
         }
@@ -58,7 +59,11 @@ public static class MdFileIo
         if (string.IsNullOrEmpty(webName) || webName.Equals("utf-8", StringComparison.OrdinalIgnoreCase))
             return hasBom ? Utf8Bom : Utf8NoBom;
         try { return Encoding.GetEncoding(webName); }
-        catch { return Utf8NoBom; }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdFileIoResolveEncoding", $"Unknown encoding {webName}", ex);
+            return Utf8NoBom;
+        }
     }
 
     public static bool HasUtf8Bom(Encoding encoding) =>
