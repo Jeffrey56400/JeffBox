@@ -1,8 +1,12 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 using TodoApp.Services;
 
 namespace TodoApp.Views;
@@ -11,56 +15,341 @@ using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using DragEventArgs = System.Windows.DragEventArgs;
 using DataFormats = System.Windows.DataFormats;
 using Button = System.Windows.Controls.Button;
+using DataObject = System.Windows.DataObject;
+using DataObjectPastingEventArgs = System.Windows.DataObjectPastingEventArgs;
 
 /// <summary>
-/// Markdown 编辑阅读器：单页内「编辑 ⇄ 预览」切换。
-/// 性能约束：预览只在切入预览态时渲染一次（非边打字边渲染），图片解码限宽且冻结。
+/// Markdown 编辑阅读器：支持「编辑 ⇄ 预览」、宽窗口分屏实时预览（防抖增量刷新）、
+/// 虚拟化块渲染、单遍大纲 O(1) 跳转、编码与 BOM 保持、原子保存、预览态 Ctrl+F、
+/// 划词复制、滚动同步、剪贴板贴图、草稿自动暂存/崩溃恢复、外部修改监测、HTML/PDF 导出及跨文档检索。
 /// </summary>
 public partial class MdToolView : UserControl
 {
+    sealed record PreviewMatch(int BlockIndex, int CharOffset, int Length);
+
+    sealed class SearchHitItem
+    {
+        public required MdSearchHit Hit { get; init; }
+        public string RelativePath => Hit.RelativePath;
+        public string Snippet => Hit.Snippet;
+        public string LineDisplay => $"L{Hit.LineNumber + 1}";
+    }
+
     string? _file;
+    Encoding _encoding = MdFileIo.Utf8NoBom;
+    string _docText = "";           // >2MB 只读文档内容：不塞入 Editor.Text，节省双份大内存
     bool _dirty;
     bool _previewMode;
+    bool _splitWanted;
+    bool _splitActive;
     bool _loading;
     bool _readOnly;
-    bool _fileLocked;      // NTFS 只读属性或大文件：禁止编辑
-    bool _userNew;         // 用户主动新建过：切回本页时不自动恢复 RecentMd
-    IEnumerator<FrameworkElement>? _blockEnumerator;
+    bool _fileLocked;               // NTFS 只读属性或超大文件：Editor 置 IsReadOnly
+    bool _userNew;                  // 用户主动新建过：切回本页时不自动恢复 RecentMd
+    bool _recoveryChecked;
+    bool _openingExternal;
+    bool _findNoMatch;
+    bool _syncingScroll;
+    bool _eventsHooked;
+    Window? _hostWindow;
 
-    // 超过 2MB 自动切只读阅读；预览分块续载（首屏 300 块，接近底部再续 300）
+    MdDocument _doc = MarkdownLite.Parse("");
+    long _docVersion;
+    ObservableCollection<MdBlock> _previewBlocks = new();
+    VirtualizingStackPanel? _previewVsp;
+    ScrollViewer? _previewHost;
+    int _pendingJumpBlock = -1;
+    readonly List<(int Level, string Title, int BlockIndex)> _outline = new();
+    readonly MdPreviewSelection _selection;
+
+    // 预览搜索状态
+    readonly List<PreviewMatch> _previewMatches = new();
+    string _previewFindQuery = "";
+    long _previewFindDocVersion = -1;
+    int _previewFindIdx = -1;
+
+    // 分屏防抖增量刷新 / 草稿暂存 / 外部文件监控 / 跨文档搜索
+    readonly DispatcherTimer _splitRenderTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    readonly DispatcherTimer _draftTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    readonly DispatcherTimer _watcherTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    readonly DispatcherTimer _folderSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+
+    FileSystemWatcher? _watcher;
+    long _suppressWatchUntil;
+    long _lastDiskWriteTicks;
+    long _lastDiskLength;
+    bool _pendingExternalCheck;
+
+    readonly MdFolderIndex _folderIndex = new();
+    CancellationTokenSource? _folderSearchCts;
+
+    // 超过 2MB 自动切只读阅读
     const long ReadOnlyBytes = 2 * 1024 * 1024;
+    const double SplitMinWidth = 680;
 
     public bool IsDirty => _dirty;
 
-    public void FocusEditor() => Editor.Focus();
+    string CurrentText => _readOnly ? _docText : Editor.Text;
+
+    public void FocusEditor()
+    {
+        if (_previewMode) PreviewList.Focus();
+        else Editor.Focus();
+    }
 
     public MdToolView()
     {
         InitializeComponent();
+        _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
+        PreviewList.Tag = (Func<string, string?>)ResolveImage;
+        PreviewList.ItemsSource = _previewBlocks;
         RecentBtn.Click += RecentBtn_Click;
+
+        DataObject.AddPastingHandler(Editor, OnEditorPaste);
+        Editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(Editor_ScrollChanged));
+
+        _splitRenderTimer.Tick += (_, _) =>
+        {
+            _splitRenderTimer.Stop();
+            if (_splitActive && !_readOnly) ApplyIncrementalPreviewUpdate();
+        };
+        _draftTimer.Tick += (_, _) =>
+        {
+            _draftTimer.Stop();
+            SaveDraftNow();
+        };
+        _watcherTimer.Tick += (_, _) =>
+        {
+            _watcherTimer.Stop();
+            CheckExternalChange();
+        };
+        _folderSearchTimer.Tick += (_, _) =>
+        {
+            _folderSearchTimer.Stop();
+            RunFolderQuery();
+        };
+
+        Loaded += MdToolView_Loaded;
+        Unloaded += MdToolView_Unloaded;
+        SizeChanged += (_, _) => UpdateSplitState();
+        IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is true)
+            {
+                if (_pendingExternalCheck)
+                {
+                    _pendingExternalCheck = false;
+                    CheckExternalChange();
+                }
+                if (_file != null)
+                    UpdateWindowTitle();
+            }
+        };
+
+        UpdateModeControls();
         UpdatePathLabel();
+    }
+
+    string GetFullPreviewPlainText()
+    {
+        var sb = new StringBuilder();
+        foreach (var b in _doc.Blocks)
+        {
+            var t = MarkdownLite.GetBlockPlainText(b);
+            if (t.Length == 0) continue;
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append(t);
+        }
+        return sb.ToString();
+    }
+
+    void PreviewVsp_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not VirtualizingStackPanel vsp) return;
+        _previewVsp = vsp;
+        _previewHost = FindAncestor<ScrollViewer>(vsp);
+        _selection.AttachPanel(vsp);
+        if (_pendingJumpBlock >= 0)
+        {
+            int bIdx = _pendingJumpBlock;
+            _pendingJumpBlock = -1;
+            JumpToBlockIndex(bIdx);
+        }
+    }
+
+    static T? FindAncestor<T>(DependencyObject d) where T : DependencyObject
+    {
+        var cur = VisualTreeHelper.GetParent(d);
+        while (cur != null)
+        {
+            if (cur is T hit) return hit;
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+        return null;
+    }
+
+    void MdToolView_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_eventsHooked) return;
+        _eventsHooked = true;
+        Loc.Instance.PropertyChanged += OnLocPropertyChanged;
+        _hostWindow = Window.GetWindow(this);
+        if (_hostWindow != null)
+        {
+            _hostWindow.Activated += HostWindow_Activated;
+            _hostWindow.Deactivated += HostWindow_Deactivated;
+            _hostWindow.Closed += HostWindow_Closed;
+        }
+        UpdateSplitState();
+        RefreshLocale();
+    }
+
+    void MdToolView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (!_eventsHooked) return;
+        _eventsHooked = false;
+        Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+        if (_hostWindow != null)
+        {
+            _hostWindow.Activated -= HostWindow_Activated;
+            _hostWindow.Deactivated -= HostWindow_Deactivated;
+            _hostWindow.Closed -= HostWindow_Closed;
+            _hostWindow = null;
+        }
+        StopWatcher();
+        _splitRenderTimer.Stop();
+        _draftTimer.Stop();
+        _watcherTimer.Stop();
+        _folderSearchTimer.Stop();
+        _folderSearchCts?.Cancel();
+    }
+
+    void HostWindow_Activated(object? sender, EventArgs e)
+    {
+        if (_pendingExternalCheck && IsVisible)
+        {
+            _pendingExternalCheck = false;
+            CheckExternalChange();
+        }
+    }
+
+    void HostWindow_Deactivated(object? sender, EventArgs e) => SaveDraftNow();
+
+    void HostWindow_Closed(object? sender, EventArgs e)
+    {
+        MdDraftStore.Clear();
+        StopWatcher();
+    }
+
+    void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) => RefreshLocale();
+
+    public void RefreshLocale()
+    {
+        UpdateModeControls();
+        UpdatePathLabel();
+        if (_findNoMatch) FindCount.Text = Loc.Get("FindNoMatch");
+        if (ExternalBanner.Visibility == Visibility.Visible && _file != null)
+        {
+            ExternalBannerMsgTb.Text = File.Exists(_file)
+                ? Loc.Get("Md.ExternalModified")
+                : Loc.Get("Md.ExternalDeleted");
+        }
+        UpdateFolderSearchStatus(FolderSearchResults.Items.Count);
+        if (IsVisible)
+            Dispatcher.BeginInvoke(UpdateWindowTitle, DispatcherPriority.Background);
+        if ((_previewMode || _splitActive) && _doc.Blocks.Count <= 1000)
+            RenderPreviewFull();
     }
 
     /// <summary>外部打开（双击 / 打开方式 / 拖入）：加载后进入阅读（预览）模式</summary>
     public async Task OpenExternalAsync(string path)
     {
-        if (!await ConfirmDiscardAsync()) return;
-        LoadFile(path);
-        if (_readOnly)
-            EnterPreviewMode();
-        else
-            EnterPreviewMode();
+        _openingExternal = true;
+        try
+        {
+            if (!await ConfirmDiscardAsync()) return;
+            if (LoadFile(path))
+            {
+                _recoveryChecked = true;
+                EnterPreviewMode();
+            }
+        }
+        finally
+        {
+            _openingExternal = false;
+        }
     }
 
-    /// <summary>切到本工具页时调用：自动恢复上次编辑的文件</summary>
+    /// <summary>切到本工具页时调用：延迟一个 UI tick 以避开紧随其后的 OpenExternalAsync，再检查草稿恢复或 RecentMd</summary>
     public void OnShown()
     {
+        if (_openingExternal) return;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            if (_openingExternal || _file != null || Editor.Text.Length > 0 || _userNew) return;
+            await TryRecoverOrLoadRecentAsync();
+        }, DispatcherPriority.Input);
+    }
+
+    async Task TryRecoverOrLoadRecentAsync()
+    {
+        if (!_recoveryChecked)
+        {
+            _recoveryChecked = true;
+            var draft = MdDraftStore.TryLoad();
+            if (draft != null)
+            {
+                var docName = string.IsNullOrEmpty(draft.FilePath)
+                    ? Loc.Get("MdUntitled")
+                    : Path.GetFileName(draft.FilePath);
+                var savedAt = new DateTime(draft.SavedAtUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+                var recover = await ThemeDialog.ConfirmAsync(
+                    Loc.F("Md.RecoverPromptFmt", docName, savedAt),
+                    okText: Loc.Get("Md.RecoverBtn"));
+                if (_openingExternal) return;
+                if (recover)
+                {
+                    RestoreDraft(draft);
+                    return;
+                }
+                MdDraftStore.Clear();
+            }
+        }
+
         if (_file == null && Editor.Text.Length == 0 && !_userNew)
         {
-            var last = AppSettings.Load().RecentMd;
+            var last = AppSettings.Current.RecentMd;
             if (!string.IsNullOrEmpty(last) && File.Exists(last))
                 LoadFile(last);
         }
+    }
+
+    void RestoreDraft(MdDraftData draft)
+    {
+        _loading = true;
+        _docText = "";
+        _readOnly = false;
+        _fileLocked = false;
+        Editor.IsReadOnly = false;
+        Editor.Text = draft.Content;
+        _loading = false;
+
+        _encoding = MdFileIo.ResolveEncoding(draft.EncodingWebName, draft.HasBom);
+        if (!string.IsNullOrEmpty(draft.FilePath) && File.Exists(draft.FilePath))
+        {
+            _file = draft.FilePath;
+            RecordDiskStamp(_file);
+            StartWatcher(_file);
+        }
+        else
+        {
+            _file = null;
+            StopWatcher();
+        }
+        SetDirty(true);
+        UpdatePathLabel();
+        UpdateWindowTitle();
+        EnterEditMode();
     }
 
     // ---------- 状态 ----------
@@ -68,25 +357,38 @@ public partial class MdToolView : UserControl
     void SetDirty(bool dirty)
     {
         _dirty = dirty;
+        if (dirty && !_readOnly && !_fileLocked)
+        {
+            _draftTimer.Stop();
+            _draftTimer.Start();
+        }
+        else
+        {
+            _draftTimer.Stop();
+        }
         UpdatePathLabel();
+    }
+
+    void SaveDraftNow()
+    {
+        if (!_dirty || _readOnly || _fileLocked) return;
+        MdDraftStore.Save(_file, _encoding, Editor.Text);
     }
 
     void UpdatePathLabel()
     {
         var display = _file ?? Loc.Get("MdUntitled");
         if (_readOnly) display += " · " + Loc.Get("MdReadOnlyHint");
+        else if (_fileLocked) display += " · " + Loc.Get("Md.ReadOnlyFile");
         PathLabel.Text = _dirty ? display + " " + Loc.Get("MdDirty") : display;
     }
 
     void SaveRecent()
     {
         if (_file == null) return;
-        var s = AppSettings.Load();
+        var s = AppSettings.Current;
         if (s.RecentMd != _file)
-        {
             s.RecentMd = _file;
-        }
-        // 最近列表：去重置顶，上限 10
         s.RecentFiles.RemoveAll(f => f.Equals(_file, StringComparison.OrdinalIgnoreCase));
         s.RecentFiles.Insert(0, _file);
         if (s.RecentFiles.Count > 10) s.RecentFiles.RemoveRange(10, s.RecentFiles.Count - 10);
@@ -109,7 +411,7 @@ public partial class MdToolView : UserControl
     void BuildRecentMenu()
     {
         var menu = new ContextMenu();
-        var files = AppSettings.Load().RecentFiles;
+        var files = AppSettings.Current.RecentFiles;
         var shown = 0;
         foreach (var f in files)
         {
@@ -118,7 +420,7 @@ public partial class MdToolView : UserControl
             var path = f;
             var mi = new MenuItem
             {
-                Header = System.IO.Path.GetFileName(path),
+                Header = Path.GetFileName(path),
                 ToolTip = path,
             };
             mi.Click += async (_, _) =>
@@ -126,7 +428,7 @@ public partial class MdToolView : UserControl
                 if (!File.Exists(path))
                 {
                     RemoveRecent(path);
-                    _trayWarn(Loc.Get("MdFileMissing") + " · " + path);
+                    await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("MdFileMissing") + " · " + path);
                     return;
                 }
                 if (!await ConfirmDiscardAsync()) return;
@@ -145,9 +447,9 @@ public partial class MdToolView : UserControl
 
     static void RemoveRecent(string path)
     {
-        var s = AppSettings.Load();
+        var s = AppSettings.Current;
         s.RecentFiles.RemoveAll(f => f.Equals(path, StringComparison.OrdinalIgnoreCase));
-        if (s.RecentMd == path) s.RecentMd = "";
+        if (s.RecentMd.Equals(path, StringComparison.OrdinalIgnoreCase)) s.RecentMd = "";
         s.Save();
     }
 
@@ -158,17 +460,27 @@ public partial class MdToolView : UserControl
         if (!await ConfirmDiscardAsync()) return;
         _loading = true;
         _file = null;
+        _docText = "";
+        _encoding = MdFileIo.Utf8NoBom;
+        _readOnly = false;
+        _fileLocked = false;
+        Editor.IsReadOnly = false;
         Editor.Clear();
         _loading = false;
-        _readOnly = false;          // 新建可编辑（不复位会卡在只读预览）
-        _fileLocked = false;
         _userNew = true;
-        var st = AppSettings.Load();
+        StopWatcher();
+        HideExternalBanner();
+        MdDraftStore.Clear();
+
+        var st = AppSettings.Current;
         if (st.RecentMd.Length > 0) { st.RecentMd = ""; st.Save(); }
         SetDirty(false);
         UpdatePathLabel();
-        if (_previewMode) RenderPreview();
-        EnterEditMode();
+        UpdateWindowTitle();
+        if (_splitActive)
+            RenderPreviewFull();
+        else if (_previewMode)
+            EnterEditMode();
         Editor.Focus();
     }
 
@@ -184,56 +496,97 @@ public partial class MdToolView : UserControl
         LoadFile(ofd.FileName);
     }
 
-    void LoadFile(string path)
+    bool LoadFile(string path, int? jumpToLine = null)
     {
         try
         {
+            var info = new FileInfo(path);
+            var isLargeReadOnly = info.Length > ReadOnlyBytes;
+            var (text, encoding) = MdFileIo.ReadSmart(path);
+
             _loading = true;
-            Editor.Text = ReadSmart(path);
+            _readOnly = isLargeReadOnly;
+            _encoding = encoding;
             _file = path;
-            _readOnly = new FileInfo(path).Length > ReadOnlyBytes;
             try
             {
-                _fileLocked = _readOnly ||
-                    (System.IO.File.GetAttributes(path) & System.IO.FileAttributes.ReadOnly) != 0;
+                _fileLocked = _readOnly || (info.Attributes & FileAttributes.ReadOnly) != 0;
             }
-            catch { _fileLocked = _readOnly; }
+            catch
+            {
+                _fileLocked = _readOnly;
+            }
+
+            Editor.IsReadOnly = _fileLocked;
+            if (_readOnly)
+            {
+                _docText = text;
+                Editor.Clear();
+            }
+            else
+            {
+                _docText = "";
+                Editor.Text = text;
+            }
+            _loading = false;
+
             SetDirty(false);
             _userNew = false;
+            _recoveryChecked = true;
+            MdDraftStore.Clear();
+            HideExternalBanner();
+            RecordDiskStamp(path);
+            StartWatcher(path);
             SaveRecent();
             UpdatePathLabel();
             UpdateWindowTitle();
-            if (_previewMode || _readOnly) RenderPreview();
-            if (_readOnly) EnterPreviewMode();
+
+            if (_readOnly)
+            {
+                _splitWanted = false;
+                UpdateSplitState();
+                EnterPreviewMode();
+            }
+            else if (_previewMode || _splitActive)
+            {
+                RenderPreviewFull();
+            }
+
+            if (jumpToLine is int targetLine)
+                JumpToLineAfterLoad(targetLine);
+
+            return true;
         }
-        catch
-        {
-            _trayWarn(path);
-        }
-        finally
+        catch (Exception ex)
         {
             _loading = false;
+            AppLog.Error("MdLoadFile", ex);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.OpenFailedFmt", path));
+            return false;
         }
     }
 
-    /// <summary>智能读取：BOM → 严格 UTF-8 → GB18030（中文 md 常见编码，避免乱码/破坏原文件）</summary>
-    static string ReadSmart(string path)
+    void JumpToLineAfterLoad(int lineIdx)
     {
-        var bytes = File.ReadAllBytes(path);
-        // BOM
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return new UTF8Encoding(false).GetString(bytes, 3, bytes.Length - 3);
-        // 严格 UTF-8 校验
-        try
+        if (_readOnly || _previewMode)
         {
-            var strict = new UTF8Encoding(false, throwOnInvalidBytes: true);
-            return strict.GetString(bytes);
+            int bIdx = FindBlockIndexByLine(lineIdx);
+            if (bIdx >= 0)
+            {
+                Dispatcher.BeginInvoke(() => JumpToBlockIndex(bIdx), DispatcherPriority.Loaded);
+            }
+            return;
         }
-        catch (DecoderFallbackException)
+
+        Dispatcher.BeginInvoke(() =>
         {
-            try { return Encoding.GetEncoding("GB18030").GetString(bytes); }
-            catch { return new UTF8Encoding(false).GetString(bytes); }
-        }
+            if (Editor.LineCount <= 0) return;
+            int clamped = Math.Clamp(lineIdx, 0, Editor.LineCount - 1);
+            int charIdx = Editor.GetCharacterIndexFromLineIndex(clamped);
+            if (charIdx >= 0) Editor.Select(charIdx, 0);
+            Editor.ScrollToLine(clamped);
+            Editor.Focus();
+        }, DispatcherPriority.Loaded);
     }
 
     void SaveBtn_Click(object sender, RoutedEventArgs e) => Save();
@@ -242,7 +595,8 @@ public partial class MdToolView : UserControl
 
     bool Save()
     {
-        if (_file == null) return SaveAs();
+        if (_readOnly) return true;
+        if (_file == null || _fileLocked) return SaveAs();
         return WriteTo(_file);
     }
 
@@ -254,53 +608,202 @@ public partial class MdToolView : UserControl
             FileName = Path.GetFileName(_file ?? Loc.Get("MdUntitled")),
         };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return false;
-        _file = dlg.FileName;
-        var ok = WriteTo(_file);
-        if (ok) { SetDirty(false); SaveRecent(); UpdatePathLabel(); }
-        return ok;
+        return WriteTo(dlg.FileName);
     }
 
     bool WriteTo(string path)
     {
         try
         {
-            File.WriteAllText(path, Editor.Text, new UTF8Encoding(true)); // BOM：记事本等工具友好
-            SetDirty(false);
+            var text = CurrentText;
+            var prevFile = _file;
+            _suppressWatchUntil = Environment.TickCount64 + 1500;
+            MdFileIo.WriteSmart(path, text, _encoding);
+
+            if (prevFile == null)
+                MdClipboard.MigrateDraftAssets(text, MdDraftStore.DraftAssetsDir, path);
+
             _file = path;
+            try
+            {
+                var info = new FileInfo(path);
+                _readOnly = info.Length > ReadOnlyBytes;
+                _fileLocked = _readOnly || (info.Attributes & FileAttributes.ReadOnly) != 0;
+            }
+            catch
+            {
+                _readOnly = false;
+                _fileLocked = false;
+            }
+            Editor.IsReadOnly = _fileLocked;
+
+            SetDirty(false);
+            MdDraftStore.Clear();
+            HideExternalBanner();
+            RecordDiskStamp(path);
+            StartWatcher(path);
+            SaveRecent();
             UpdatePathLabel();
+            UpdateWindowTitle();
             return true;
         }
-        catch
+        catch (Exception ex)
         {
-            _trayWarn(path);
+            AppLog.Error("MdWriteTo", ex);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.SaveFailedFmt", path));
             return false;
         }
     }
 
-    void _trayWarn(string path)
-    {
-        var win = Window.GetWindow(this) as MainWindow;
-        win?.ShowTrayWarning(Loc.Get("ImportFailed") + " · " + path);
-    }
+    static Task ShowAlertAsync(string title, string message)
+        => ThemeDialog.AlertAsync(title, message);
 
-    /// <summary>未保存时询问（主题化三态弹窗）；返回 false = 用户取消操作</summary>
+    /// <summary>未保存时询问（主题化三态弹窗）；返回 false = 用户取消操作；选「不保存」时不提前清 _dirty</summary>
     public async Task<bool> ConfirmDiscardAsync()
     {
         if (!_dirty) return true;
         var r = await ThemeDialog.ConfirmSaveAsync(Loc.Get("MdDirtyHint"));
         if (r == null) return false;
         if (r == true) return Save();
-        SetDirty(false);
         return true;
     }
 
-    // ---------- 编辑 ⇄ 预览 ----------
+    // ---------- 外部修改检测 (FileSystemWatcher) ----------
+
+    void RecordDiskStamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+            {
+                _lastDiskWriteTicks = info.LastWriteTimeUtc.Ticks;
+                _lastDiskLength = info.Length;
+            }
+        }
+        catch { }
+    }
+
+    void StartWatcher(string path)
+    {
+        StopWatcher();
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            var name = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name) || !Directory.Exists(dir))
+                return;
+
+            _watcher = new FileSystemWatcher(dir, name)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true,
+            };
+            _watcher.Changed += OnWatcherEvent;
+            _watcher.Created += OnWatcherEvent;
+            _watcher.Deleted += OnWatcherEvent;
+            _watcher.Renamed += OnWatcherEvent;
+        }
+        catch
+        {
+            StopWatcher();
+        }
+    }
+
+    void StopWatcher()
+    {
+        if (_watcher == null) return;
+        try
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Changed -= OnWatcherEvent;
+            _watcher.Created -= OnWatcherEvent;
+            _watcher.Deleted -= OnWatcherEvent;
+            _watcher.Renamed -= OnWatcherEvent;
+            _watcher.Dispose();
+        }
+        catch { }
+        _watcher = null;
+    }
+
+    void OnWatcherEvent(object sender, FileSystemEventArgs e)
+    {
+        if (Environment.TickCount64 < _suppressWatchUntil) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_file == null || Environment.TickCount64 < _suppressWatchUntil) return;
+            _watcherTimer.Stop();
+            _watcherTimer.Start();
+        });
+    }
+
+    void CheckExternalChange()
+    {
+        if (_file == null) return;
+        if (!IsVisible)
+        {
+            _pendingExternalCheck = true;
+            return;
+        }
+        if (Environment.TickCount64 < _suppressWatchUntil) return;
+
+        if (!File.Exists(_file))
+        {
+            ExternalBannerMsgTb.Text = Loc.Get("Md.ExternalDeleted");
+            ExternalReloadBtn.Visibility = Visibility.Collapsed;
+            ExternalBanner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        try
+        {
+            var info = new FileInfo(_file);
+            if (info.LastWriteTimeUtc.Ticks == _lastDiskWriteTicks && info.Length == _lastDiskLength)
+                return;
+        }
+        catch { return; }
+
+        ExternalBannerMsgTb.Text = Loc.Get("Md.ExternalModified");
+        ExternalReloadBtn.Visibility = Visibility.Visible;
+        ExternalBanner.Visibility = Visibility.Visible;
+    }
+
+    void HideExternalBanner() => ExternalBanner.Visibility = Visibility.Collapsed;
+
+    void ExternalReloadBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_file == null || !File.Exists(_file)) { HideExternalBanner(); return; }
+        int line = !_previewMode ? Math.Max(0, Editor.GetFirstVisibleLineIndex()) : 0;
+        LoadFile(_file, line > 0 ? line : null);
+    }
+
+    void ExternalIgnoreBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_file != null) RecordDiskStamp(_file);
+        HideExternalBanner();
+    }
+
+    // ---------- 编辑 ⇄ 预览 ⇄ 宽窗口分屏 ----------
 
     void ModeBtn_Click(object sender, RoutedEventArgs e) => ToggleMode();
 
+    void SplitBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_readOnly || ActualWidth < SplitMinWidth) return;
+        _splitWanted = !_splitWanted;
+        UpdateSplitState();
+    }
+
     void ToggleMode()
     {
-        if (_readOnly || _fileLocked) return;
+        if (_readOnly) return;
+        if (_splitActive)
+        {
+            _splitWanted = false;
+            EnterPreviewMode();
+            return;
+        }
         if (!_previewMode)
             EnterPreviewMode();
         else
@@ -309,107 +812,400 @@ public partial class MdToolView : UserControl
 
     void EnterPreviewMode()
     {
+        int editTopLine = GetEditorAnchorLine();
+        bool atBottom = IsEditorAtBottom();
+
         _previewMode = true;
-        Editor.Visibility = Visibility.Collapsed;
-        PreviewHost.Visibility = Visibility.Visible;
-        ModeBtn.Content = Loc.Get("Edit");
+        _splitActive = false;
+        ApplyPaneLayout();
+        UpdateModeControls();
         CloseFindBar();
-        StartPreviewRender();
-        BuildOutline();
+        RenderPreviewFull();
+        SyncPreviewScrollFromLine(editTopLine, atBottom);
     }
 
     void EnterEditMode()
     {
-        if (_readOnly || _fileLocked) { EnterPreviewMode(); return; }
+        if (_readOnly) { EnterPreviewMode(); return; }
+        int previewLine = GetPreviewTopSourceLine();
+
         _previewMode = false;
-        PreviewHost.Visibility = Visibility.Collapsed;
-        Editor.Visibility = Visibility.Visible;
-        ModeBtn.Content = Loc.Get("Preview");
+        _splitActive = false;
+        _splitWanted = false;
+        ApplyPaneLayout();
+        UpdateModeControls();
         OutlinePanel.Visibility = Visibility.Collapsed;
-        Editor.Focus();
-    }
-
-    void RenderPreview()
-    {
-        StartPreviewRender();
-        BuildOutline();
-    }
-
-    // ---------- 大纲侧栏（预览模式） ----------
-
-    readonly List<(int Level, string Text)> _outline = new();
-
-    /// <summary>从源文本扫标题（跳过代码围栏），与渲染流无关——点跳转时再按序找已渲染元素</summary>
-    void BuildOutline()
-    {
-        _outline.Clear();
-        bool inFence = false;
-        foreach (var raw in Editor.Text.Split('\n'))
+        CloseFindBar();
+        Dispatcher.BeginInvoke(() =>
         {
-            var line = raw.TrimEnd();
-            if (line.StartsWith("```"))
-            {
-                inFence = !inFence;
-                continue;
-            }
-            if (inFence) continue;
-            int level = line.StartsWith("#### ") ? 4
-                : line.StartsWith("### ") ? 3
-                : line.StartsWith("## ") ? 2
-                : line.StartsWith("# ") ? 1 : 0;
-            if (level > 0)
-                _outline.Add((level, line[(level + 1)..].Trim()));
+            if (previewLine > 0 && Editor.LineCount > 0)
+                Editor.ScrollToLine(Math.Clamp(previewLine, 0, Editor.LineCount - 1));
+            Editor.Focus();
+        }, DispatcherPriority.Loaded);
+    }
+
+    void UpdateSplitState()
+    {
+        bool canSplit = !_readOnly && ActualWidth >= SplitMinWidth;
+        bool shouldSplit = canSplit && _splitWanted;
+        SplitBtn.IsEnabled = canSplit;
+        SplitBtn.ToolTip = Loc.Get(canSplit ? "Md.SplitTip" : "Md.SplitTooNarrowTip");
+
+        if (shouldSplit == _splitActive)
+        {
+            UpdateModeControls();
+            return;
         }
 
+        _splitActive = shouldSplit;
+        if (_splitActive)
+        {
+            _previewMode = false;
+            ApplyPaneLayout();
+            RenderPreviewFull();
+            SyncPreviewScrollFromLine(GetEditorAnchorLine(), IsEditorAtBottom());
+        }
+        else
+        {
+            ApplyPaneLayout();
+            if (!_previewMode)
+                OutlinePanel.Visibility = Visibility.Collapsed;
+        }
+        UpdateModeControls();
+    }
+
+    void ApplyPaneLayout()
+    {
+        if (_splitActive)
+        {
+            Editor.Visibility = Visibility.Visible;
+            SplitHandle.Visibility = Visibility.Visible;
+            PreviewList.Visibility = Visibility.Visible;
+            EditorCol.Width = new GridLength(1, GridUnitType.Star);
+            SplitterCol.Width = GridLength.Auto;
+            PreviewCol.Width = new GridLength(1, GridUnitType.Star);
+        }
+        else if (_previewMode)
+        {
+            Editor.Visibility = Visibility.Collapsed;
+            SplitHandle.Visibility = Visibility.Collapsed;
+            PreviewList.Visibility = Visibility.Visible;
+            EditorCol.Width = new GridLength(0);
+            SplitterCol.Width = new GridLength(0);
+            PreviewCol.Width = new GridLength(1, GridUnitType.Star);
+        }
+        else
+        {
+            Editor.Visibility = Visibility.Visible;
+            SplitHandle.Visibility = Visibility.Collapsed;
+            PreviewList.Visibility = Visibility.Collapsed;
+            EditorCol.Width = new GridLength(1, GridUnitType.Star);
+            SplitterCol.Width = new GridLength(0);
+            PreviewCol.Width = new GridLength(0);
+        }
+    }
+
+    void UpdateModeControls()
+    {
+        ModeBtn.IsEnabled = !_readOnly;
+        ModeBtn.Content = Loc.Get(_previewMode ? "Edit" : "Preview");
+        if (_splitActive)
+        {
+            SplitBtn.SetResourceReference(BackgroundProperty, "Accent");
+            SplitBtn.Foreground = System.Windows.Media.Brushes.White;
+        }
+        else
+        {
+            SplitBtn.SetResourceReference(BackgroundProperty, "ChipBg");
+            SplitBtn.SetResourceReference(ForegroundProperty, "Accent");
+        }
+    }
+
+    // ---------- 单遍解析、大纲 O(1) 跳转与虚拟化增量渲染 ----------
+
+    void RenderPreviewFull()
+    {
+        _selection.ClearSelection();
+        _selection.ClearFindHighlight();
+        _doc = MarkdownLite.Parse(CurrentText);
+        _docVersion++;
+        _previewBlocks = new ObservableCollection<MdBlock>(_doc.Blocks);
+        PreviewList.ItemsSource = _previewBlocks;
+        RebuildOutlineFromDoc();
+        _selection.RefreshVisualTree();
+    }
+
+    void ApplyIncrementalPreviewUpdate()
+    {
+        var newDoc = MarkdownLite.Parse(CurrentText);
+        var oldBlocks = _doc.Blocks;
+        var newBlocks = newDoc.Blocks;
+
+        int prefix = 0;
+        int maxPrefix = Math.Min(oldBlocks.Count, newBlocks.Count);
+        while (prefix < maxPrefix && oldBlocks[prefix].ContentEquals(newBlocks[prefix]))
+        {
+            _previewBlocks[prefix].StartLine = newBlocks[prefix].StartLine;
+            _previewBlocks[prefix].EndLine = newBlocks[prefix].EndLine;
+            prefix++;
+        }
+
+        if (oldBlocks.Count == newBlocks.Count)
+        {
+            for (int i = prefix; i < newBlocks.Count; i++)
+            {
+                if (!oldBlocks[i].ContentEquals(newBlocks[i]))
+                {
+                    _previewBlocks[i] = newBlocks[i];
+                }
+                else
+                {
+                    _previewBlocks[i].StartLine = newBlocks[i].StartLine;
+                    _previewBlocks[i].EndLine = newBlocks[i].EndLine;
+                }
+            }
+        }
+        else
+        {
+            int suffix = 0;
+            int maxSuffix = Math.Min(oldBlocks.Count - prefix, newBlocks.Count - prefix);
+            while (suffix < maxSuffix &&
+                   oldBlocks[oldBlocks.Count - 1 - suffix].ContentEquals(newBlocks[newBlocks.Count - 1 - suffix]))
+            {
+                var oldTail = _previewBlocks[oldBlocks.Count - 1 - suffix];
+                var newTail = newBlocks[newBlocks.Count - 1 - suffix];
+                oldTail.StartLine = newTail.StartLine;
+                oldTail.EndLine = newTail.EndLine;
+                suffix++;
+            }
+
+            int removeCount = oldBlocks.Count - prefix - suffix;
+            for (int r = 0; r < removeCount; r++)
+                _previewBlocks.RemoveAt(prefix);
+
+            int insertCount = newBlocks.Count - prefix - suffix;
+            for (int k = 0; k < insertCount; k++)
+                _previewBlocks.Insert(prefix + k, newBlocks[prefix + k]);
+        }
+
+        bool outlineChanged = IsOutlineChanged(_doc.Outline, newDoc.Outline);
+        _doc = newDoc;
+        _docVersion++;
+        _selection.RefreshVisualTree();
+        if (outlineChanged)
+            RebuildOutlineFromDoc();
+        else
+            UpdateOutlineIndicesOnly();
+    }
+
+    static bool IsOutlineChanged(IReadOnlyList<MdOutlineItem> a, IReadOnlyList<MdOutlineItem> b)
+    {
+        if (a.Count != b.Count) return true;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i].Level != b[i].Level || !string.Equals(a[i].Title, b[i].Title, StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
+    void UpdateOutlineIndicesOnly()
+    {
+        _outline.Clear();
+        foreach (var h in _doc.Outline)
+            _outline.Add((h.Level, h.Title, h.BlockIndex));
+    }
+
+    void RebuildOutlineFromDoc()
+    {
+        UpdateOutlineIndicesOnly();
         OutlineList.Children.Clear();
-        OutlinePanel.Visibility = _outline.Count >= 3 ? Visibility.Visible : Visibility.Collapsed;
+        OutlinePanel.Visibility = _outline.Count >= 3 && (_previewMode || _splitActive)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        var tpl = (ControlTemplate)FindResource("OutlineBtnTemplate");
         for (int i = 0; i < _outline.Count; i++)
         {
             var idx = i;
-            var (level, text) = _outline[i];
+            var (level, text, _) = _outline[i];
             var btn = new Button
             {
                 Content = text.Length == 0 ? " " : text,
                 FontSize = level <= 1 ? 12 : 11,
                 FontWeight = level <= 1 ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = level <= 1
-                    ? Theme.Brush("TextBody")
-                    : Theme.Brush("TextSub"),
                 Margin = new Thickness(6 + (level - 1) * 10, 1, 6, 1),
                 Padding = new Thickness(6, 4, 6, 4),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = System.Windows.HorizontalAlignment.Left,
                 Cursor = System.Windows.Input.Cursors.Hand,
+                Template = tpl,
             };
-            btn.Template = (ControlTemplate)FindResource("OutlineBtnTemplate");
+            btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, level <= 1 ? "TextBody" : "TextSub");
             btn.Click += (_, _) => ScrollToHeading(idx);
             OutlineList.Children.Add(btn);
         }
     }
 
-    /// <summary>跳到大纲第 idx 个标题：块是惰性渲染的，必要时续载直到目标出现</summary>
+    /// <summary>O(1) 标题块索引跳转：虚拟化列表直接 BringIndexIntoViewPublic，无 guard 上限也不卡主线程</summary>
     void ScrollToHeading(int idx)
     {
-        int guard = 0;
-        while (guard++ < 100)
+        if (idx < 0 || idx >= _outline.Count) return;
+        JumpToBlockIndex(_outline[idx].BlockIndex);
+    }
+
+    FrameworkElement? JumpToBlockIndex(int blockIdx)
+    {
+        if (blockIdx < 0 || blockIdx >= _previewBlocks.Count) return null;
+        if (_previewVsp == null)
         {
-            var found = -1;
-            foreach (var child in PreviewPanel.Children)
-                if (child is TextBlock tb && tb.Tag is int)
+            _pendingJumpBlock = blockIdx;
+            PreviewList.UpdateLayout();
+        }
+        if (_previewVsp == null) return null;
+
+        _previewVsp.BringIndexIntoViewPublic(blockIdx);
+        PreviewList.UpdateLayout();
+        var container = PreviewList.ItemContainerGenerator.ContainerFromIndex(blockIdx) as FrameworkElement;
+        if (container != null)
+            container.BringIntoView();
+        _selection.RefreshVisualTree();
+        return container;
+    }
+
+    // ---------- 滚动同步（编辑 ⇄ 预览 / 分屏联动） ----------
+
+    int GetEditorAnchorLine()
+    {
+        int line = Editor.GetFirstVisibleLineIndex();
+        if (line >= 0) return line;
+        return Editor.CaretIndex > 0 ? Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex) : 0;
+    }
+
+    bool IsEditorAtBottom() =>
+        Editor.ExtentHeight > Editor.ViewportHeight &&
+        Editor.VerticalOffset >= Editor.ExtentHeight - Editor.ViewportHeight - 4;
+
+    int FindBlockIndexByLine(int sourceLine)
+    {
+        var blocks = _doc.Blocks;
+        if (blocks.Count == 0) return -1;
+        int lo = 0, hi = blocks.Count - 1, ans = 0;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (blocks[mid].StartLine <= sourceLine)
+            {
+                ans = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
+    void SyncPreviewScrollFromLine(int lineIdx, bool atBottom)
+    {
+        if (_doc.Blocks.Count == 0) return;
+        _syncingScroll = true;
+        try
+        {
+            if (atBottom)
+            {
+                Dispatcher.BeginInvoke(() =>
                 {
-                    found++;
-                    if (found == idx)
+                    try
                     {
-                        tb.BringIntoView();
-                        return;
+                        JumpToBlockIndex(_doc.Blocks.Count - 1);
+                        _previewHost?.ScrollToBottom();
                     }
+                    finally
+                    {
+                        Dispatcher.BeginInvoke(() => _syncingScroll = false, DispatcherPriority.Background);
+                    }
+                }, DispatcherPriority.Loaded);
+                return;
+            }
+
+            int bIdx = FindBlockIndexByLine(lineIdx);
+            if (bIdx < 0) { _syncingScroll = false; return; }
+            Dispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    JumpToBlockIndex(bIdx);
                 }
-            if (_blockEnumerator == null) return; // 全部加载完仍没找到：源与渲染不一致，放弃
-            AppendBlocks(300);
+                finally
+                {
+                    Dispatcher.BeginInvoke(() => _syncingScroll = false, DispatcherPriority.Background);
+                }
+            }, DispatcherPriority.Loaded);
+        }
+        catch
+        {
+            _syncingScroll = false;
         }
     }
 
-    // ---------- Ctrl+F 文内搜索（编辑模式） ----------
+    int GetPreviewTopSourceLine()
+    {
+        if (_previewVsp == null || _previewHost == null || _previewVsp.Children.Count == 0)
+            return 0;
+
+        int bestLine = 0;
+        double bestY = double.MaxValue;
+        for (int i = 0; i < _previewVsp.Children.Count; i++)
+        {
+            if (_previewVsp.Children[i] is not FrameworkElement fe) continue;
+            if (fe.DataContext is not MdBlock block) continue;
+            try
+            {
+                var pt = fe.TransformToAncestor(_previewHost).Transform(new System.Windows.Point(0, 0));
+                if (pt.Y + fe.ActualHeight > 0 && pt.Y < bestY)
+                {
+                    bestY = pt.Y;
+                    bestLine = block.StartLine;
+                    if (pt.Y >= -4) break;
+                }
+            }
+            catch { }
+        }
+        return bestLine;
+    }
+
+    void Editor_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (!_splitActive || _syncingScroll || _loading || Math.Abs(e.VerticalChange) < 0.5) return;
+        SyncPreviewScrollFromLine(GetEditorAnchorLine(), IsEditorAtBottom());
+    }
+
+    void PreviewHost_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        _selection.RefreshVisualTree();
+        if (_splitActive && !_syncingScroll && Math.Abs(e.VerticalChange) >= 0.5 && Editor.LineCount > 0)
+        {
+            _syncingScroll = true;
+            try
+            {
+                int line = GetPreviewTopSourceLine();
+                Editor.ScrollToLine(Math.Clamp(line, 0, Editor.LineCount - 1));
+            }
+            finally
+            {
+                Dispatcher.BeginInvoke(() => _syncingScroll = false, DispatcherPriority.Background);
+            }
+        }
+    }
+
+    // ---------- Ctrl+F 文内搜索（编辑 + 预览 + >2MB 只读） ----------
+
+    void OpenFindBar()
+    {
+        FindBar.Visibility = Visibility.Visible;
+        FindBox.Focus();
+        FindBox.SelectAll();
+    }
 
     void FindBox_KeyDown(object sender, KeyEventArgs e)
     {
@@ -425,7 +1221,11 @@ public partial class MdToolView : UserControl
         }
     }
 
-    void FindBox_TextChanged(object sender, TextChangedEventArgs e) => FindNext(backward: false);
+    void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _previewFindIdx = -1;
+        FindNext(backward: false);
+    }
 
     void FindNextBtn_Click(object sender, RoutedEventArgs e) => FindNext(backward: false);
 
@@ -435,22 +1235,40 @@ public partial class MdToolView : UserControl
 
     void CloseFindBar()
     {
+        _selection.ClearFindHighlight();
+        _findNoMatch = false;
         if (FindBar.Visibility == Visibility.Collapsed) return;
         FindBar.Visibility = Visibility.Collapsed;
-        Editor.Focus();
+        FocusEditor();
     }
 
     void FindNext(bool backward)
     {
         var term = FindBox.Text;
-        if (term.Length == 0) { FindCount.Text = ""; return; }
+        if (term.Length == 0)
+        {
+            _findNoMatch = false;
+            FindCount.Text = "";
+            _selection.ClearFindHighlight();
+            return;
+        }
+
+        bool searchPreview = _previewMode || (_splitActive && PreviewList.IsKeyboardFocusWithin);
+        if (searchPreview)
+            FindNextInPreview(term, backward);
+        else
+            FindNextInEditor(term, backward);
+    }
+
+    void FindNextInEditor(string term, bool backward)
+    {
         var text = Editor.Text;
         int idx;
         if (backward)
         {
             var from = Editor.SelectionStart;
             idx = from > 0 ? text.LastIndexOf(term, from, StringComparison.OrdinalIgnoreCase) : -1;
-            if (idx < 0) idx = text.LastIndexOf(term, StringComparison.OrdinalIgnoreCase); // 环绕
+            if (idx < 0) idx = text.LastIndexOf(term, StringComparison.OrdinalIgnoreCase);
         }
         else
         {
@@ -460,15 +1278,15 @@ public partial class MdToolView : UserControl
         }
         if (idx < 0)
         {
+            _findNoMatch = true;
             FindCount.Text = Loc.Get("FindNoMatch");
             return;
         }
+        _findNoMatch = false;
         Editor.Select(idx, term.Length);
         Editor.ScrollToLine(Editor.GetLineIndexFromCharacterIndex(idx));
 
-        // 第几个 / 共几个
-        int nth = 1, pos = 0;
-        int total = 0;
+        int nth = 1, pos = 0, total = 0;
         while (true)
         {
             var at = text.IndexOf(term, pos, StringComparison.OrdinalIgnoreCase);
@@ -480,38 +1298,332 @@ public partial class MdToolView : UserControl
         FindCount.Text = nth + "/" + total;
     }
 
-    // ---------- 分块渲染流水线 ----------
-
-    void StartPreviewRender()
+    void FindNextInPreview(string term, bool backward)
     {
-        PreviewPanel.Children.Clear();
-        _blockEnumerator?.Dispose();
-        _blockEnumerator = MarkdownLite.EnumerateBlocks(Editor.Text, ResolveImage).GetEnumerator();
-        AppendBlocks(300); // 首屏即显，后续滚动续载
-    }
-
-    void AppendBlocks(int count)
-    {
-        if (_blockEnumerator == null) return;
-        int n = 0;
-        while (n < count && _blockEnumerator.MoveNext())
+        if (!string.Equals(_previewFindQuery, term, StringComparison.Ordinal) ||
+            _previewFindDocVersion != _docVersion)
         {
-            PreviewPanel.Children.Add(_blockEnumerator.Current);
-            n++;
+            _previewFindQuery = term;
+            _previewFindDocVersion = _docVersion;
+            _previewFindIdx = -1;
+            _previewMatches.Clear();
+
+            var blocks = _doc.Blocks;
+            for (int b = 0; b < blocks.Count; b++)
+            {
+                var plain = MarkdownLite.GetBlockPlainText(blocks[b]);
+                if (plain.Length == 0) continue;
+                int pos = 0;
+                while (pos < plain.Length)
+                {
+                    int at = plain.IndexOf(term, pos, StringComparison.OrdinalIgnoreCase);
+                    if (at < 0) break;
+                    _previewMatches.Add(new PreviewMatch(b, at, term.Length));
+                    pos = at + Math.Max(1, term.Length);
+                }
+            }
         }
-        if (n < count)
+
+        if (_previewMatches.Count == 0)
         {
-            _blockEnumerator.Dispose();
-            _blockEnumerator = null;
+            _findNoMatch = true;
+            FindCount.Text = Loc.Get("FindNoMatch");
+            _selection.ClearFindHighlight();
+            return;
+        }
+
+        _findNoMatch = false;
+        if (backward)
+            _previewFindIdx = _previewFindIdx <= 0 ? _previewMatches.Count - 1 : _previewFindIdx - 1;
+        else
+            _previewFindIdx = (_previewFindIdx + 1) % _previewMatches.Count;
+
+        var m = _previewMatches[_previewFindIdx];
+        FindCount.Text = $"{_previewFindIdx + 1}/{_previewMatches.Count}";
+
+        var container = JumpToBlockIndex(m.BlockIndex);
+        if (container != null)
+        {
+            var rect = _selection.HighlightBlockRange(container, m.CharOffset, m.Length);
+            if (rect.HasValue)
+                container.BringIntoView(rect.Value);
+            else
+                container.BringIntoView();
         }
     }
 
-    void PreviewHost_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    // ---------- 预览区划词复制与快捷键 ----------
+
+    void PreviewContextMenu_Opened(object sender, RoutedEventArgs e)
+        => PreviewCopyMenuItem.IsEnabled = _selection.HasSelection;
+
+    void PreviewCopy_Click(object sender, RoutedEventArgs e) => _selection.CopySelection();
+
+    void PreviewSelectAll_Click(object sender, RoutedEventArgs e) => _selection.SelectAll();
+
+    void PreviewHost_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_blockEnumerator == null) return;
-        if (e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 400)
-            AppendBlocks(300);
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key == Key.C && _selection.HasSelection)
+        {
+            e.Handled = true;
+            _selection.CopySelection();
+        }
+        else if (e.Key == Key.A)
+        {
+            e.Handled = true;
+            _selection.SelectAll();
+        }
     }
+
+    // ---------- 导出 HTML / 打印 PDF / 文件夹批量导出 ----------
+
+    void ExportBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+
+        var htmlLight = new MenuItem { Header = Loc.Get("Md.ExportHtmlLight") };
+        htmlLight.Click += (_, _) => ExportSingleHtml(darkTheme: false);
+        menu.Items.Add(htmlLight);
+
+        var htmlDark = new MenuItem { Header = Loc.Get("Md.ExportHtmlDark") };
+        htmlDark.Click += (_, _) => ExportSingleHtml(darkTheme: true);
+        menu.Items.Add(htmlDark);
+
+        menu.Items.Add(new Separator());
+
+        var printPdf = new MenuItem { Header = Loc.Get("Md.PrintPdf") };
+        printPdf.Click += (_, _) => PrintOrExportPdf();
+        menu.Items.Add(printPdf);
+
+        menu.Items.Add(new Separator());
+
+        var batchLight = new MenuItem { Header = Loc.Get("Md.BatchExport") + " (" + Loc.Get("ThemeLight") + ")" };
+        batchLight.Click += (_, _) => _ = BatchExportFolderAsync(darkTheme: false);
+        menu.Items.Add(batchLight);
+
+        var batchDark = new MenuItem { Header = Loc.Get("Md.BatchExport") + " (" + Loc.Get("ThemeDark") + ")" };
+        batchDark.Click += (_, _) => _ = BatchExportFolderAsync(darkTheme: true);
+        menu.Items.Add(batchDark);
+
+        ExportBtn.ContextMenu = menu;
+        menu.PlacementTarget = ExportBtn;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    void ExportSingleHtml(bool darkTheme)
+    {
+        var baseName = _file == null
+            ? Path.GetFileNameWithoutExtension(Loc.Get("MdUntitled"))
+            : Path.GetFileNameWithoutExtension(_file);
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "HTML|*.html;*.htm",
+            FileName = baseName + ".html",
+            Title = Loc.Get("Md.Export"),
+        };
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+        try
+        {
+            var html = MdExport.ToHtml(CurrentText, ResolveImage, baseName, darkTheme);
+            MdFileIo.WriteSmart(dlg.FileName, html, MdFileIo.Utf8NoBom);
+            _ = ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"), Loc.F("Md.ExportDoneFmt", dlg.FileName));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdExportHtml", ex);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dlg.FileName));
+        }
+    }
+
+    void PrintOrExportPdf()
+    {
+        var title = _file == null ? Loc.Get("MdUntitled") : Path.GetFileName(_file);
+        try
+        {
+            MdExport.PrintWithDialog(CurrentText, ResolveImage, title);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdPrint", ex);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", title));
+        }
+    }
+
+    async Task BatchExportFolderAsync(bool darkTheme)
+    {
+        var srcDlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.BatchPickSource") };
+        if (!string.IsNullOrEmpty(_file))
+            srcDlg.InitialDirectory = Path.GetDirectoryName(_file);
+        if (srcDlg.ShowDialog(Window.GetWindow(this)) != true) return;
+
+        var dstDlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = Loc.Get("Md.BatchPickOutput"),
+            InitialDirectory = srcDlg.FolderName,
+        };
+        if (dstDlg.ShowDialog(Window.GetWindow(this)) != true) return;
+
+        try
+        {
+            var res = await MdExport.BatchExportFolderAsync(srcDlg.FolderName, dstDlg.FolderName, darkTheme);
+            if (res.Succeeded == 0 && res.Failed == 0)
+                await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"), Loc.Get("Md.BatchEmpty"));
+            else
+                await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"),
+                    Loc.F("Md.BatchDoneFmt", res.Succeeded, res.Failed, res.OutputDir));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdBatchExport", ex);
+            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.ExportFailedFmt", dstDlg.FolderName));
+        }
+    }
+
+    // ---------- 跨文档全文检索（按需建索引） ----------
+
+    void SearchDocsBtn_Click(object sender, RoutedEventArgs e) => ToggleFolderSearchPanel();
+
+    void CloseFolderSearchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        FolderSearchPanel.Visibility = Visibility.Collapsed;
+        FocusEditor();
+    }
+
+    void ToggleFolderSearchPanel()
+    {
+        bool open = FolderSearchPanel.Visibility != Visibility.Visible;
+        FolderSearchPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (!open) { FocusEditor(); return; }
+
+        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder) && !string.IsNullOrEmpty(_file))
+        {
+            var dir = Path.GetDirectoryName(_file);
+            if (!string.IsNullOrEmpty(dir))
+                _ = IndexFolderAsync(dir);
+        }
+        FolderSearchBox.Focus();
+        FolderSearchBox.SelectAll();
+    }
+
+    void PickSearchFolderBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.PickFolder") };
+        if (!string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+            dlg.InitialDirectory = _folderIndex.CurrentFolder;
+        else if (!string.IsNullOrEmpty(_file))
+            dlg.InitialDirectory = Path.GetDirectoryName(_file);
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+        _ = IndexFolderAsync(dlg.FolderName);
+    }
+
+    void RefreshIndexBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+        {
+            PickSearchFolderBtn_Click(sender, e);
+            return;
+        }
+        _ = IndexFolderAsync(_folderIndex.CurrentFolder);
+    }
+
+    async Task IndexFolderAsync(string folder)
+    {
+        _folderSearchCts?.Cancel();
+        _folderSearchCts = new CancellationTokenSource();
+        var ct = _folderSearchCts.Token;
+        SearchFolderPathTb.Text = folder;
+        try
+        {
+            await _folderIndex.BuildOrRefreshAsync(folder, ct);
+            RunFolderQuery();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdFolderIndex", ex);
+        }
+    }
+
+    void FolderSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        FolderSearchHintTb.Visibility = FolderSearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _folderSearchTimer.Stop();
+        _folderSearchTimer.Start();
+    }
+
+    void FolderSearchBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            FolderSearchPanel.Visibility = Visibility.Collapsed;
+            FocusEditor();
+        }
+        else if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            _folderSearchTimer.Stop();
+            RunFolderQuery();
+            if (FolderSearchResults.Items.Count > 0)
+            {
+                FolderSearchResults.SelectedIndex = 0;
+                _ = OpenSelectedSearchHitAsync();
+            }
+        }
+    }
+
+    void RunFolderQuery()
+    {
+        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+        {
+            FolderSearchResults.ItemsSource = null;
+            UpdateFolderSearchStatus(0);
+            return;
+        }
+
+        var hits = _folderIndex.Search(FolderSearchBox.Text);
+        FolderSearchResults.ItemsSource = hits.Select(h => new SearchHitItem { Hit = h }).ToList();
+        UpdateFolderSearchStatus(hits.Count);
+    }
+
+    void UpdateFolderSearchStatus(int hitCount)
+    {
+        if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+            FolderSearchStatusTb.Text = Loc.Get("Md.NoFolderPicked");
+        else
+            FolderSearchStatusTb.Text = Loc.F("Md.IndexStatsFmt", _folderIndex.DocumentCount, hitCount);
+    }
+
+    void FolderSearchResults_Open(object sender, MouseButtonEventArgs e) => _ = OpenSelectedSearchHitAsync();
+
+    void FolderSearchResults_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            _ = OpenSelectedSearchHitAsync();
+        }
+    }
+
+    async Task OpenSelectedSearchHitAsync()
+    {
+        if (FolderSearchResults.SelectedItem is not SearchHitItem item) return;
+        var hit = item.Hit;
+        if (!File.Exists(hit.FilePath)) return;
+        if (!string.Equals(_file, hit.FilePath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!await ConfirmDiscardAsync()) return;
+            LoadFile(hit.FilePath, hit.LineNumber);
+        }
+        else
+        {
+            JumpToLineAfterLoad(hit.LineNumber);
+        }
+    }
+
+    // ---------- 图片解析与剪贴板图片粘贴 ----------
 
     string? ResolveImage(string name)
     {
@@ -519,8 +1631,7 @@ public partial class MdToolView : UserControl
         {
             if (Path.IsPathRooted(name))
                 return File.Exists(name) ? name : null;
-            if (_file == null) return null;
-            var dir = Path.GetDirectoryName(_file);
+            var dir = _file != null ? Path.GetDirectoryName(_file) : MdDraftStore.DraftDir;
             if (string.IsNullOrEmpty(dir)) return null;
             var p = Path.GetFullPath(Path.Combine(dir, name));
             return File.Exists(p) ? p : null;
@@ -531,12 +1642,52 @@ public partial class MdToolView : UserControl
         }
     }
 
+    void OnEditorPaste(object sender, DataObjectPastingEventArgs e)
+    {
+        if (_fileLocked || _readOnly) return;
+        try
+        {
+            if (TryHandleClipboardImagePaste())
+                e.CancelCommand();
+        }
+        catch { }
+    }
+
+    bool TryHandleClipboardImagePaste()
+    {
+        if (!MdClipboard.TryPasteImages(_file, MdDraftStore.DraftAssetsDir, out var relPaths, out var blank))
+            return false;
+
+        if (relPaths.Count > 0)
+        {
+            var sb = new StringBuilder();
+            foreach (var rel in relPaths)
+                sb.Append($"![{Loc.Get("ImageAlt")}]({rel})\n");
+            var insert = sb.ToString();
+            var start = Editor.SelectionStart;
+            var selLen = Editor.SelectionLength;
+            Editor.Text = Editor.Text.Remove(start, selLen).Insert(start, insert);
+            Editor.CaretIndex = start + insert.Length;
+            Editor.Focus();
+        }
+
+        if (blank)
+            _ = ShowAlertAsync(Loc.Get("PasteBlankTitle"), Loc.Get("PasteBlankHint"));
+
+        return true;
+    }
+
     // ---------- 编辑器事件 ----------
 
     void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loading) return;
         SetDirty(true);
+        if (_splitActive)
+        {
+            _splitRenderTimer.Stop();
+            _splitRenderTimer.Start();
+        }
     }
 
     void Editor_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -546,24 +1697,60 @@ public partial class MdToolView : UserControl
         else if (e.Key == Key.E) { e.Handled = true; ToggleMode(); }
         else if (e.Key == Key.O) { e.Handled = true; OpenBtn_Click(sender, e); }
         else if (e.Key == Key.N) { e.Handled = true; NewBtn_Click(sender, e); }
+        else if (e.Key == Key.V && !_fileLocked && !_readOnly)
+        {
+            try
+            {
+                if (TryHandleClipboardImagePaste())
+                {
+                    e.Handled = true;
+                }
+            }
+            catch { }
+        }
     }
 
-    /// <summary>预览模式下同样可用 Ctrl+O/N（挂在 UserControl 级）</summary>
+    /// <summary>预览/编辑通用快捷键（挂在 UserControl 级）</summary>
     void View_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (FindBar.Visibility == Visibility.Visible)
+            {
+                e.Handled = true;
+                CloseFindBar();
+                return;
+            }
+            if (FolderSearchPanel.Visibility == Visibility.Visible)
+            {
+                e.Handled = true;
+                FolderSearchPanel.Visibility = Visibility.Collapsed;
+                FocusEditor();
+                return;
+            }
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.F)
+        {
+            e.Handled = true;
+            ToggleFolderSearchPanel();
+            return;
+        }
+
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         if (e.Key == Key.O) { e.Handled = true; OpenBtn_Click(sender, e); }
         else if (e.Key == Key.N) { e.Handled = true; NewBtn_Click(sender, e); }
-        else if (e.Key == Key.F && !_previewMode)
+        else if (e.Key == Key.E) { e.Handled = true; ToggleMode(); }
+        else if (e.Key == Key.S) { e.Handled = true; Save(); }
+        else if (e.Key == Key.F)
         {
             e.Handled = true;
-            FindBar.Visibility = Visibility.Visible;
-            FindBox.Focus();
-            FindBox.SelectAll();
+            OpenFindBar();
         }
     }
 
     // ---------- 拖拽打开 ----------
+
     void View_DragOver(object sender, DragEventArgs e) => e.Handled = true;
 
     async void View_Drop(object sender, DragEventArgs e)
@@ -572,19 +1759,19 @@ public partial class MdToolView : UserControl
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
         var md = files.FirstOrDefault(f =>
         {
-            var ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
+            var ext = Path.GetExtension(f).ToLowerInvariant();
             return ext is ".md" or ".markdown" or ".txt";
         });
         if (md == null) return;
         e.Handled = true;
         if (!await ConfirmDiscardAsync()) return;
-        LoadFile(md);
-        EnterPreviewMode();
+        if (LoadFile(md))
+            EnterPreviewMode();
     }
 
     void UpdateWindowTitle()
     {
         if (Window.GetWindow(this) is { } w)
-            w.Title = (_file == null ? Loc.Get("MdUntitled") : System.IO.Path.GetFileName(_file)) + " · " + Loc.Get("AppTitle");
+            w.Title = (_file == null ? Loc.Get("MdUntitled") : Path.GetFileName(_file)) + " · " + Loc.Get("AppTitle");
     }
 }
