@@ -29,6 +29,7 @@ public static class ThemeDialog
     static bool _showing;
     static Action? _activeCancel;
     static Window? _hookedWin;
+    static IInputElement? _restoreFocus;
 
     /// <summary>当前是否有对话框正在显示并等待用户操作（淡出动画期间不阻塞后续弹窗）</summary>
     public static bool IsOpen => _showing;
@@ -75,6 +76,7 @@ public static class ThemeDialog
                     MaxHeight = 320,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Focusable = false,
                     Content = msgTb,
                 };
                 card.Children.Add(msgHost);
@@ -317,6 +319,7 @@ public static class ThemeDialog
     {
         if (sender is Window w) w.Closed -= OnWindowClosed;
         _hookedWin = null;
+        _restoreFocus = null;
         var rest = Pending.ToArray();
         Pending.Clear();
         _activeCancel?.Invoke();
@@ -337,11 +340,23 @@ public static class ThemeDialog
         var root = win?.Content as Grid;
         if (win == null || root == null)
         {
+            _restoreFocus = null;
             actions[^1]();
             AdvanceQueue();
             return;
         }
         EnsureWindowHook(win);
+
+        if (_restoreFocus == null && Keyboard.FocusedElement is DependencyObject prior && win.IsAncestorOf(prior))
+            _restoreFocus = prior as IInputElement;
+
+        var shadow = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            BlurRadius = 30,
+            ShadowDepth = 8,
+            Opacity = Theme.IsDark ? 0.50 : 0.30,
+            Color = Theme.Color("ShadowColor"),
+        };
 
         var cardBorder = new Border
         {
@@ -354,21 +369,18 @@ public static class ThemeDialog
             Child = card,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = new ScaleTransform(0.96, 0.96),
-            Effect = new System.Windows.Media.Effects.DropShadowEffect
-            {
-                BlurRadius = 30, ShadowDepth = 8, Opacity = 0.30, Color = FromHex("#1A2038"),
-            },
+            Effect = shadow,
         };
         cardBorder.SetResourceReference(Border.BackgroundProperty, "Card");
         cardBorder.SetBinding(FrameworkElement.MaxHeightProperty,
             new System.Windows.Data.Binding("ActualHeight") { Source = win });
 
-        var mask = new Border
-        {
-            Background = new SolidColorBrush(FromHex("#73161C2E")),
-            Opacity = 0,
-        };
+        var mask = new Border { Opacity = 0 };
+        mask.SetResourceReference(Border.BackgroundProperty, "OverlayMask");
         var overlay = new Grid();
+        KeyboardNavigation.SetTabNavigation(overlay, KeyboardNavigationMode.Cycle);
+        KeyboardNavigation.SetControlTabNavigation(overlay, KeyboardNavigationMode.Contained);
+        KeyboardNavigation.SetDirectionalNavigation(overlay, KeyboardNavigationMode.Cycle);
         overlay.Children.Add(mask);
         overlay.Children.Add(cardBorder);
         Grid.SetRow(overlay, 0);
@@ -376,6 +388,14 @@ public static class ThemeDialog
         Grid.SetColumn(overlay, 0);
         Grid.SetColumnSpan(overlay, 2);
         root.Children.Add(overlay);
+
+        void OnThemeChanged(string mode)
+        {
+            shadow.Color = Theme.Color("ShadowColor", mode);
+            shadow.Opacity = mode == Theme.Dark ? 0.50 : 0.30;
+        }
+        Theme.Changed += OnThemeChanged;
+        overlay.Unloaded += (_, _) => Theme.Changed -= OnThemeChanged;
 
         var shownAt = Environment.TickCount64;
         var closing = false;
@@ -385,7 +405,9 @@ public static class ThemeDialog
             closing = true;
             _activeCancel = null;
             win.PreviewKeyDown -= OnEsc;
+            Theme.Changed -= OnThemeChanged;
             overlay.IsHitTestVisible = false;
+            overlay.IsEnabled = false;
             actions[resultIndex]();
 
             var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150));
@@ -393,8 +415,17 @@ public static class ThemeDialog
             mask.BeginAnimation(UIElement.OpacityProperty, fade);
             cardBorder.BeginAnimation(UIElement.OpacityProperty, fade);
 
+            var toRestore = Pending.Count == 0 ? _restoreFocus : null;
+            if (Pending.Count == 0) _restoreFocus = null;
+
             // 立即释放占位并出队下一个，不依赖 150ms 淡出动画结束
             AdvanceQueue();
+
+            if (toRestore is UIElement el && el.IsVisible && el.IsEnabled && el.Focusable &&
+                PresentationSource.FromVisual(el) != null)
+            {
+                el.Focus();
+            }
         }
 
         void OnEsc(object sender, KeyEventArgs e)
@@ -427,6 +458,7 @@ public static class ThemeDialog
         ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, scale);
         ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, scale);
 
+        focus.Focus();
         win.Dispatcher.BeginInvoke(() =>
         {
             if (closing) return;
@@ -434,7 +466,4 @@ public static class ThemeDialog
             onFocused?.Invoke();
         }, DispatcherPriority.Input);
     }
-
-    static System.Windows.Media.Color FromHex(string hex) =>
-        (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
 }

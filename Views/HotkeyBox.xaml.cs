@@ -44,16 +44,6 @@ public partial class HotkeyBox : UserControl
     readonly DispatcherTimer _responderTimer = new() { Interval = TimeSpan.FromMilliseconds(800) };
     string? _conflictBase;  // 取证前的冲突文案
 
-    static readonly Brush OkBrush = new SolidColorBrush(
-        System.Windows.Media.Color.FromRgb(0x3B, 0xA5, 0x5D));
-    static readonly Brush OkBrushFrozen = CreateFrozen(OkBrush);
-
-    static Brush CreateFrozen(Brush b)
-    {
-        if (b is SolidColorBrush sc) sc.Freeze();
-        return b;
-    }
-
     public HotkeyBox()
     {
         InitializeComponent();
@@ -80,6 +70,10 @@ public partial class HotkeyBox : UserControl
         LabelText.Text = Loc.Get(_labelKey);
         // 主热键标签缩短后，完整含义放悬浮提示
         LabelText.ToolTip = _labelKey == "HotkeyMainLabel" ? Loc.Get("HotkeyPillTip") : null;
+        System.Windows.Automation.AutomationProperties.SetName(
+            Box, Loc.F("Controls.HotkeyBoxName", LabelText.Text));
+        System.Windows.Automation.AutomationProperties.SetName(
+            OffBtn, Loc.F("Controls.HotkeyOffName", LabelText.Text));
     }
 
     /// <summary>宿主回填：当前组合与注册结果</summary>
@@ -97,7 +91,7 @@ public partial class HotkeyBox : UserControl
         else if (registered)
         {
             StatusText.Text = Loc.Get("HotkeyOk");
-            StatusText.Foreground = OkBrushFrozen;
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Success");
         }
         else
         {
@@ -301,7 +295,7 @@ public partial class HotkeyBox : UserControl
             _lastRegistered = true;
             ComboText.Text = text;
             StatusText.Text = Loc.Get("HotkeyOk");
-            StatusText.Foreground = OkBrushFrozen;
+            StatusText.SetResourceReference(TextBlock.ForegroundProperty, "Success");
             return;
         }
 
