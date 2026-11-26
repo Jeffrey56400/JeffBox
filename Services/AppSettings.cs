@@ -54,31 +54,50 @@ public class AppSettings
     static string FilePath => Path.Combine(Dir, "settings.json");
 
     static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    static readonly object SyncLock = new();
+    static AppSettings? _current;
+
+    /// <summary>进程内共享设置实例（首次访问 Load 一次，之后返回同一实例）</summary>
+    public static AppSettings Current
+    {
+        get
+        {
+            if (_current != null) return _current;
+            lock (SyncLock)
+                return _current ??= Load();
+        }
+    }
 
     public static AppSettings Load()
     {
-        try
+        lock (SyncLock)
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            try
+            {
+                if (File.Exists(FilePath))
+                    return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            }
+            catch
+            {
+                // 设置损坏时回退默认值
+            }
+            return new AppSettings();
         }
-        catch
-        {
-            // 设置损坏时回退默认值
-        }
-        return new AppSettings();
     }
 
     public void Save()
     {
-        try
+        lock (SyncLock)
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
-        }
-        catch
-        {
-            // 磁盘异常不崩溃
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
+            }
+            catch
+            {
+                // 磁盘异常不崩溃
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace TodoApp.Services;
 
@@ -7,7 +9,7 @@ namespace TodoApp.Services;
 /// 轻量国际化。XAML 中用 {Binding [Key], Source={x:Static svc:Loc.Instance}} 绑定词条，
 /// 代码中用 Loc.Get / Loc.F；切换语言后触发 Item[] 通知刷新所有绑定。
 /// </summary>
-public sealed class Loc : INotifyPropertyChanged
+public sealed partial class Loc : INotifyPropertyChanged
 {
     public static Loc Instance { get; } = new();
 
@@ -414,10 +416,39 @@ public sealed class Loc : INotifyPropertyChanged
         ["AboutFmt"] = "JeffBox v{0} · Data stays on this PC",
     };
 
+    static Dictionary<string, (string Zh, string En)>? _extra;
+    static Dictionary<string, (string Zh, string En)> Extra =>
+        LazyInitializer.EnsureInitialized(ref _extra, BuildExtra);
+
+    static Dictionary<string, (string Zh, string En)> BuildExtra()
+    {
+        var map = new Dictionary<string, (string Zh, string En)>();
+        foreach (var src in new[]
+        {
+            ShellStrings(),
+            TodoStrings(),
+            MdStrings(),
+            LauncherStrings(),
+            ControlsStrings(),
+        })
+        {
+            foreach (var kv in src)
+            {
+                Debug.Assert(!map.ContainsKey(kv.Key) && !Zh.ContainsKey(kv.Key) && !En.ContainsKey(kv.Key),
+                    $"Duplicate Loc key: {kv.Key}");
+                map[kv.Key] = kv.Value;
+            }
+        }
+        return map;
+    }
+
     public static string Get(string key)
     {
         var dict = Lang == "en" ? En : Zh;
-        return dict.TryGetValue(key, out var v) ? v : key;
+        if (dict.TryGetValue(key, out var v)) return v;
+        if (Extra.TryGetValue(key, out var ex))
+            return Lang == "en" ? ex.En : ex.Zh;
+        return key;
     }
 
     public static string F(string key, params object[] args) => string.Format(Get(key), args);

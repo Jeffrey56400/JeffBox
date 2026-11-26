@@ -7,8 +7,20 @@ namespace TodoApp;
 
 public partial class App : System.Windows.Application
 {
-    const string MutexName = @"Local\JeffBox.SingleInstance";
-    const string SignalName = @"Local\JeffBox.ShowSignal";
+    static string SandboxSuffix
+    {
+        get
+        {
+            if (!Services.AppPaths.IsSandbox) return "";
+            var norm = System.IO.Path.GetFullPath(Services.AppPaths.DataDir)
+                .TrimEnd('\\', '/').ToLowerInvariant();
+            var hash = System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(norm));
+            return "." + Convert.ToHexString(hash)[..8];
+        }
+    }
+
+    static string MutexName => @"Local\JeffBox.SingleInstance" + SandboxSuffix;
+    static string SignalName => @"Local\JeffBox.ShowSignal" + SandboxSuffix;
 
     public static bool StartMinimized;
     public static string? PendingOpenFile;
@@ -93,16 +105,19 @@ System.IO.Path.Combine(Services.AppPaths.DataDir, "open_request.txt");
         Services.Theme.EnsureRegistered(); // 主题画刷必须先于窗口创建注册
 
         // 把本应用注册进系统"打开方式"列表（仅添加选项，不改默认关联）
-        try
+        if (!Services.AppPaths.IsSandbox)
         {
-            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
-                @"Software\Classes\Applications\JeffBox.exe\shell\open\command"))
-                k.SetValue(null, "\"" + Environment.ProcessPath + "\" \"%1\"");
-            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
-                @"Software\Classes\Applications\JeffBox.exe"))
-                k.SetValue("FriendlyAppName", "Toolbox 工具箱");
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
+                    @"Software\Classes\Applications\JeffBox.exe\shell\open\command"))
+                    k.SetValue(null, "\"" + Environment.ProcessPath + "\" \"%1\"");
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
+                    @"Software\Classes\Applications\JeffBox.exe"))
+                    k.SetValue("FriendlyAppName", "Toolbox 工具箱");
+            }
+            catch { }
         }
-        catch { }
         _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName);
         StartMinimized = e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
 

@@ -9,6 +9,9 @@ namespace TodoApp.Services;
 /// </summary>
 public static class AppPaths
 {
+    public static bool IsSandbox =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JEFFBOX_DATA"));
+
     public static string DataDir
     {
         get
@@ -28,7 +31,7 @@ public static class AppPaths
     {
         try
         {
-            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JEFFBOX_DATA"))) return;
+            if (IsSandbox) return;
             if (Directory.Exists(DataDir) || !Directory.Exists(LegacyDir)) return;
             Directory.CreateDirectory(DataDir);
             foreach (var entry in Directory.GetFileSystemEntries(LegacyDir))

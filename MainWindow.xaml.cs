@@ -196,7 +196,8 @@ public partial class MainWindow : Window
         if (!App.StartMinimized) ApplyOpenPosition();
         // 启动即恢复最大化时 OnStateChanged 早于实际尺寸，补偿边距要等布局后再算
         SizeChanged += (_, _) => FixMaximizedMargin();
-        ApplyMdAssociation(_settings.MdAssociate);
+        if (!AppPaths.IsSandbox)
+            ApplyMdAssociation(_settings.MdAssociate);
         InitTray();
         InitHotkeyBoxes();
         ApplyAllHotkeys();
@@ -252,8 +253,9 @@ public partial class MainWindow : Window
             _tray.Dispose();
             _tray = null;
         }
-        foreach (var id in HkIds)
-            Native.UnregisterHotKey(_hwnd, id);
+        if (!SkipHotkeysInSandbox)
+            foreach (var id in HkIds)
+                Native.UnregisterHotKey(_hwnd, id);
         _hookSource?.RemoveHook(WndProc);
         _hookSource = null;
         base.OnClosed(e);
@@ -1647,9 +1649,17 @@ public partial class MainWindow : Window
         !string.IsNullOrEmpty(text) && Enum.GetValues<HkSlot>().Any(o =>
             o != self && SlotText(o).Equals(text, StringComparison.OrdinalIgnoreCase));
 
+    static bool SkipHotkeysInSandbox =>
+        AppPaths.IsSandbox && Environment.GetEnvironmentVariable("JEFFBOX_HOTKEYS") != "1";
+
     /// <summary>注册槽位当前热键（不落盘）。空串视为成功停用。</summary>
     bool RegisterSlot(HkSlot s)
     {
+        if (SkipHotkeysInSandbox)
+        {
+            _slotOk[(int)s] = false;
+            return true;
+        }
         var id = HkIds[(int)s];
         Native.UnregisterHotKey(_hwnd, id);
         var text = SlotText(s);
@@ -1669,6 +1679,12 @@ public partial class MainWindow : Window
 
     void ApplyAllHotkeys()
     {
+        if (SkipHotkeysInSandbox)
+        {
+            RefreshHotkeyUi();
+            SyncHotkeyChecks();
+            return;
+        }
         foreach (HkSlot s in Enum.GetValues<HkSlot>())
             RegisterSlot(s);
         var main = SlotText(HkSlot.Main);
@@ -1765,6 +1781,7 @@ public partial class MainWindow : Window
 
     void SetAutoStart(bool on)
     {
+        if (AppPaths.IsSandbox) return;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
@@ -2098,6 +2115,7 @@ public partial class MainWindow : Window
 
     void ApplyMdAssociation(bool on)
     {
+        if (AppPaths.IsSandbox) return;
         try
         {
             var exe = Environment.ProcessPath;
@@ -2342,89 +2360,4 @@ public partial class MainWindow : Window
     }
 
     void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
-}
-
-static class Native
-{
-    public const uint MOD_ALT = 0x1;
-    public const uint MOD_CONTROL = 0x2;
-    public const uint MOD_SHIFT = 0x4;
-    public const uint MOD_WIN = 0x8;
-    public const uint MOD_NOREPEAT = 0x4000;
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    // 低级键盘钩子：热键设置捕获用。被其他程序注册为全局热键的组合，
-    // 按键会被系统直接拦截、普通 KeyDown 收不到，必须在 LL 层捕获。
-    public const int WH_KEYBOARD_LL = 13;
-    public const int WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
-
-    public delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn,
-        IntPtr hMod, uint dwThreadId);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern short GetAsyncKeyState(int vKey);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr GetForegroundWindow();
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, ref uint lpdwProcessId);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    public static extern IntPtr GetModuleHandle(string? moduleName);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern int GetSystemMetrics(int nIndex);
-
-    // 打开位置：鼠标 / 显示器查询（物理像素）
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    public struct POINT { public int x, y; }
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    public struct RECT { public int left, top, right, bottom; }
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    public struct MONITORINFO
-    {
-        public int cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    public const uint MONITOR_DEFAULTTONEAREST = 2;
-    public const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool GetCursorPos(out POINT lpPoint);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
-        int x, int y, int cx, int cy, uint uFlags);
 }
