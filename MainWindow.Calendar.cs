@@ -1,16 +1,24 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using TodoApp.Models;
 using TodoApp.Services;
+using CheckBox = System.Windows.Controls.CheckBox;
+using TextBox = System.Windows.Controls.TextBox;
+using Button = System.Windows.Controls.Button;
 
 namespace TodoApp;
 
 public partial class MainWindow
 {
-    // ---------- 日历视图 ----------
+    // ---------- 日历视图（按月一次建表，选日只更新边框） ----------
 
     DateTime _calMonth = new(DateTime.Now.Year, DateTime.Now.Month, 1);
     DateTime? _calSelected;
     bool _calMode;
+    readonly Dictionary<DateTime, Border> _calCells = new();
+    readonly Dictionary<DateTime, List<TodoViewModel>> _calMonthTasks = new();
 
     void ApplyCalendarLanguage()
     {
@@ -25,9 +33,9 @@ public partial class MainWindow
     {
         _calMode = !_calMode;
         CalendarPanel.Visibility = _calMode ? Visibility.Visible : Visibility.Collapsed;
-        var sv = ListItems.Parent as ScrollViewer;
-        if (sv != null) sv.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
-        EmptyState.Visibility = _calMode ? Visibility.Collapsed : EmptyState.Visibility;
+        ListItems.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
+        ListToolbar.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
+        if (_calMode) EmptyState.Visibility = Visibility.Collapsed;
         CalendarViewBtn.Content = _calMode ? Loc.Get("FilterAll") : Loc.Get("CalView");
         if (_calMode)
         {
@@ -54,17 +62,29 @@ public partial class MainWindow
 
     void CalTodayBtn_Click(object sender, RoutedEventArgs e)
     {
-        _calMonth = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
-        _calSelected = DateTime.Today;
-        BuildCalendar();
+        var newMonth = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
+        if (newMonth != _calMonth)
+        {
+            _calMonth = newMonth;
+            _calSelected = DateTime.Today;
+            BuildCalendar();
+        }
+        else
+        {
+            SelectCalendarDay(DateTime.Today);
+        }
     }
 
-    /// <summary>某天的到期任务（树内任意层级）</summary>
-    List<TodoViewModel> TasksOn(DateTime day) =>
-        _all.SelectMany(v => v.Flatten())
-            .Where(v => v.DueAt is DateTime d && d.Date == day)
+    /// <summary>某天的到期任务（单天兜底扫描，仅当所选日期不在当前月表时用）</summary>
+    List<TodoViewModel> TasksOn(DateTime day)
+    {
+        if (_calMonthTasks.TryGetValue(day.Date, out var cached))
+            return cached;
+        return _all.SelectMany(v => v.Flatten())
+            .Where(v => v.DueAt is DateTime d && d.Date == day.Date)
             .OrderBy(v => v.DueAt)
             .ToList();
+    }
 
     void BuildCalendar()
     {
@@ -90,8 +110,26 @@ public partial class MainWindow
                 });
         }
 
-        CalDays.Children.Clear();
+        // 单遍扫描当月全部任务（O(N) 代替原 30*O(N)）
+        _calMonthTasks.Clear();
         var first = _calMonth;
+        foreach (var vm in _all.SelectMany(v => v.Flatten()))
+        {
+            if (vm.DueAt is not DateTime d) continue;
+            if (d.Year != first.Year || d.Month != first.Month) continue;
+            var key = d.Date;
+            if (!_calMonthTasks.TryGetValue(key, out var list))
+            {
+                list = new List<TodoViewModel>();
+                _calMonthTasks[key] = list;
+            }
+            list.Add(vm);
+        }
+        foreach (var list in _calMonthTasks.Values)
+            list.Sort((a, b) => Nullable.Compare(a.DueAt, b.DueAt));
+
+        CalDays.Children.Clear();
+        _calCells.Clear();
         int lead = (int)first.DayOfWeek; // 周日=0
         int days = DateTime.DaysInMonth(first.Year, first.Month);
         var today = DateTime.Today;
@@ -100,13 +138,31 @@ public partial class MainWindow
         for (int d = 1; d <= days; d++)
         {
             var date = new DateTime(first.Year, first.Month, d);
-            var tasks = TasksOn(date);
-            CalDays.Children.Add(BuildDayCell(date, tasks, today));
+            var tasks = _calMonthTasks.TryGetValue(date, out var list) ? list : [];
+            var cell = BuildDayCell(date, tasks, today);
+            _calCells[date] = cell;
+            CalDays.Children.Add(cell);
         }
         UpdateCalDetail();
     }
 
-    Border BuildDayCell(DateTime date, List<TodoViewModel> tasks, DateTime today)
+    void SelectCalendarDay(DateTime date)
+    {
+        if (_calSelected is DateTime prev && _calCells.TryGetValue(prev.Date, out var oldCell))
+        {
+            oldCell.BorderBrush = null;
+            oldCell.BorderThickness = new Thickness(0);
+        }
+        _calSelected = date.Date;
+        if (_calCells.TryGetValue(_calSelected.Value, out var newCell))
+        {
+            newCell.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            newCell.BorderThickness = new Thickness(1.6);
+        }
+        UpdateCalDetail();
+    }
+
+    Border BuildDayCell(DateTime date, IReadOnlyList<TodoViewModel> tasks, DateTime today)
     {
         bool isToday = date == today;
         bool selected = _calSelected == date;
@@ -119,8 +175,6 @@ public partial class MainWindow
             Margin = new Thickness(1.5),
             ClipToBounds = true,
 
-            Background = tasks.Count > 0 ? Theme.Brush("Card") : Theme.Brush("Pill"),
-            BorderBrush = selected ? Theme.Brush("Accent") : null,
             BorderThickness = new Thickness(selected ? 1.6 : 0),
             Cursor = System.Windows.Input.Cursors.Hand,
             Tag = date,
@@ -131,6 +185,9 @@ public partial class MainWindow
                 }
                 : null,
         };
+        cell.SetResourceReference(Border.BackgroundProperty, tasks.Count > 0 ? "Card" : "Pill");
+        if (selected)
+            cell.SetResourceReference(Border.BorderBrushProperty, "Accent");
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition());
@@ -139,12 +196,11 @@ public partial class MainWindow
             Text = date.Day.ToString(),
             FontSize = 12,
             FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = isToday
-                ? Theme.Brush("Accent")
-                : overdue ? Theme.Brush("Danger") : Theme.Brush("TextSub"),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
             Margin = new Thickness(0, 0, 2, 2),
         };
+        num.SetResourceReference(TextBlock.ForegroundProperty,
+            isToday ? "Accent" : overdue ? "Danger" : "TextSub");
         Grid.SetRow(num, 0);
         grid.Children.Add(num);
 
@@ -178,11 +234,7 @@ public partial class MainWindow
         grid.Children.Add(list);
         cell.Child = grid;
 
-        cell.MouseLeftButtonUp += (_, _) =>
-        {
-            _calSelected = date;
-            BuildCalendar();
-        };
+        cell.MouseLeftButtonUp += (_, _) => SelectCalendarDay(date);
         return cell;
     }
 
@@ -199,6 +251,11 @@ public partial class MainWindow
         var tasks = TasksOn(day);
         CalDetailCard.Visibility = Visibility.Visible;
         CalTaskList.Children.Clear();
+
+        var header = new Grid { Margin = new Thickness(2, 0, 0, 6) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
         var title = new TextBlock
         {
             Text = day.ToString(Loc.Lang == "en" ? "ddd, MMM d" : "M月d日 dddd",
@@ -209,9 +266,79 @@ public partial class MainWindow
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = Theme.Brush("TextSub"),
-            Margin = new Thickness(2, 0, 0, 6),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        CalTaskList.Children.Add(title);
+        Grid.SetColumn(title, 0);
+        header.Children.Add(title);
+
+        var newOnDayBtn = new Button
+        {
+            Style = (Style)FindResource("ChipBtn"),
+            Content = Loc.Get("Todo.CalNewOnDay"),
+            Padding = new Thickness(8, 3, 8, 3),
+            FontSize = 11,
+            Focusable = false,
+        };
+        Grid.SetColumn(newOnDayBtn, 1);
+        header.Children.Add(newOnDayBtn);
+        CalTaskList.Children.Add(header);
+
+        // 行内新建框（点击「+ 在该日新建」展开，Enter 立即添加在该日 09:00）
+        var quickAddGrid = new Grid { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
+        var quickBox = new TextBox
+        {
+            Style = (Style)FindResource("SubAddBox"),
+            Tag = day,
+        };
+        var quickHint = new TextBlock
+        {
+            Text = Loc.Get("Todo.CalNewPlaceholder"),
+            FontSize = 11.5,
+            Foreground = Theme.Brush("TextFaint"),
+            IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+        };
+        quickBox.TextChanged += (_, _) =>
+            quickHint.Visibility = string.IsNullOrEmpty(quickBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        quickBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                var txt = quickBox.Text.Trim();
+                if (txt.Length > 0)
+                {
+                    e.Handled = true;
+                    var item = new TodoItem
+                    {
+                        Text = txt,
+                        DueAt = day.Date.AddHours(9),
+                    };
+                    var created = new TodoViewModel(item);
+                    Attach(created);
+                    _all.Insert(0, created);
+                    ApplyFilter();
+                    ScheduleTodoSave();
+                    BuildCalendar();
+                }
+            }
+            else if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                quickBox.Clear();
+                quickAddGrid.Visibility = Visibility.Collapsed;
+            }
+        };
+        quickAddGrid.Children.Add(quickBox);
+        quickAddGrid.Children.Add(quickHint);
+        CalTaskList.Children.Add(quickAddGrid);
+
+        newOnDayBtn.Click += (_, _) =>
+        {
+            quickAddGrid.Visibility = Visibility.Visible;
+            quickBox.Focus();
+        };
+
         if (tasks.Count == 0)
         {
             CalTaskList.Children.Add(new TextBlock
@@ -225,39 +352,57 @@ public partial class MainWindow
         }
         foreach (var vm in tasks)
         {
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var cb = new CheckBox
+            {
+                Style = (Style)FindResource("MiniCheck"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                DataContext = vm,
+            };
+            cb.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+                new System.Windows.Data.Binding(nameof(TodoViewModel.IsDone)) { Mode = BindingMode.TwoWay });
+            Grid.SetColumn(cb, 0);
+            rowGrid.Children.Add(cb);
+
+            var titleTb = new TextBlock
+            {
+                Text = vm.Text,
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = vm.IsDone ? Theme.Brush("TextFaint") : Theme.Brush("TextBody"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextDecorations = vm.IsDone ? TextDecorations.Strikethrough : null,
+            };
+            var metaTb = new TextBlock
+            {
+                Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm") + " · " : "")
+                       + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
+                FontSize = 10.5,
+                Foreground = Theme.Brush("TextFaint"),
+                Margin = new Thickness(0, 2, 0, 0),
+            };
+            var stack = new StackPanel { Children = { titleTb, metaTb } };
+            Grid.SetColumn(stack, 1);
+            rowGrid.Children.Add(stack);
+
             var row = new Border
             {
                 Background = Theme.Brush("Surface2"),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(9, 6, 9, 6),
+                Padding = new Thickness(8, 6, 9, 6),
                 Margin = new Thickness(0, 0, 0, 5),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Opacity = vm.IsDone ? 0.62 : 1,
-                Child = new StackPanel
-                {
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = vm.Text,
-                            FontSize = 12.5,
-                            FontWeight = FontWeights.Medium,
-                            Foreground = Theme.Brush("TextBody"),
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                        },
-                        new TextBlock
-                        {
-                            Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm") + " · " : "")
-                                   + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
-                            FontSize = 10.5,
-                            Foreground = Theme.Brush("TextFaint"),
-                            Margin = new Thickness(0, 2, 0, 0),
-                        },
-                    },
-                },
+                Child = rowGrid,
             };
             row.MouseLeftButtonUp += (_, e) =>
             {
+                if (e.OriginalSource is DependencyObject src && FindParent<CheckBox>(src) != null)
+                    return;
                 e.Handled = true;
                 OpenDetail(vm);
             };

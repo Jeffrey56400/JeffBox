@@ -37,6 +37,12 @@ public partial class MainWindow
 
     bool TryHandleDetailKey(KeyEventArgs e)
     {
+        if (MoveOverlay.Visibility == Visibility.Visible && e.Key == Key.Escape)
+        {
+            CloseMoveOverlay();
+            e.Handled = true;
+            return true;
+        }
         if (DetailOverlay.Visibility == Visibility.Visible && e.Key == Key.Escape)
         {
             CloseDetail();
@@ -59,6 +65,7 @@ public partial class MainWindow
         RemindTextTb.Text = Loc.Get("RemindText");
         RemindHintTb.Text = Loc.Get("RemindHint");
         PriorityLabelTb.Text = Loc.Get("PriorityLabel");
+        DetailRecurrenceLabelTb.Text = Loc.Get("Todo.RecurrenceLabel");
         DetailP0.Content = Loc.PriorityName(0);
         DetailP1.Content = Loc.PriorityName(1);
         DetailP2.Content = Loc.PriorityName(2);
@@ -99,7 +106,9 @@ public partial class MainWindow
         DueDatePicker.SelectedDate = vm.DueAt?.Date;
         HourCombo.SelectedIndex = vm.DueAt?.Hour ?? 9;
         MinCombo.SelectedIndex = vm.DueAt is { } d ? Math.Clamp((int)Math.Round(d.Minute / 5.0), 0, 11) : 0;
+        UpdateDetailRemindEnabled(vm.DueAt != null);
         SetPriorityRadio(vm.Priority);
+        if (_combosReady) DetailRecurrenceCombo.SelectedIndex = (int)vm.Recurrence;
 
         OverlaySubList.ItemsSource = vm.Children;
         SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {vm.Children.Count}";
@@ -127,11 +136,12 @@ public partial class MainWindow
 
     void CloseDetail()
     {
-        // 标题/详情是 LostFocus 触发更新：Esc、遮罩、✕ 都不会转移焦点，
+        // 标题/详情/子任务均是 LostFocus 触发更新：Esc、遮罩、✕ 都不会转移焦点，
         // 必须在这里强制写回数据源，否则最后一段编辑会丢
         DetailTitleBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
-        Save();
+        foreach (var tb in FindChildren<TextBox>(OverlaySubList))
+            tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         DetailOverlay.Visibility = Visibility.Collapsed;
         _detailVm = null;
     }
@@ -150,13 +160,33 @@ public partial class MainWindow
             int m = MinCombo.SelectedIndex >= 0 ? MinCombo.SelectedIndex * 5 : 0;
             due = dd.Date.AddHours(h).AddMinutes(m);
         }
+        else
+        {
+            _detailVm.Remind = false;
+        }
+        UpdateDetailRemindEnabled(due != null);
         _detailVm.DueAt = due;
+    }
+
+    void UpdateDetailRemindEnabled(bool hasDue)
+    {
+        RemindToggle.IsEnabled = hasDue;
+        RemindToggle.Opacity = hasDue ? 1.0 : 0.45;
+        RemindTextTb.Opacity = hasDue ? 1.0 : 0.55;
+        RemindHintTb.Opacity = hasDue ? 1.0 : 0.55;
     }
 
     void DetailP_Checked(object sender, RoutedEventArgs e)
     {
         if (_populatingDetail || _detailVm == null) return;
         _detailVm.Priority = CheckedPriority();
+    }
+
+    void DetailRecurrenceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_populatingDetail || !_combosReady || _detailVm == null) return;
+        if (DetailRecurrenceCombo.SelectedItem is not ComboBoxItem { Tag: TodoRecurrence r }) return;
+        _detailVm.Recurrence = r;
     }
 
     int CheckedPriority()
@@ -181,8 +211,9 @@ public partial class MainWindow
         // 详情浮层子任务 vs 创建卡子任务草稿，按归属分流
         if (_detailVm != null && _detailVm.Children.Contains(sub))
         {
-            RemoveVm(sub);
-            SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
+            DeleteWithUndo([sub]);
+            if (_detailVm != null)
+                SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
         }
         else if (_newSubs.Contains(sub))
         {
@@ -199,9 +230,9 @@ public partial class MainWindow
         e.Handled = true;
         var child = _detailVm.AddChild(new TodoItem { Text = text });
         Attach(child);
-        Save();
         AddSubtaskBox.Clear();
         SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
+        ApplyFilter();
         AddSubtaskBox.Focus();
     }
 
@@ -235,8 +266,7 @@ public partial class MainWindow
         }
         catch
         {
-            _tray?.ShowBalloonTip(2500, Loc.Get("ImportFailed"), ofd.FileName,
-                System.Windows.Forms.ToolTipIcon.Warning);
+            ShowTrayWarning($"{Loc.Get("ImportFailed")} · {ofd.FileName}");
         }
     }
 
@@ -268,13 +298,14 @@ public partial class MainWindow
         if (_detailVm is { } vm)
         {
             CloseDetail();
-            RemoveVm(vm);
+            DeleteWithUndo([vm]);
         }
     }
 
     void ClearDueBtn_Click(object sender, RoutedEventArgs e)
     {
         DueDatePicker.SelectedDate = null;
+        CommitDue();
         DueDatePicker.FocusField();
     }
 }

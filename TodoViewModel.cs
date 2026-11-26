@@ -1,11 +1,9 @@
-using System.IO;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Threading;
 using TodoApp.Models;
 using TodoApp.Services;
 
@@ -14,6 +12,7 @@ namespace TodoApp;
 /// <summary>
 /// 树形待办 ViewModel：子任务与父任务是同一个类型，可无限嵌套。
 /// Level/Parent 用于缩进与层级面包屑；数据变更通过 PropertyChanged + Mutated 冒泡通知窗口保存。
+/// 不再直接解码图片，图片解码与缓存由视图层 TodoPreviewLoader 按需异步完成。
 /// </summary>
 public partial class TodoViewModel : INotifyPropertyChanged
 {
@@ -33,6 +32,8 @@ public partial class TodoViewModel : INotifyPropertyChanged
     public Guid Id => Item.Id;
 
     public ObservableCollection<TodoViewModel> Children { get; }
+
+    readonly HashSet<TodoViewModel> _hookedChildren = new();
 
     /// <summary>结构性变化（增删子级等）需要保存时触发</summary>
     public event Action? Mutated;
@@ -59,10 +60,20 @@ public partial class TodoViewModel : INotifyPropertyChanged
 
     void Children_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.NewItems != null)
-            foreach (TodoViewModel c in e.NewItems) HookChild(c);
-        if (e.OldItems != null)
-            foreach (TodoViewModel c in e.OldItems) UnhookChild(c);
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            foreach (var old in _hookedChildren.ToList())
+                UnhookChild(old);
+            foreach (var c in Children)
+                HookChild(c);
+        }
+        else if (e.Action != NotifyCollectionChangedAction.Move)
+        {
+            if (e.OldItems != null)
+                foreach (TodoViewModel c in e.OldItems) UnhookChild(c);
+            if (e.NewItems != null)
+                foreach (TodoViewModel c in e.NewItems) HookChild(c);
+        }
         // 关键：把 VM 树同步回数据模型，否则保存/重启后子任务丢失或复活
         Item.Children = Children.Select(c => c.Item).ToList();
         OnPropertyChanged(nameof(HasSubs));
@@ -72,9 +83,17 @@ public partial class TodoViewModel : INotifyPropertyChanged
         Mutated?.Invoke();
     }
 
-    void HookChild(TodoViewModel child) => child.PropertyChanged += Child_PropertyChanged;
+    void HookChild(TodoViewModel child)
+    {
+        if (_hookedChildren.Add(child))
+            child.PropertyChanged += Child_PropertyChanged;
+    }
 
-    void UnhookChild(TodoViewModel child) => child.PropertyChanged -= Child_PropertyChanged;
+    void UnhookChild(TodoViewModel child)
+    {
+        if (_hookedChildren.Remove(child))
+            child.PropertyChanged -= Child_PropertyChanged;
+    }
 
     void Child_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -121,7 +140,22 @@ public partial class TodoViewModel : INotifyPropertyChanged
         set
         {
             var v = value?.Trim() ?? "";
-            if (v.Length == 0 || Item.Text == v) return; // 不允许置空标题
+            if (v.Length == 0)
+            {
+                // 不允许置空标题，但通知 UI 恢复为原值（同步触发供单测，异步回写供 LostFocus Binding）
+                OnPropertyChanged();
+                SynchronizationContext.Current?.Post(_ => OnPropertyChanged(nameof(Text)), null);
+                return;
+            }
+            if (Item.Text == v)
+            {
+                if (value != v)
+                {
+                    OnPropertyChanged();
+                    SynchronizationContext.Current?.Post(_ => OnPropertyChanged(nameof(Text)), null);
+                }
+                return;
+            }
             Item.Text = v;
             OnPropertyChanged();
             OnPropertyChanged(nameof(PreviewMeta));
@@ -136,48 +170,31 @@ public partial class TodoViewModel : INotifyPropertyChanged
             if (Item.Details != value)
             {
                 Item.Details = value;
-                _firstImage = null;
+                _firstImageParsed = false;
+                _firstImageName = null;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(PreviewDetails));
                 OnPropertyChanged(nameof(PreviewMeta));
-                OnPropertyChanged(nameof(FirstImage));
+                OnPropertyChanged(nameof(FirstImageName));
             }
         }
     }
 
-    /// <summary>详情中第一张附件图片（悬停预览弹窗显示用），代码加载确保渲染，无图返回 null</summary>
-    ImageSource? _firstImage;
+    /// <summary>详情中第一张附件文件名（仅解析名称，图片解码交给视图层按需异步执行）</summary>
+    string? _firstImageName;
+    bool _firstImageParsed;
 
-    public ImageSource? FirstImage
+    public string? FirstImageName
     {
         get
         {
-            if (_firstImage == null)
-                _firstImage = LoadFirstImage();
-            return _firstImage;
-        }
-    }
-
-    ImageSource? LoadFirstImage()
-    {
-        var m = FirstImageRef().Match(Item.Details ?? "");
-        if (!m.Success) return null;
-        var p = Attachments.GetPath(Id, m.Groups[1].Value);
-        if (p == null) return null;
-        try
-        {
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 300;
-            bmp.UriSource = new Uri(p);
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch
-        {
-            return null;
+            if (!_firstImageParsed)
+            {
+                var m = FirstImageRef().Match(Item.Details ?? "");
+                _firstImageName = m.Success ? m.Groups[1].Value : null;
+                _firstImageParsed = true;
+            }
+            return _firstImageName;
         }
     }
 
@@ -222,6 +239,26 @@ public partial class TodoViewModel : INotifyPropertyChanged
         set { if (Item.Remind != value) { Item.Remind = value; OnPropertyChanged(); OnPropertyChanged(nameof(PreviewMeta)); } }
     }
 
+    public TodoRecurrence Recurrence
+    {
+        get => Item.Recurrence;
+        set
+        {
+            if (Item.Recurrence != value)
+            {
+                Item.Recurrence = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasRecurrence));
+                OnPropertyChanged(nameof(RecurrenceText));
+                OnPropertyChanged(nameof(PreviewMeta));
+            }
+        }
+    }
+
+    public bool HasRecurrence => Item.Recurrence != TodoRecurrence.None;
+
+    public string RecurrenceText => TodoQuery.RecurrenceLabel(Item.Recurrence);
+
     // ---------- 派生文案 ----------
 
     public bool HasSubs => Children.Count > 0;
@@ -254,29 +291,26 @@ public partial class TodoViewModel : INotifyPropertyChanged
     string _dueTextSnapshot = "";
     bool _overdueSnapshot;
 
-    /// <summary>定时刷新相对文案（跨零点、到点变红）——递归刷新全树</summary>
+    /// <summary>定时刷新当前节点相对文案（跨零点、到点变红）——仅刷新自身，避免与外部 Flatten 叠成 O(N²)</summary>
     public void RefreshDue()
     {
-        foreach (var vm in Flatten())
-        {
-            if (vm._dueTextSnapshot != vm.DueText) { vm._dueTextSnapshot = vm.DueText; vm.OnPropertyChanged(nameof(DueText)); }
-            if (vm._overdueSnapshot != vm.IsOverdue) { vm._overdueSnapshot = vm.IsOverdue; vm.OnPropertyChanged(nameof(IsOverdue)); }
-        }
+        if (_dueTextSnapshot != DueText) { _dueTextSnapshot = DueText; OnPropertyChanged(nameof(DueText)); }
+        if (_overdueSnapshot != IsOverdue) { _overdueSnapshot = IsOverdue; OnPropertyChanged(nameof(IsOverdue)); }
     }
 
-    /// <summary>语言切换后刷新本地化派生文案——递归刷新全树</summary>
+    /// <summary>语言切换后刷新本地化派生文案——保留图片缓存不清理</summary>
     public void RefreshLocale()
     {
         foreach (var vm in Flatten())
         {
             vm._dueTextSnapshot = "";
-            vm._firstImage = null;
             vm.OnPropertyChanged(nameof(DueText));
             vm.OnPropertyChanged(nameof(SubProgress));
             vm.OnPropertyChanged(nameof(PreviewDetails));
             vm.OnPropertyChanged(nameof(PreviewMeta));
             vm.OnPropertyChanged(nameof(ChevronTip));
-            vm.OnPropertyChanged(nameof(FirstImage));
+            vm.OnPropertyChanged(nameof(RecurrenceText));
+            vm.OnPropertyChanged(nameof(CreatedText));
         }
     }
 
@@ -284,7 +318,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
     {
         get
         {
-            // 摘要里去掉图片语法（图片由 FirstImage 单独显示）和多余空行
+            // 摘要里去掉图片语法（图片由悬停预览单独显示）和多余空行
             var text = ImageLineRef().Replace(Details ?? "", "");
             text = Regex.Replace(text, @"\n{2,}", "\n").Trim();
             return text.Length == 0 ? Loc.Get("NoDetails") : text;
@@ -298,6 +332,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             var parts = new List<string>();
             if (Priority > 0) parts.Add(Loc.F("MetaPriorityFmt", Loc.PriorityName(Priority)));
             if (Item.DueAt is { }) parts.Add(Loc.F("MetaDueFmt", DueText));
+            if (HasRecurrence) parts.Add(RecurrenceText);
             if (HasSubs) parts.Add(SubProgress);
             if (Remind) parts.Add(Loc.Get("MetaRemindOn"));
             var imgs = ImageRef().Matches(Details).Count;

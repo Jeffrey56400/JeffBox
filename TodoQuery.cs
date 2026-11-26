@@ -1,0 +1,252 @@
+using TodoApp.Models;
+using TodoApp.Services;
+
+namespace TodoApp;
+
+public enum TodoStatusFilter
+{
+    All = 0,
+    Active = 1,
+    Done = 2,
+}
+
+public enum TodoQuickFilter
+{
+    None = 0,
+    Today = 1,
+    Overdue = 2,
+}
+
+public enum TodoSortMode
+{
+    Manual = 0,
+    Priority = 1,
+    DueAt = 2,
+    CreatedAt = 3,
+}
+
+public sealed record TodoQueryOptions(
+    TodoStatusFilter Status = TodoStatusFilter.All,
+    TodoQuickFilter Quick = TodoQuickFilter.None,
+    string? Search = null,
+    TodoSortMode Sort = TodoSortMode.Manual);
+
+public readonly record struct TodoStatusCounts(int All, int Active, int Done, int RootTotal, int RootDone);
+
+/// <summary>
+/// 纯业务查询/排序/统计/重复周期逻辑（无任何 WPF UI 依赖，可直接单元测试）。
+/// </summary>
+public static class TodoQuery
+{
+    public static bool MatchesNode(TodoItem item, TodoQueryOptions options, DateTime now)
+    {
+        if (options.Status == TodoStatusFilter.Active && item.IsDone) return false;
+        if (options.Status == TodoStatusFilter.Done && !item.IsDone) return false;
+
+        switch (options.Quick)
+        {
+            case TodoQuickFilter.Today:
+                if (item.DueAt is not DateTime td || td.Date != now.Date) return false;
+                break;
+            case TodoQuickFilter.Overdue:
+                if (item.IsDone || item.DueAt is not DateTime od || od >= now) return false;
+                break;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.Search))
+        {
+            var q = options.Search.Trim();
+            bool hitText = item.Text?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false;
+            bool hitDetails = item.Details?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false;
+            if (!hitText && !hitDetails) return false;
+        }
+
+        return true;
+    }
+
+    public static bool TreeMatches(TodoItem item, TodoQueryOptions options, DateTime now)
+    {
+        if (MatchesNode(item, options, now)) return true;
+        foreach (var c in item.Children)
+        {
+            if (TreeMatches(c, options, now)) return true;
+        }
+        return false;
+    }
+
+    public static List<TodoItem> Apply(IEnumerable<TodoItem> roots, TodoQueryOptions options, DateTime now) =>
+        Apply(roots, static item => item, options, now);
+
+    public static List<T> Apply<T>(IEnumerable<T> roots, Func<T, TodoItem> itemOf, TodoQueryOptions options, DateTime now)
+    {
+        var matched = new List<(T Row, TodoItem Item, int Index)>();
+        int idx = 0;
+        foreach (var row in roots)
+        {
+            var item = itemOf(row);
+            if (TreeMatches(item, options, now))
+                matched.Add((row, item, idx));
+            idx++;
+        }
+
+        if (options.Sort != TodoSortMode.Manual && matched.Count > 1)
+        {
+            matched.Sort((a, b) => CompareItems(a.Item, a.Index, b.Item, b.Index, options.Sort));
+        }
+
+        var result = new List<T>(matched.Count);
+        foreach (var entry in matched)
+            result.Add(entry.Row);
+        return result;
+    }
+
+    static int CompareItems(TodoItem a, int idxA, TodoItem b, int idxB, TodoSortMode sort)
+    {
+        int cmp;
+        switch (sort)
+        {
+            case TodoSortMode.Priority:
+                cmp = b.Priority.CompareTo(a.Priority);
+                if (cmp != 0) return cmp;
+                cmp = (a.DueAt ?? DateTime.MaxValue).CompareTo(b.DueAt ?? DateTime.MaxValue);
+                if (cmp != 0) return cmp;
+                break;
+            case TodoSortMode.DueAt:
+                cmp = (a.DueAt ?? DateTime.MaxValue).CompareTo(b.DueAt ?? DateTime.MaxValue);
+                if (cmp != 0) return cmp;
+                cmp = b.Priority.CompareTo(a.Priority);
+                if (cmp != 0) return cmp;
+                break;
+            case TodoSortMode.CreatedAt:
+                cmp = b.CreatedAt.CompareTo(a.CreatedAt);
+                if (cmp != 0) return cmp;
+                break;
+        }
+        return idxA.CompareTo(idxB);
+    }
+
+    /// <summary>统计与当前筛选/搜索口径完全一致的各状态数量及根完成度</summary>
+    public static TodoStatusCounts CountStats<T>(
+        IEnumerable<T> roots,
+        Func<T, TodoItem> itemOf,
+        TodoQuickFilter quick,
+        string? search,
+        DateTime now)
+    {
+        var optAll = new TodoQueryOptions(TodoStatusFilter.All, quick, search);
+        var optActive = new TodoQueryOptions(TodoStatusFilter.Active, quick, search);
+        var optDone = new TodoQueryOptions(TodoStatusFilter.Done, quick, search);
+
+        int all = 0, active = 0, done = 0, rootTotal = 0, rootDone = 0;
+        foreach (var row in roots)
+        {
+            var item = itemOf(row);
+            rootTotal++;
+            if (item.IsDone) rootDone++;
+            if (TreeMatches(item, optAll, now)) all++;
+            if (TreeMatches(item, optActive, now)) active++;
+            if (TreeMatches(item, optDone, now)) done++;
+        }
+        return new TodoStatusCounts(all, active, done, rootTotal, rootDone);
+    }
+
+    public static TodoStatusCounts CountStats(
+        IEnumerable<TodoItem> roots,
+        TodoQuickFilter quick,
+        string? search,
+        DateTime now) => CountStats(roots, static item => item, quick, search, now);
+
+    /// <summary>计算重复待办的下一期截止时间</summary>
+    public static DateTime ComputeNextDue(DateTime? currentDue, TodoRecurrence recurrence, DateTime today)
+    {
+        var baseDay = today.Date;
+        var anchor = currentDue ?? baseDay.AddHours(9);
+        var time = anchor.TimeOfDay;
+
+        switch (recurrence)
+        {
+            case TodoRecurrence.Daily:
+            {
+                var next = anchor.AddDays(1);
+                return next.Date <= baseDay ? baseDay.AddDays(1).Add(time) : next;
+            }
+            case TodoRecurrence.Workdays:
+            {
+                var start = anchor.Date < baseDay ? baseDay : anchor.Date;
+                var next = start.AddDays(1).Add(time);
+                while (next.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                    next = next.AddDays(1);
+                return next;
+            }
+            case TodoRecurrence.Weekly:
+            {
+                int k = 1;
+                DateTime next;
+                do
+                {
+                    next = anchor.AddDays(7 * k++);
+                }
+                while (next.Date <= baseDay);
+                return next;
+            }
+            case TodoRecurrence.Monthly:
+            {
+                int k = 1;
+                DateTime next;
+                do
+                {
+                    next = anchor.AddMonths(k++);
+                }
+                while (next.Date <= baseDay);
+                return next;
+            }
+            default:
+                return anchor;
+        }
+    }
+
+    /// <summary>生成下一期未完成待办（保留文本、详情、优先级、提醒与子任务结构）</summary>
+    public static TodoItem CreateNextOccurrence(TodoItem completed, DateTime today)
+    {
+        return new TodoItem
+        {
+            Id = Guid.NewGuid(),
+            Text = completed.Text,
+            Details = completed.Details,
+            IsDone = false,
+            Priority = completed.Priority,
+            DueAt = ComputeNextDue(completed.DueAt, completed.Recurrence, today),
+            Remind = completed.Remind,
+            Recurrence = completed.Recurrence,
+            RecurrenceSpawned = false,
+            CreatedAt = DateTime.Now,
+            CompletedAt = null,
+            Children = completed.Children.Select(CloneSubtaskReset).ToList(),
+        };
+    }
+
+    static TodoItem CloneSubtaskReset(TodoItem src) => new()
+    {
+        Id = Guid.NewGuid(),
+        Text = src.Text,
+        Details = src.Details,
+        IsDone = false,
+        Priority = src.Priority,
+        DueAt = null,
+        Remind = false,
+        Recurrence = TodoRecurrence.None,
+        RecurrenceSpawned = false,
+        CreatedAt = DateTime.Now,
+        CompletedAt = null,
+        Children = src.Children.Select(CloneSubtaskReset).ToList(),
+    };
+
+    public static string RecurrenceLabel(TodoRecurrence recurrence) => recurrence switch
+    {
+        TodoRecurrence.Daily => Loc.Get("Todo.RecurrenceDaily"),
+        TodoRecurrence.Workdays => Loc.Get("Todo.RecurrenceWorkdays"),
+        TodoRecurrence.Weekly => Loc.Get("Todo.RecurrenceWeekly"),
+        TodoRecurrence.Monthly => Loc.Get("Todo.RecurrenceMonthly"),
+        _ => Loc.Get("Todo.RecurrenceNone"),
+    };
+}
