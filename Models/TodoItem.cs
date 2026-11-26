@@ -45,6 +45,10 @@ public class TodoItem
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RecurrenceSpawned { get; set; }
 
+    /// <summary>子任务是否处于收起状态（默认 false=展开，向后兼容缺省 JSON 字段）</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCollapsed { get; set; }
+
     /// <summary>旧版数据，加载迁移后置 null（序列化时忽略）</summary>
     public List<SubTask>? SubTasks { get; set; }
 }

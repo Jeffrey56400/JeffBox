@@ -73,12 +73,18 @@ public partial class MainWindow
 
     // 右键「移到…」目标选择器
     TodoViewModel? _moveSourceVm;
+    bool _addingSubtaskPrompt;
 
     void InitTodo()
     {
         ListItems.ItemsSource = _view;
         _all.CollectionChanged += (_, _) => UpdateStats();
         _undoTimer.Tick += (_, _) => CommitPendingUndo();
+        Services.Theme.Changed += _ =>
+        {
+            if (_ready && _calMode)
+                BuildCalendar();
+        };
     }
 
     void InitTodoInputsAndTimers()
@@ -123,12 +129,43 @@ public partial class MainWindow
         }
 
         MarkInitialOverdueReminders();
+        RestoreTodoViewState();
 
         _ready = true;
-        ApplyFilter();
+        if (_settings.TodoCalendarView)
+            SetCalendarMode(true, save: false);
+        else
+            ApplyFilter();
         StartReminderTimer();
         if (!TodoStorage.LastLoadFailed)
             Attachments.CleanupOrphans(_all.Select(v => v.Item));
+    }
+
+    void RestoreTodoViewState()
+    {
+        var (status, quick) = TodoQuery.ParseTodoFilter(_settings.TodoFilter);
+        _filter = status;
+        _quickFilter = quick;
+        _sortMode = TodoQuery.ParseTodoSort(_settings.TodoSort);
+
+        FilterAll.IsChecked = status == TodoStatusFilter.All;
+        FilterActive.IsChecked = status == TodoStatusFilter.Active;
+        FilterDone.IsChecked = status == TodoStatusFilter.Done;
+        QuickTodayBtn.IsChecked = quick == TodoQuickFilter.Today;
+        QuickOverdueBtn.IsChecked = quick == TodoQuickFilter.Overdue;
+
+        var prevCombos = _combosReady;
+        _combosReady = false;
+        SortCombo.SelectedIndex = (int)_sortMode;
+        _combosReady = prevCombos;
+    }
+
+    void SaveTodoFilterAndSort()
+    {
+        if (!_ready || _saveSuppressedByRestore) return;
+        _settings.TodoFilter = TodoQuery.FormatTodoFilter(_filter, _quickFilter);
+        _settings.TodoSort = TodoQuery.FormatTodoSort(_sortMode);
+        _settings.Save();
     }
 
     /// <summary>供 shell OnClosed 调用：提交挂起删除的附件并同步刷出待办保存</summary>
@@ -204,7 +241,7 @@ public partial class MainWindow
             {
                 if (!string.IsNullOrEmpty(SearchBox.Text))
                     SearchBox.Clear();
-                else
+                else if (!TryCollapseOpenTodoDropdownOrNewDetails())
                     FocusTodoListOrInput();
                 e.Handled = true;
                 return true;
@@ -216,6 +253,20 @@ public partial class MainWindow
                 return true;
             }
             return false;
+        }
+
+        if (e.Key == Key.Escape && TryCollapseOpenTodoDropdownOrNewDetails())
+        {
+            e.Handled = true;
+            return true;
+        }
+
+        if (ReferenceEquals(Keyboard.FocusedElement, InputBox) &&
+            e.Key == Key.Down && !_calMode && _view.Count > 0)
+        {
+            SelectAndFocusTodoIndex(0);
+            e.Handled = true;
+            return true;
         }
 
         if (_calMode) return false;
@@ -288,6 +339,112 @@ public partial class MainWindow
             InputBox.Focus();
     }
 
+    bool TryCollapseOpenTodoDropdownOrNewDetails()
+    {
+        if (SortCombo.IsDropDownOpen) { SortCombo.IsDropDownOpen = false; SortCombo.Focus(); return true; }
+        if (NewHourCombo.IsDropDownOpen) { NewHourCombo.IsDropDownOpen = false; NewHourCombo.Focus(); return true; }
+        if (NewMinCombo.IsDropDownOpen) { NewMinCombo.IsDropDownOpen = false; NewMinCombo.Focus(); return true; }
+        if (NewRecurrenceCombo.IsDropDownOpen) { NewRecurrenceCombo.IsDropDownOpen = false; NewRecurrenceCombo.Focus(); return true; }
+        if (NewDatePicker.FindName("CalPopup") is Popup { IsOpen: true } calPopup)
+        {
+            calPopup.IsOpen = false;
+            NewDatePicker.FocusField();
+            return true;
+        }
+        if (NewDetailsPanel.Visibility == Visibility.Visible)
+        {
+            CollapseNewDetailsPanel();
+            return true;
+        }
+        return false;
+    }
+
+    void CollapseNewDetailsPanel()
+    {
+        NewDetailsPanel.Visibility = Visibility.Collapsed;
+        DetailsToggleBtn.Content = Loc.Get("More");
+        InputBox.Focus();
+    }
+
+    TodoViewModel? FindVmById(Guid id)
+    {
+        foreach (var root in _all)
+            foreach (var node in root.Flatten())
+                if (node.Id == id)
+                    return node;
+        return null;
+    }
+
+    void FocusTaskItem(Guid todoId)
+    {
+        if (_calMode)
+        {
+            foreach (var cb in FindChildren<CheckBox>(CalTaskList))
+            {
+                if (cb.Tag is Guid id && id == todoId)
+                {
+                    cb.Focus();
+                    return;
+                }
+            }
+            CalTodayBtn.Focus();
+            return;
+        }
+
+        for (int i = 0; i < _view.Count; i++)
+        {
+            var root = _view[i];
+            if (root.Id == todoId)
+            {
+                SelectAndFocusTodoIndex(i);
+                return;
+            }
+            foreach (var node in root.Flatten())
+            {
+                if (node.Id == todoId)
+                {
+                    FocusSubtaskInRootContainer(i, root, todoId);
+                    return;
+                }
+            }
+        }
+    }
+
+    void FocusSubtaskInRootContainer(int rootIdx, TodoViewModel root, Guid todoId)
+    {
+        ListItems.SelectedIndex = rootIdx;
+        ListItems.ScrollIntoView(root);
+        if (ListItems.ItemContainerGenerator.ContainerFromIndex(rootIdx) is ListBoxItem lbi)
+        {
+            FocusTargetInsideContainer(lbi, todoId);
+        }
+        else
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (rootIdx >= 0 && rootIdx < _view.Count && ReferenceEquals(_view[rootIdx], root))
+                {
+                    ListItems.ScrollIntoView(root);
+                    if (ListItems.ItemContainerGenerator.ContainerFromIndex(rootIdx) is ListBoxItem delayed)
+                        FocusTargetInsideContainer(delayed, todoId);
+                }
+            }, DispatcherPriority.Loaded);
+        }
+    }
+
+    static void FocusTargetInsideContainer(ListBoxItem lbi, Guid todoId)
+    {
+        foreach (var cb in FindChildren<CheckBox>(lbi))
+        {
+            if (cb.DataContext is TodoViewModel vm && vm.Id == todoId && cb.IsVisible && cb.Focusable)
+            {
+                cb.Focus();
+                return;
+            }
+        }
+        lbi.Focus();
+    }
+
     void SelectAndFocusTodoIndex(int idx)
     {
         if (idx < 0 || idx >= _view.Count) return;
@@ -335,6 +492,7 @@ public partial class MainWindow
         DetailsToggleBtn.Content = Loc.Get(NewDetailsPanel.Visibility == Visibility.Visible ? "Collapse" : "More");
         PriorityBtn.ToolTip = Loc.Get("PriorityTooltip");
         PriorityLabel.Text = Loc.PriorityName(_newPriority);
+        UpdatePriorityButtonAutomationName();
 
         SearchHintTb.Text = Loc.Get("Todo.SearchPlaceholder");
         QuickTodayBtn.Content = Loc.Get("Todo.QuickToday");
@@ -439,12 +597,18 @@ public partial class MainWindow
                     SpawnNextOccurrence(vm);
                 ScheduleTodoSave();
                 ApplyFilter();
+                RescheduleReminderTimer();
                 break;
             case nameof(TodoViewModel.DueAt):
             case nameof(TodoViewModel.Remind):
                 _notified.Remove(vm.Id); // 设置变化后允许将来再次提醒
                 ScheduleTodoSave();
                 ApplyFilter();
+                RescheduleReminderTimer();
+                break;
+            case nameof(TodoViewModel.IsExpanded):
+                ScheduleTodoSave(refreshCalendar: false);
+                UpdateToggleAllBtn();
                 break;
             case nameof(TodoViewModel.Text):
             case nameof(TodoViewModel.Details):
@@ -464,7 +628,11 @@ public partial class MainWindow
         }
     }
 
-    void Vm_Mutated() => ScheduleTodoSave();
+    void Vm_Mutated()
+    {
+        ScheduleTodoSave();
+        RescheduleReminderTimer();
+    }
 
     void SpawnNextOccurrence(TodoViewModel completedVm)
     {
@@ -546,6 +714,7 @@ public partial class MainWindow
         _all.Insert(0, vm);
         ApplyFilter();
         ScheduleTodoSave();
+        RescheduleReminderTimer();
 
         // 重置创建卡（保留已收编的附件），下次创建用全新草稿目录
         _newDraftId = Guid.NewGuid();
@@ -584,9 +753,7 @@ public partial class MainWindow
         if (NewDetailsPanel.Visibility == Visibility.Visible)
         {
             // 收起只隐藏面板，保留已填内容（未提交的草稿附件由下次启动的孤儿清理兜底）
-            NewDetailsPanel.Visibility = Visibility.Collapsed;
-            DetailsToggleBtn.Content = Loc.Get("More");
-            InputBox.Focus();
+            CollapseNewDetailsPanel();
         }
         else
         {
@@ -614,6 +781,7 @@ public partial class MainWindow
         _newPriority = p;
         PriorityDot.Fill = BrushOf(Priorities[p].Color);
         PriorityLabel.Text = Loc.PriorityName(p);
+        UpdatePriorityButtonAutomationName();
     }
 
     void NewDatePicker_DatePicked() => UpdateNewRemindEnabled();
@@ -692,7 +860,12 @@ public partial class MainWindow
         _newPriority = (_newPriority + 1) % Priorities.Length;
         PriorityDot.Fill = BrushOf(Priorities[_newPriority].Color);
         PriorityLabel.Text = Loc.PriorityName(_newPriority);
+        UpdatePriorityButtonAutomationName();
     }
+
+    void UpdatePriorityButtonAutomationName() =>
+        System.Windows.Automation.AutomationProperties.SetName(
+            PriorityBtn, $"{Loc.Get("PriorityLabel")}: {Loc.PriorityName(_newPriority)}");
 
     // ---------- 卡片：悬停预览 + 点击详情 + 子级展开 ----------
 
@@ -754,14 +927,22 @@ public partial class MainWindow
         }
     }
 
+    void ReplacePreviewCts(CancellationTokenSource? next)
+    {
+        var old = _previewCts;
+        _previewCts = next;
+        old?.Cancel();
+        old?.Dispose();
+    }
+
     void OpenPreview()
     {
         if (_hoverCard == null || !_hoverCard.IsVisible || _hoverCard.DataContext is not TodoViewModel vm)
             return;
 
-        _previewCts?.Cancel();
-        _previewCts = new CancellationTokenSource();
-        var ct = _previewCts.Token;
+        var cts = new CancellationTokenSource();
+        ReplacePreviewCts(cts);
+        var ct = cts.Token;
 
         PreviewPopupCard.DataContext = vm;
         PreviewPopup.PlacementTarget = _hoverCard;
@@ -785,21 +966,30 @@ public partial class MainWindow
 
     async Task LoadHoverPreviewImageAsync(TodoViewModel vm, string imgName, CancellationToken ct)
     {
-        var bmp = await _previewLoader.LoadAsync(vm.Id, imgName, ct);
-        if (ct.IsCancellationRequested || bmp == null) return;
-        await Dispatcher.InvokeAsync(() =>
+        try
         {
-            if (ct.IsCancellationRequested || !PreviewPopup.IsOpen || !ReferenceEquals(PreviewPopupCard.DataContext, vm))
-                return;
-            PreviewImage.Source = bmp;
-            PreviewImageWrap.Visibility = Visibility.Visible;
-        });
+            var bmp = await _previewLoader.LoadAsync(vm.Id, imgName, ct);
+            if (ct.IsCancellationRequested || bmp == null) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || !PreviewPopup.IsOpen || !ReferenceEquals(PreviewPopupCard.DataContext, vm))
+                    return;
+                PreviewImage.Source = bmp;
+                PreviewImageWrap.Visibility = Visibility.Visible;
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Todo.Preview", "Failed loading hover preview image", ex);
+        }
     }
 
     void ClosePreview()
     {
-        _previewCts?.Cancel();
-        _previewCts = null;
+        ReplacePreviewCts(null);
         if (PreviewPopup != null)
             PreviewPopup.IsOpen = false;
     }
@@ -970,6 +1160,7 @@ public partial class MainWindow
         {
             _sortMode = TodoSortMode.Manual;
             if (_combosReady) SortCombo.SelectedIndex = 0;
+            SaveTodoFilterAndSort();
         }
 
         ApplyFilter();
@@ -995,7 +1186,17 @@ public partial class MainWindow
         menu.Items.Add(miToggle);
 
         var miAddSub = new MenuItem { Header = Loc.Get("Todo.CtxAddSubtask") };
-        miAddSub.Click += async (_, _) => await PromptAddSubtaskAsync(vm);
+        miAddSub.Click += async (_, _) =>
+        {
+            try
+            {
+                await PromptAddSubtaskAsync(vm);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Todo.AddSubtask", ex);
+            }
+        };
         menu.Items.Add(miAddSub);
 
         menu.Items.Add(new Separator());
@@ -1067,16 +1268,31 @@ public partial class MainWindow
 
     async Task PromptAddSubtaskAsync(TodoViewModel parent)
     {
-        var text = await Views.ThemeDialog.PromptAsync(
-            Loc.Get("Todo.AddSubPromptTitle"),
-            Loc.Get("Todo.AddSubPromptMsg"));
-        if (string.IsNullOrWhiteSpace(text)) return;
+        if (_addingSubtaskPrompt) return;
+        _addingSubtaskPrompt = true;
+        try
+        {
+            var parentId = parent.Id;
+            var text = await Views.ThemeDialog.PromptAsync(
+                Loc.Get("Todo.AddSubPromptTitle"),
+                Loc.Get("Todo.AddSubPromptMsg"));
+            if (string.IsNullOrWhiteSpace(text) || _saveSuppressedByRestore) return;
 
-        var child = parent.AddChild(new TodoItem { Text = text.Trim() });
-        Attach(child);
-        parent.IsExpanded = true;
-        ApplyFilter();
-        ScheduleTodoSave();
+            var liveParent = FindVmById(parentId);
+            if (liveParent == null) return;
+
+            var child = liveParent.AddChild(new TodoItem { Text = text.Trim() });
+            Attach(child);
+            liveParent.IsExpanded = true;
+            if (_detailVm != null && ReferenceEquals(_detailVm, liveParent))
+                SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {liveParent.Children.Count}";
+            ApplyFilter();
+            ScheduleTodoSave();
+        }
+        finally
+        {
+            _addingSubtaskPrompt = false;
+        }
     }
 
     void OpenMoveOverlay(TodoViewModel source)
@@ -1100,8 +1316,11 @@ public partial class MainWindow
 
     void CloseMoveOverlay()
     {
+        var sourceId = _moveSourceVm?.Id;
         MoveOverlay.Visibility = Visibility.Collapsed;
         _moveSourceVm = null;
+        if (sourceId is Guid id)
+            FocusTaskItem(id);
     }
 
     void MoveMask_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => CloseMoveOverlay();
@@ -1172,8 +1391,13 @@ public partial class MainWindow
         btn.Click += (_, _) =>
         {
             var src = _moveSourceVm;
-            CloseMoveOverlay();
-            if (src != null) MoveTaskTo(src, targetParent);
+            MoveOverlay.Visibility = Visibility.Collapsed;
+            _moveSourceVm = null;
+            if (src != null)
+            {
+                MoveTaskTo(src, targetParent);
+                FocusTaskItem(src.Id);
+            }
         };
         return btn;
     }
@@ -1262,6 +1486,9 @@ public partial class MainWindow
         if (targets.Count == 0) return;
         if (_pendingUndo != null) CommitPendingUndo();
 
+        bool restoreListFocus = IsFocusOnTodoList(Keyboard.FocusedElement as DependencyObject);
+        int preferredViewIdx = ListItems.SelectedIndex;
+
         var entries = new List<DeletedEntry>(targets.Count);
         foreach (var vm in targets)
         {
@@ -1293,6 +1520,14 @@ public partial class MainWindow
         _pendingUndo = entries;
         ApplyFilter();
         ScheduleTodoSave();
+        RescheduleReminderTimer();
+        if (restoreListFocus && !_calMode)
+        {
+            if (_view.Count > 0)
+                SelectAndFocusTodoIndex(Math.Clamp(preferredViewIdx, 0, _view.Count - 1));
+            else
+                InputBox.Focus();
+        }
 
         UndoMsgTb.Text = entries.Count == 1
             ? Loc.F("Todo.DeletedFmt", entries[0].Vm.Text)
@@ -1335,6 +1570,7 @@ public partial class MainWindow
 
         ApplyFilter();
         ScheduleTodoSave();
+        RescheduleReminderTimer();
     }
 
     void CommitPendingUndo()
@@ -1363,6 +1599,7 @@ public partial class MainWindow
                 : sender == FilterDone ? TodoStatusFilter.Done
                 : TodoStatusFilter.All;
         ApplyFilter();
+        SaveTodoFilterAndSort();
     }
 
     void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1392,7 +1629,11 @@ public partial class MainWindow
             if (_quickFilter != TodoQuickFilter.Today) return;
             _quickFilter = TodoQuickFilter.None;
         }
-        if (_ready) ApplyFilter();
+        if (_ready)
+        {
+            ApplyFilter();
+            SaveTodoFilterAndSort();
+        }
     }
 
     void QuickOverdueBtn_Changed(object sender, RoutedEventArgs e)
@@ -1408,7 +1649,11 @@ public partial class MainWindow
             if (_quickFilter != TodoQuickFilter.Overdue) return;
             _quickFilter = TodoQuickFilter.None;
         }
-        if (_ready) ApplyFilter();
+        if (_ready)
+        {
+            ApplyFilter();
+            SaveTodoFilterAndSort();
+        }
     }
 
     void SortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1416,7 +1661,11 @@ public partial class MainWindow
         if (!_combosReady || SortCombo.SelectedItem is not ComboBoxItem { Tag: TodoSortMode mode }) return;
         if (_sortMode == mode) return;
         _sortMode = mode;
-        if (_ready) ApplyFilter();
+        if (_ready)
+        {
+            ApplyFilter();
+            SaveTodoFilterAndSort();
+        }
     }
 
     void ApplyFilter()
