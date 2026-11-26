@@ -57,9 +57,7 @@ public partial class MainWindow
     CancellationTokenSource? _previewCts;
     Border? _hoverCard;
 
-    // 防抖保存（待 services 合入 TodoStorage.ScheduleSave/Flush 后无缝切换）
-    readonly DispatcherTimer _saveDebounceTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
-    bool _savePending;
+    // 防抖保存（接入 Services.TodoStorage.ScheduleSave / Flush / CancelPendingSave）
     bool _saveSuppressedByRestore;
 
     // 删除后 5 秒撤销
@@ -80,11 +78,6 @@ public partial class MainWindow
     {
         ListItems.ItemsSource = _view;
         _all.CollectionChanged += (_, _) => UpdateStats();
-        _saveDebounceTimer.Tick += (_, _) =>
-        {
-            _saveDebounceTimer.Stop();
-            CommitTodoSaveNow();
-        };
         _undoTimer.Tick += (_, _) => CommitPendingUndo();
     }
 
@@ -143,9 +136,7 @@ public partial class MainWindow
     {
         if (_saveSuppressedByRestore) return;
         CommitPendingUndo();
-        _saveDebounceTimer.Stop();
-        if (_savePending)
-            CommitTodoSaveNow();
+        TodoStorage.Flush();
     }
 
     // 兼容 MainWindow.xaml.cs OnClosed 既有调用，待 shell 切换为 FlushTodoOnClose()
@@ -155,26 +146,16 @@ public partial class MainWindow
     public void CancelTodoPendingSave()
     {
         _saveSuppressedByRestore = true;
-        _saveDebounceTimer.Stop();
-        _savePending = false;
+        TodoStorage.CancelPendingSave();
         _undoTimer.Stop();
         _pendingUndo = null;
         if (UndoToast != null) UndoToast.Visibility = Visibility.Collapsed;
     }
 
-    void CommitTodoSaveNow()
-    {
-        if (_saveSuppressedByRestore) return;
-        _savePending = false;
-        TodoStorage.Save(_all.Select(v => v.Item));
-    }
-
     void ScheduleTodoSave(bool refreshCalendar = true)
     {
         if (_suppressSave || _saveSuppressedByRestore) return;
-        _savePending = true;
-        _saveDebounceTimer.Stop();
-        _saveDebounceTimer.Start();
+        TodoStorage.ScheduleSave(() => _all.Select(v => v.Item).ToList());
         if (refreshCalendar && _calMode)
             BuildCalendar();
     }
@@ -639,7 +620,7 @@ public partial class MainWindow
 
     void NewNoDueBtn_Click(object sender, RoutedEventArgs e)
     {
-        NewDatePicker.SelectedDate = null;
+        NewDatePicker.Clear();
         UpdateNewRemindEnabled();
         NewDatePicker.FocusField();
     }
@@ -1396,29 +1377,33 @@ public partial class MainWindow
         SearchBox.Focus();
     }
 
-    void QuickTodayBtn_Click(object sender, RoutedEventArgs e)
+    void QuickTodayBtn_Changed(object sender, RoutedEventArgs e)
     {
         if (QuickTodayBtn.IsChecked == true)
         {
-            QuickOverdueBtn.IsChecked = false;
             _quickFilter = TodoQuickFilter.Today;
+            if (QuickOverdueBtn.IsChecked == true)
+                QuickOverdueBtn.IsChecked = false;
         }
-        else if (_quickFilter == TodoQuickFilter.Today)
+        else
         {
+            if (_quickFilter != TodoQuickFilter.Today) return;
             _quickFilter = TodoQuickFilter.None;
         }
         if (_ready) ApplyFilter();
     }
 
-    void QuickOverdueBtn_Click(object sender, RoutedEventArgs e)
+    void QuickOverdueBtn_Changed(object sender, RoutedEventArgs e)
     {
         if (QuickOverdueBtn.IsChecked == true)
         {
-            QuickTodayBtn.IsChecked = false;
             _quickFilter = TodoQuickFilter.Overdue;
+            if (QuickTodayBtn.IsChecked == true)
+                QuickTodayBtn.IsChecked = false;
         }
-        else if (_quickFilter == TodoQuickFilter.Overdue)
+        else
         {
+            if (_quickFilter != TodoQuickFilter.Overdue) return;
             _quickFilter = TodoQuickFilter.None;
         }
         if (_ready) ApplyFilter();

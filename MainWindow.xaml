@@ -1431,9 +1431,9 @@
                         Visibility="Collapsed" Click="SearchClearBtn_Click" />
             </Grid>
             <ToggleButton x:Name="QuickTodayBtn" Grid.Column="2" Style="{StaticResource FilterChipToggle}"
-                          Content="今日" Click="QuickTodayBtn_Click" Height="32" />
+                          Content="今日" Checked="QuickTodayBtn_Changed" Unchecked="QuickTodayBtn_Changed" Height="32" />
             <ToggleButton x:Name="QuickOverdueBtn" Grid.Column="4" Style="{StaticResource FilterChipToggle}"
-                          Content="逾期" Click="QuickOverdueBtn_Click" Height="32" />
+                          Content="逾期" Checked="QuickOverdueBtn_Changed" Unchecked="QuickOverdueBtn_Changed" Height="32" />
             <ComboBox x:Name="SortCombo" Grid.Column="6" Style="{StaticResource FlatCombo}"
                       MinWidth="104" SelectionChanged="SortCombo_SelectionChanged" />
         </Grid>
@@ -1490,6 +1490,26 @@
                      VirtualizingPanel.ScrollUnit="Pixel"
                      ScrollViewer.ScrollChanged="ListItems_ScrollChanged"
                      SelectionChanged="ListItems_SelectionChanged">
+                <ListBox.Resources>
+                    <Style TargetType="ScrollViewer">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ScrollViewer">
+                                    <Grid Background="Transparent">
+                                        <ScrollContentPresenter CanContentScroll="{TemplateBinding CanContentScroll}" />
+                                        <ScrollBar Name="PART_VerticalScrollBar"
+                                                   HorizontalAlignment="Right" Orientation="Vertical"
+                                                   Value="{TemplateBinding VerticalOffset}"
+                                                   Maximum="{TemplateBinding ScrollableHeight}"
+                                                   ViewportSize="{TemplateBinding ViewportHeight}"
+                                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                                                   Style="{StaticResource SlimScrollBar}" />
+                                    </Grid>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.Resources>
                 <ListBox.ItemsPanel>
                     <ItemsPanelTemplate>
                         <VirtualizingStackPanel />

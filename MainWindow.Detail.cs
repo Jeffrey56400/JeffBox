@@ -304,8 +304,7 @@ public partial class MainWindow
 
     void ClearDueBtn_Click(object sender, RoutedEventArgs e)
     {
-        DueDatePicker.SelectedDate = null;
-        CommitDue();
+        DueDatePicker.Clear();
         DueDatePicker.FocusField();
     }
 }
