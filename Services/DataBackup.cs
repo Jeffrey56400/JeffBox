@@ -1,7 +1,12 @@
 using System.IO;
 using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
 
 namespace TodoApp.Services;
+
+/// <summary>备份恢复预校验结果</summary>
+public sealed record BackupValidationResult(bool IsValid, string? ErrorMessage = null, string? InvalidEntry = null);
 
 /// <summary>
 /// 全量数据备份：把 %APPDATA%\JeffBox 打包成 zip（todos / tools / settings / attachments），
@@ -9,39 +14,312 @@ namespace TodoApp.Services;
 /// </summary>
 public static class DataBackup
 {
-    /// <summary>把数据目录打包到 zipPath（已存在则覆盖）</summary>
+    const string PreimportPrefix = "JeffBox-preimport-";
+    const string PreimportPattern = "JeffBox-preimport-*.zip";
+    const int DefaultPreimportKeepCount = 3;
+    static long _preimportSeq;
+
+    /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
     public static void Export(string zipPath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
+
         var dir = AppPaths.DataDir;
-        if (File.Exists(zipPath)) File.Delete(zipPath);
-        ZipFile.CreateFromDirectory(dir, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
-    }
+        var dirFull = Path.GetFullPath(dir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var dirPrefix = dirFull + Path.DirectorySeparatorChar;
+        var zipFull = Path.GetFullPath(zipPath);
 
-    /// <summary>导出到临时目录（导入前对当前数据的安全副本）</summary>
-    public static string ExportToTemp()
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"JeffBox-preimport-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
-        Export(path);
-        return path;
-    }
+        if (string.Equals(zipFull, dirFull, StringComparison.OrdinalIgnoreCase) ||
+            zipFull.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Export path cannot be inside the JeffBox data directory.");
+        }
 
-    /// <summary>是否像本应用导出的备份（根层有 todos.json 或 tools.json）</summary>
-    public static bool LooksLikeBackup(string zipPath)
-    {
+        var parent = Path.GetDirectoryName(zipFull);
+        if (!string.IsNullOrEmpty(parent))
+            Directory.CreateDirectory(parent);
+
+        var tmpZip = Path.Combine(parent ?? Path.GetTempPath(), $".{Path.GetFileName(zipFull)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            using var zip = ZipFile.OpenRead(zipPath);
-            return zip.Entries.Any(e => e.FullName is "todos.json" or "tools.json");
+            using (var zip = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
+            {
+                if (Directory.Exists(dir))
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        var name = Path.GetFileName(file);
+                        if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "open_request.txt", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                        zip.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
+                    }
+                }
+            }
+
+            File.Move(tmpZip, zipFull, overwrite: true);
         }
         catch
         {
-            return false;
+            try
+            {
+                if (File.Exists(tmpZip)) File.Delete(tmpZip);
+            }
+            catch (Exception cleanupEx)
+            {
+                AppLog.Warn("DataBackup.Export", $"Failed deleting temp archive {tmpZip}", cleanupEx);
+            }
+            throw;
         }
     }
 
-    /// <summary>解压整包覆盖数据目录（导入即回滚到备份时刻；随后由调用方重启应用）</summary>
+    /// <summary>导出到临时目录（导入前对当前数据的安全副本，并自动清理仅保留最近 3 份）</summary>
+    public static string ExportToTemp() =>
+        ExportToTemp(Path.GetTempPath(), DefaultPreimportKeepCount);
+
+    internal static string ExportToTemp(string targetDir, int keepCount = DefaultPreimportKeepCount)
+    {
+        Directory.CreateDirectory(targetDir);
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+        var seq = Interlocked.Increment(ref _preimportSeq);
+        var path = Path.Combine(targetDir, $"{PreimportPrefix}{stamp}-{seq}.zip");
+        while (File.Exists(path))
+        {
+            seq = Interlocked.Increment(ref _preimportSeq);
+            path = Path.Combine(targetDir, $"{PreimportPrefix}{stamp}-{seq}.zip");
+        }
+
+        Export(path);
+        CleanupOldPreimports(targetDir, keepCount);
+        return path;
+    }
+
+    /// <summary>清理旧的 JeffBox-preimport-*.zip，按修改时间倒序保留最近 keepCount 个</summary>
+    public static void CleanupOldPreimports(int keepCount = DefaultPreimportKeepCount) =>
+        CleanupOldPreimports(Path.GetTempPath(), keepCount);
+
+    internal static void CleanupOldPreimports(string targetDir, int keepCount)
+    {
+        try
+        {
+            if (!Directory.Exists(targetDir)) return;
+            var keep = Math.Max(0, keepCount);
+            var files = new DirectoryInfo(targetDir)
+                .EnumerateFiles(PreimportPattern)
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ThenByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                .Skip(keep)
+                .ToList();
+
+            foreach (var f in files)
+            {
+                try
+                {
+                    f.Delete();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("DataBackup.CleanupPreimports", $"Failed deleting old preimport {f.FullName}", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.CleanupPreimports", "Failed enumerating preimport backups", ex);
+        }
+    }
+
+    /// <summary>全面预校验备份 zip：结构合法、无路径穿越、必含 todos.json 或 tools.json 且包内 JSON 均可解析</summary>
+    public static BackupValidationResult ValidateBackup(string zipPath)
+    {
+        if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+            return new BackupValidationResult(false, "Backup file does not exist.");
+
+        try
+        {
+            using var zip = ZipFile.OpenRead(zipPath);
+            var hasCoreFile = false;
+            var probeRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "jb-zip-probe"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            foreach (var entry in zip.Entries)
+            {
+                var norm = entry.FullName.Replace('\\', '/');
+                if (string.IsNullOrEmpty(norm)) continue;
+
+                // 防 Zip Slip：拒绝绝对路径或越界相对路径
+                if (norm.StartsWith("/") || Path.IsPathRooted(norm))
+                    return new BackupValidationResult(false, $"Unsafe archive entry path: {entry.FullName}", entry.FullName);
+
+                var resolved = Path.GetFullPath(Path.Combine(probeRoot, norm));
+                if (!resolved.StartsWith(probeRoot, StringComparison.OrdinalIgnoreCase))
+                    return new BackupValidationResult(false, $"Unsafe archive entry traversal: {entry.FullName}", entry.FullName);
+
+                // 目录条目跳过内容检查
+                if (norm.EndsWith("/")) continue;
+
+                // 仅校验根层配置文件（不包含子目录中可能的用户文件）
+                if (norm.Contains('/')) continue;
+
+                if (norm.Equals("todos.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasCoreFile = true;
+                    var err = ValidateTodosEntry(entry);
+                    if (err != null) return new BackupValidationResult(false, err, entry.FullName);
+                }
+                else if (norm.Equals("tools.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasCoreFile = true;
+                    var err = ValidateToolsEntry(entry);
+                    if (err != null) return new BackupValidationResult(false, err, entry.FullName);
+                }
+                else if (norm.Equals("settings.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    var err = ValidateSettingsEntry(entry);
+                    if (err != null) return new BackupValidationResult(false, err, entry.FullName);
+                }
+                else if (norm.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                {
+                    var err = ValidateGenericJsonEntry(entry);
+                    if (err != null) return new BackupValidationResult(false, err, entry.FullName);
+                }
+            }
+
+            if (!hasCoreFile)
+                return new BackupValidationResult(false, "Backup archive contains neither todos.json nor tools.json.");
+
+            return new BackupValidationResult(true);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn("DataBackup.ValidateBackup", $"Invalid backup archive: {zipPath}", ex);
+            return new BackupValidationResult(false, $"Cannot read backup archive: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("DataBackup.ValidateBackup", ex, $"Unexpected error validating {zipPath}");
+            return new BackupValidationResult(false, ex.Message);
+        }
+    }
+
+    static string ReadEntryText(ZipArchiveEntry entry)
+    {
+        using var s = entry.Open();
+        using var sr = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return sr.ReadToEnd();
+    }
+
+    static string? ValidateTodosEntry(ZipArchiveEntry entry)
+    {
+        try
+        {
+            var json = ReadEntryText(entry);
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return "todos.json root must be a JSON array.";
+            var list = JsonSerializer.Deserialize(json, TodoJsonContext.Default.ListTodoItem);
+            if (list == null)
+                return "todos.json deserialized to null.";
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return $"Invalid todos.json: {ex.Message}";
+        }
+    }
+
+    static string? ValidateToolsEntry(ZipArchiveEntry entry)
+    {
+        try
+        {
+            var json = ReadEntryText(entry);
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                return null;
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (doc.RootElement.TryGetProperty("Categories", out var cats) &&
+                    cats.ValueKind is not JsonValueKind.Array and not JsonValueKind.Null)
+                    return "tools.json Categories must be a JSON array.";
+                return null;
+            }
+            return "tools.json root must be a JSON object or array.";
+        }
+        catch (Exception ex)
+        {
+            return $"Invalid tools.json: {ex.Message}";
+        }
+    }
+
+    static string? ValidateSettingsEntry(ZipArchiveEntry entry)
+    {
+        try
+        {
+            var json = ReadEntryText(entry);
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return "settings.json root must be a JSON object.";
+            var settings = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings);
+            if (settings == null)
+                return "settings.json deserialized to null.";
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return $"Invalid settings.json: {ex.Message}";
+        }
+    }
+
+    static string? ValidateGenericJsonEntry(ZipArchiveEntry entry)
+    {
+        try
+        {
+            var json = ReadEntryText(entry);
+            using var _ = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return $"Invalid JSON in {entry.FullName}: {ex.Message}";
+        }
+    }
+
+    /// <summary>是否像本应用导出的有效备份（根层有 todos.json 或 tools.json 且 JSON 合法可解析）</summary>
+    public static bool LooksLikeBackup(string zipPath) =>
+        ValidateBackup(zipPath).IsValid;
+
+    /// <summary>预校验通过后解压整包覆盖数据目录（导入即回滚到备份时刻；随后由调用方重启应用）</summary>
     public static void Restore(string zipPath)
     {
+        var check = ValidateBackup(zipPath);
+        if (!check.IsValid)
+        {
+            AppLog.Warn("DataBackup.Restore", $"Rejected invalid backup {zipPath}: {check.ErrorMessage}");
+            throw new InvalidDataException(check.ErrorMessage ?? "Invalid backup file.");
+        }
+
+        // 防止待决防抖写盘在解压后覆写恢复出来的 todos.json
+        TodoStorage.CancelPendingSave();
+
         var dir = AppPaths.DataDir;
         Directory.CreateDirectory(dir);
         ZipFile.ExtractToDirectory(zipPath, dir, overwriteFiles: true);
