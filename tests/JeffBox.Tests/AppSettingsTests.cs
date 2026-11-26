@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using TodoApp.Services;
 
@@ -9,14 +10,28 @@ public class AppSettingsTests
     public void Load_WhenMissing_ReturnsDefaultsWithoutCrashLog()
     {
         using var sb = new SandboxScope();
+        var prevUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = new CultureInfo("zh-CN");
+            var zhSettings = AppSettings.Load();
+            Assert.True(zhSettings.MinimizeToTray);
+            Assert.False(zhSettings.MdAssociate);
+            Assert.Equal("zh", zhSettings.Language);
+            Assert.Equal("light", zhSettings.Theme);
+            Assert.True(double.IsNaN(zhSettings.WinX));
+            Assert.False(File.Exists(AppLog.LogPath));
 
-        var s = AppSettings.Load();
-
-        Assert.True(s.MinimizeToTray);
-        Assert.Equal("zh", s.Language);
-        Assert.Equal("light", s.Theme);
-        Assert.True(double.IsNaN(s.WinX));
-        Assert.False(File.Exists(AppLog.LogPath));
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            var enSettings = AppSettings.Load();
+            Assert.False(enSettings.MdAssociate);
+            Assert.Equal("en", enSettings.Language);
+            Assert.False(File.Exists(AppLog.LogPath));
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = prevUi;
+        }
     }
 
     [Fact]
@@ -94,15 +109,24 @@ public class AppSettingsTests
     [Fact]
     public void Current_CachesPerDataDirAndReloadsWhenSandboxChanges()
     {
-        using var sb1 = new SandboxScope();
-        var s1 = AppSettings.Current;
-        s1.Language = "en";
-        s1.Save();
-        Assert.Same(s1, AppSettings.Current);
+        var prevUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = new CultureInfo("zh-CN");
+            using var sb1 = new SandboxScope();
+            var s1 = AppSettings.Current;
+            s1.Language = "en";
+            s1.Save();
+            Assert.Same(s1, AppSettings.Current);
 
-        using var sb2 = new SandboxScope();
-        var s2 = AppSettings.Current;
-        Assert.NotSame(s1, s2);
-        Assert.Equal("zh", s2.Language);
+            using var sb2 = new SandboxScope();
+            var s2 = AppSettings.Current;
+            Assert.NotSame(s1, s2);
+            Assert.Equal("zh", s2.Language);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = prevUi;
+        }
     }
 }

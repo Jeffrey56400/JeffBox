@@ -9,7 +9,9 @@ namespace TodoApp.Services;
 public static class TodoStorage
 {
     const int DefaultDebounceMs = 300;
+    const int DefaultIdleExitMs = 5000;
     internal static int DebounceMs = DefaultDebounceMs;
+    internal static int IdleExitMs = DefaultIdleExitMs;
 
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "todos.json");
@@ -35,7 +37,17 @@ public static class TodoStorage
     static long _dispatchedSeq;
     static long _dueTickMs;
     static (string Json, string Dir, long Seq)? _readyPayload;
+    static bool _pendingNeedsUiFlushOnly;
     static bool _writing;
+
+    internal static bool IsWriterThreadAlive
+    {
+        get
+        {
+            lock (QueueLock)
+                return _writerThread is { IsAlive: true };
+        }
+    }
 
     public static List<TodoItem> Load()
     {
@@ -89,22 +101,8 @@ public static class TodoStorage
 
     static void BackupCorruptFile(string path, Exception ex)
     {
-        string? backup = null;
-        try
-        {
-            if (File.Exists(path))
-            {
-                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                if (File.Exists(backup))
-                    backup += "-" + Guid.NewGuid().ToString("N")[..4];
-                File.Copy(path, backup, overwrite: false);
-                LastLoadBackupPath = backup;
-            }
-        }
-        catch (Exception copyEx)
-        {
-            AppLog.Error("TodoStorage.BackupCorrupt", copyEx, $"Failed to back up corrupt file {path}");
-        }
+        var backup = CorruptBackups.Backup(path);
+        LastLoadBackupPath = backup;
         AppLog.Error("TodoStorage.Load", ex,
             backup != null ? $"Corrupt todos.json backed up to {backup}" : $"Corrupt todos.json at {path}");
     }
@@ -159,6 +157,7 @@ public static class TodoStorage
             _pendingSnapshot = snapshot;
             _pendingDir = dir;
             _pendingDispatcher = dispatcher;
+            _pendingNeedsUiFlushOnly = false;
             _scheduledSeq++;
             _dueTickMs = Environment.TickCount64 + delayMs;
             Monitor.PulseAll(QueueLock);
@@ -198,11 +197,20 @@ public static class TodoStorage
                 }
                 else if (_pendingSnapshot != null)
                 {
+                    if (_pendingDispatcher != null &&
+                        !ReferenceEquals(_pendingDispatcher.Thread, Thread.CurrentThread))
+                    {
+                        if (_pendingDispatcher.HasShutdownStarted || _pendingDispatcher.HasShutdownFinished)
+                            ClearPendingLocked();
+                        return;
+                    }
+
                     snapshot = _pendingSnapshot;
                     snapshotDir = _pendingDir;
                     _pendingSnapshot = null;
                     _pendingDir = null;
                     _pendingDispatcher = null;
+                    _pendingNeedsUiFlushOnly = false;
                     _dispatchedSeq = 0;
                     _writing = true;
                 }
@@ -299,7 +307,7 @@ public static class TodoStorage
 
     static void EnsureWriterThreadStarted()
     {
-        if (_writerThread != null) return;
+        if (_writerThread is { IsAlive: true }) return;
         _writerThread = new Thread(WriterLoop)
         {
             IsBackground = true,
@@ -321,18 +329,16 @@ public static class TodoStorage
 
             lock (QueueLock)
             {
+                var idleSinceTickMs = Environment.TickCount64;
                 while (true)
                 {
                     if (LastLoadFailed)
-                    {
                         ClearPendingLocked();
-                        Monitor.Wait(QueueLock);
-                        continue;
-                    }
 
                     if (_writing)
                     {
                         Monitor.Wait(QueueLock);
+                        idleSinceTickMs = Environment.TickCount64;
                         continue;
                     }
 
@@ -345,42 +351,62 @@ public static class TodoStorage
                         break;
                     }
 
-                    if (_pendingSnapshot == null)
+                    if (_pendingSnapshot != null && !_pendingNeedsUiFlushOnly)
                     {
-                        Monitor.Wait(QueueLock);
-                        continue;
-                    }
-
-                    var remaining = _dueTickMs - Environment.TickCount64;
-                    if (remaining > 0)
-                    {
-                        Monitor.Wait(QueueLock, (int)Math.Min(remaining, int.MaxValue));
-                        continue;
-                    }
-
-                    if (_pendingDispatcher != null &&
-                        !_pendingDispatcher.HasShutdownStarted &&
-                        !_pendingDispatcher.HasShutdownFinished)
-                    {
-                        if (_dispatchedSeq == _scheduledSeq)
+                        var remaining = _dueTickMs - Environment.TickCount64;
+                        if (remaining > 0)
                         {
-                            Monitor.Wait(QueueLock);
+                            Monitor.Wait(QueueLock, (int)Math.Min(remaining, int.MaxValue));
+                            idleSinceTickMs = Environment.TickCount64;
                             continue;
                         }
-                        _dispatchedSeq = _scheduledSeq;
-                        dispatcher = _pendingDispatcher;
-                        dispatchSeq = _scheduledSeq;
-                        break;
+
+                        if (_pendingDispatcher != null)
+                        {
+                            if (_pendingDispatcher.HasShutdownStarted || _pendingDispatcher.HasShutdownFinished)
+                            {
+                                // Dispatcher 正在关闭：绝不在后台线程调用 snapshot()，由 UI 线程 Flush 负责或跳过
+                                _pendingNeedsUiFlushOnly = true;
+                                _dispatchedSeq = 0;
+                                idleSinceTickMs = Environment.TickCount64;
+                                continue;
+                            }
+
+                            if (_dispatchedSeq != _scheduledSeq)
+                            {
+                                _dispatchedSeq = _scheduledSeq;
+                                dispatcher = _pendingDispatcher;
+                                dispatchSeq = _scheduledSeq;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            // 非 Dispatcher 线程调度的快照可直接由后台线程采集落盘
+                            snapshot = _pendingSnapshot;
+                            snapshotDir = _pendingDir;
+                            _pendingSnapshot = null;
+                            _pendingDir = null;
+                            _pendingDispatcher = null;
+                            _pendingNeedsUiFlushOnly = false;
+                            _dispatchedSeq = 0;
+                            _writing = true;
+                            break;
+                        }
                     }
 
-                    snapshot = _pendingSnapshot;
-                    snapshotDir = _pendingDir;
-                    _pendingSnapshot = null;
-                    _pendingDir = null;
-                    _pendingDispatcher = null;
-                    _dispatchedSeq = 0;
-                    _writing = true;
-                    break;
+                    // 空闲或仅待 UI 线程收尾时：超时后退出 Writer 线程，下次保存按需重建
+                    var idleTimeout = Math.Max(50, IdleExitMs);
+                    var waitMs = idleTimeout - (Environment.TickCount64 - idleSinceTickMs);
+                    if (waitMs <= 0)
+                    {
+                        if (ReferenceEquals(_writerThread, Thread.CurrentThread))
+                            _writerThread = null;
+                        Monitor.PulseAll(QueueLock);
+                        return;
+                    }
+
+                    Monitor.Wait(QueueLock, (int)Math.Min(waitMs, int.MaxValue));
                 }
             }
 
@@ -389,30 +415,13 @@ public static class TodoStorage
                 try
                 {
                     var op = dispatcher.BeginInvoke(() => CaptureSnapshotFromDispatcher(dispatchSeq));
-                    op.Aborted += (_, _) =>
-                    {
-                        lock (QueueLock)
-                        {
-                            if (_dispatchedSeq == dispatchSeq)
-                            {
-                                _dispatchedSeq = 0;
-                                _pendingDispatcher = null;
-                                Monitor.PulseAll(QueueLock);
-                            }
-                        }
-                    };
+                    op.Aborted += (_, _) => MarkPendingDispatcherShuttingDown(dispatchSeq);
+                    if (op.Status == DispatcherOperationStatus.Aborted)
+                        MarkPendingDispatcherShuttingDown(dispatchSeq);
                 }
                 catch
                 {
-                    lock (QueueLock)
-                    {
-                        if (_dispatchedSeq == dispatchSeq)
-                        {
-                            _dispatchedSeq = 0;
-                            _pendingDispatcher = null;
-                            Monitor.PulseAll(QueueLock);
-                        }
-                    }
+                    MarkPendingDispatcherShuttingDown(dispatchSeq);
                 }
                 continue;
             }
@@ -445,6 +454,19 @@ public static class TodoStorage
         }
     }
 
+    static void MarkPendingDispatcherShuttingDown(long seq)
+    {
+        lock (QueueLock)
+        {
+            if (_dispatchedSeq == seq)
+            {
+                _dispatchedSeq = 0;
+                _pendingNeedsUiFlushOnly = true;
+                Monitor.PulseAll(QueueLock);
+            }
+        }
+    }
+
     static void CaptureSnapshotFromDispatcher(long seq)
     {
         Func<IReadOnlyList<TodoItem>>? snapshot;
@@ -460,6 +482,7 @@ public static class TodoStorage
             _pendingSnapshot = null;
             _pendingDir = null;
             _pendingDispatcher = null;
+            _pendingNeedsUiFlushOnly = false;
             _dispatchedSeq = 0;
         }
 
@@ -473,6 +496,7 @@ public static class TodoStorage
                 if (_scheduledSeq == seq && !LastLoadFailed && dir != null)
                 {
                     _readyPayload = (json, dir, seq);
+                    EnsureWriterThreadStarted();
                     Monitor.PulseAll(QueueLock);
                 }
             }
@@ -488,6 +512,7 @@ public static class TodoStorage
         _pendingSnapshot = null;
         _pendingDir = null;
         _pendingDispatcher = null;
+        _pendingNeedsUiFlushOnly = false;
         _readyPayload = null;
         _dispatchedSeq = 0;
     }
@@ -515,6 +540,7 @@ public static class TodoStorage
         {
             ClearPendingLocked();
             DebounceMs = DefaultDebounceMs;
+            IdleExitMs = DefaultIdleExitMs;
         }
         LastLoadFailed = false;
         LastLoadBackupPath = null;

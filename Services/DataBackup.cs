@@ -49,9 +49,7 @@ public static class DataBackup
                 {
                     foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
                     {
-                        var name = Path.GetFileName(file);
-                        if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(name, "open_request.txt", StringComparison.OrdinalIgnoreCase))
+                        if (ShouldExcludeFromExport(file))
                             continue;
 
                         var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
@@ -74,6 +72,17 @@ public static class DataBackup
             }
             throw;
         }
+    }
+
+    internal static bool ShouldExcludeFromExport(string filePath)
+    {
+        var name = Path.GetFileName(filePath);
+        if (string.IsNullOrEmpty(name)) return true;
+        if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.Contains(".corrupt-", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.StartsWith("crash.log", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(name, "open_request.txt", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     /// <summary>导出到临时目录（导入前对当前数据的安全副本，并自动清理仅保留最近 3 份）</summary>
