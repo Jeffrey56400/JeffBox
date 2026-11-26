@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -18,131 +19,224 @@ namespace TodoApp.Views;
 /// <summary>
 /// 应用内主题化对话框：遮罩 + 圆角卡片 + 缩放淡入，与设置/详情浮层同一套视觉语言，
 /// 取代系统 MessageBox 和带系统标题栏的 InputDialog。
-/// 挂在主窗口根网格上，Task 返回结果；Esc / 点遮罩 = 取消。
+/// 挂在主窗口根网格上，Task 返回结果；Esc / 点遮罩 = 取消；并发请求排队依次展示。
 /// </summary>
 public static class ThemeDialog
 {
-    static int _open;
+    readonly record struct DialogRequest(Action Show, Action Cancel);
+
+    static readonly Queue<DialogRequest> Pending = new();
+    static bool _showing;
+    static Action? _activeCancel;
+    static Window? _hookedWin;
+
+    /// <summary>当前是否有对话框正在显示并等待用户操作（淡出动画期间不阻塞后续弹窗）</summary>
+    public static bool IsOpen => _showing;
+
+    /// <summary>供宿主 Window_PreviewKeyDown 最前拦截 Esc：只关闭当前最顶层弹窗</summary>
+    public static bool TryHandleEscape()
+    {
+        if (_activeCancel is not { } cancel) return false;
+        cancel();
+        return true;
+    }
+
+    /// <summary>单键提示弹窗（全局错误/警告提示，取代易被系统屏蔽的托盘气泡）</summary>
+    public static Task AlertAsync(string title, string message) =>
+        AlertAsync(title, message, null, danger: false);
+
+    public static Task AlertAsync(string title, string message, string? okText, bool danger = false)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(
+            () =>
+            {
+                var card = new StackPanel();
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    var titleTb = new TextBlock
+                    {
+                        Text = title,
+                        FontSize = 13,
+                        FontWeight = FontWeights.SemiBold,
+                        TextWrapping = TextWrapping.Wrap,
+                    };
+                    titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMain");
+                    card.Children.Add(titleTb);
+                }
+                var msgTb = MessageBlock(message);
+                if (!string.IsNullOrWhiteSpace(title))
+                    msgTb.Margin = new Thickness(0, 8, 0, 0);
+                var msgHost = new ScrollViewer
+                {
+                    MaxHeight = 320,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = msgTb,
+                };
+                card.Children.Add(msgHost);
+
+                var ok = PrimaryButton(okText ?? Loc.Get("Ok"), danger);
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 18, 0, 0),
+                };
+                row.Children.Add(ok);
+                card.Children.Add(row);
+
+                var buttons = new List<Button> { ok };
+                var actions = new List<Action> { () => tcs.TrySetResult() };
+                Mount(card, buttons, actions, ok);
+            },
+            () => tcs.TrySetResult());
+        return tcs.Task;
+    }
 
     /// <summary>两态确认。返回 true = 点了确定</summary>
     /// <param name="danger">确定按钮用危险红（删除类操作）</param>
     public static Task<bool> ConfirmAsync(string message, string? okText = null, bool danger = false)
     {
-        var (show, result) = Prepare<bool>(out var card, out var buttons, out var actions);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(
+            () =>
+            {
+                var card = new StackPanel();
+                card.Children.Add(MessageBlock(message));
+                var ok = PrimaryButton(okText ?? Loc.Get("Ok"), danger);
+                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                card.Children.Add(ButtonRow(cancel, ok));
 
-        card.Children.Add(MessageBlock(message));
-        var ok = PrimaryButton(okText ?? Loc.Get("Ok"), danger);
-        var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
-        card.Children.Add(ButtonRow(cancel, ok));
-        buttons.Add(ok);
-        buttons.Add(cancel);
-        actions.Add(() => result.TrySetResult(true));
-        actions.Add(() => result.TrySetResult(false));
-
-        show(ok);
-        return result.Task;
+                var buttons = new List<Button> { ok, cancel };
+                var actions = new List<Action>
+                {
+                    () => tcs.TrySetResult(true),
+                    () => tcs.TrySetResult(false),
+                };
+                Mount(card, buttons, actions, ok);
+            },
+            () => tcs.TrySetResult(false));
+        return tcs.Task;
     }
 
     /// <summary>保存三态确认：true=保存 false=不保存 null=取消</summary>
     public static Task<bool?> ConfirmSaveAsync(string message)
     {
-        var (show, result) = Prepare<bool?>(out var card, out var buttons, out var actions);
+        var tcs = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(
+            () =>
+            {
+                var card = new StackPanel();
+                card.Children.Add(MessageBlock(message));
+                var save = PrimaryButton(Loc.Get("Save"), danger: false);
+                var discard = new Button { Style = Ghost(), Content = Loc.Get("DontSave") };
+                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 18, 0, 0),
+                };
+                row.Children.Add(cancel);
+                row.Children.Add(new Border { Width = 10 });
+                row.Children.Add(discard);
+                row.Children.Add(new Border { Width = 10 });
+                row.Children.Add(save);
+                card.Children.Add(row);
 
-        card.Children.Add(MessageBlock(message));
-        var save = PrimaryButton(Loc.Get("Save"), danger: false);
-        var discard = new Button { Style = Ghost(), Content = Loc.Get("DontSave") };
-        var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
-        var row = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 18, 0, 0),
-        };
-        row.Children.Add(cancel);
-        row.Children.Add(new Border { Width = 10 });
-        row.Children.Add(discard);
-        row.Children.Add(new Border { Width = 10 });
-        row.Children.Add(save);
-        card.Children.Add(row);
-
-        buttons.Add(save);
-        buttons.Add(discard);
-        buttons.Add(cancel);
-        actions.Add(() => result.TrySetResult(true));
-        actions.Add(() => result.TrySetResult(false));
-        actions.Add(() => result.TrySetResult(null));
-
-        show(save);
-        return result.Task;
+                var buttons = new List<Button> { save, discard, cancel };
+                var actions = new List<Action>
+                {
+                    () => tcs.TrySetResult(true),
+                    () => tcs.TrySetResult(false),
+                    () => tcs.TrySetResult(null),
+                };
+                Mount(card, buttons, actions, save);
+            },
+            () => tcs.TrySetResult(null));
+        return tcs.Task;
     }
 
     /// <summary>文本输入。返回 null = 取消；输入去空白后为空时确定按钮禁用</summary>
     public static Task<string?> PromptAsync(string title, string prompt, string initial = "")
     {
-        var (show, result) = Prepare<string?>(out var card, out var buttons, out var actions);
-
-        card.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = Theme.Brush("TextMain"),
-        });
-        card.Children.Add(new TextBlock
-        {
-            Text = prompt,
-            FontSize = 12,
-            Foreground = Theme.Brush("TextSub"),
-            Margin = new Thickness(1, 6, 0, 10),
-        });
-
-        var box = new TextBox
-        {
-            Text = initial,
-            FontSize = 13,
-            Padding = new Thickness(10, 8, 10, 8),
-            Background = Theme.Brush("Surface2"),
-            Foreground = Theme.Brush("TextBody"),
-            BorderThickness = new Thickness(0),
-            CaretBrush = Theme.Brush("Accent"),
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        card.Children.Add(box);
-
-        var ok = PrimaryButton(Loc.Get("Ok"), danger: false);
-        var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
-        card.Children.Add(ButtonRow(cancel, ok));
-
-        ok.IsEnabled = initial.Trim().Length > 0;
-        box.TextChanged += (_, _) => ok.IsEnabled = box.Text.Trim().Length > 0;
-        box.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter && ok.IsEnabled)
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(
+            () =>
             {
-                e.Handled = true;
-                ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            }
-        };
+                var card = new StackPanel();
+                var titleTb = new TextBlock
+                {
+                    Text = title,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                };
+                titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMain");
+                card.Children.Add(titleTb);
 
-        buttons.Add(ok);
-        buttons.Add(cancel);
-        actions.Add(() => result.TrySetResult(box.Text.Trim()));
-        actions.Add(() => result.TrySetResult(null));
+                var promptTb = new TextBlock
+                {
+                    Text = prompt,
+                    FontSize = 12,
+                    Margin = new Thickness(1, 6, 0, 10),
+                };
+                promptTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+                card.Children.Add(promptTb);
 
-        show(box);
-        box.SelectAll();
-        return result.Task;
+                var box = new TextBox
+                {
+                    Text = initial,
+                    FontSize = 13,
+                    Padding = new Thickness(10, 8, 10, 8),
+                    BorderThickness = new Thickness(0),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                };
+                box.SetResourceReference(TextBox.BackgroundProperty, "Surface2");
+                box.SetResourceReference(TextBox.ForegroundProperty, "TextBody");
+                box.SetResourceReference(TextBox.CaretBrushProperty, "Accent");
+                card.Children.Add(box);
+
+                var ok = PrimaryButton(Loc.Get("Ok"), danger: false);
+                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                card.Children.Add(ButtonRow(cancel, ok));
+
+                ok.IsEnabled = initial.Trim().Length > 0;
+                box.TextChanged += (_, _) => ok.IsEnabled = box.Text.Trim().Length > 0;
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter && ok.IsEnabled)
+                    {
+                        e.Handled = true;
+                        ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                };
+
+                var buttons = new List<Button> { ok, cancel };
+                var actions = new List<Action>
+                {
+                    () => tcs.TrySetResult(box.Text.Trim()),
+                    () => tcs.TrySetResult(null),
+                };
+                Mount(card, buttons, actions, box, onFocused: () => box.SelectAll());
+            },
+            () => tcs.TrySetResult(null));
+        return tcs.Task;
     }
 
-    // ---------- 组装 ----------
+    // ---------- 组装与排队 ----------
 
-    static TextBlock MessageBlock(string message) => new()
+    static TextBlock MessageBlock(string message)
     {
-        Text = message,
-        FontSize = 13,
-        Foreground = Theme.Brush("TextBody"),
-        TextWrapping = TextWrapping.Wrap,
-    };
+        var tb = new TextBlock
+        {
+            Text = message,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "TextBody");
+        return tb;
+    }
 
     static Style Ghost() => (Style)Application.Current.FindResource("GhostBtn");
 
@@ -167,41 +261,84 @@ public static class ThemeDialog
         return row;
     }
 
-    /// <summary>防重入 + 建结果源；返回 show(focus) 一步挂载到主窗口，按钮与结果动作一一对应</summary>
-    static (Action<UIElement> show, TaskCompletionSource<T> result) Prepare<T>(
-        out StackPanel card, out List<Button> buttons, out List<Action> actions)
+    static void Enqueue(Action show, Action cancel)
     {
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        card = new StackPanel();
-        buttons = new List<Button>();
-        actions = new List<Action>();
-        if (Interlocked.CompareExchange(ref _open, 1, 0) != 0)
+        var disp = Application.Current?.Dispatcher;
+        if (disp == null || disp.HasShutdownStarted || disp.HasShutdownFinished)
         {
-            // 已有对话框打开（理论到不了）：按取消返回，绝不排队堆叠
-            tcs.TrySetResult(default!);
-            return ((_ => { }), tcs);
+            cancel();
+            return;
         }
-        var c = card; var b = buttons; var a = actions; // out 参数不能被 lambda 捕获
-        return ((focus) => Mount(c, b, a, focus), tcs);
+        var req = new DialogRequest(show, cancel);
+        if (disp.CheckAccess())
+            EnqueueOnUi(req);
+        else
+            disp.BeginInvoke(() => EnqueueOnUi(req));
     }
 
-    static void Mount(StackPanel card, List<Button> buttons, List<Action> actions, UIElement focus)
+    static void EnqueueOnUi(DialogRequest req)
     {
-        var acts = actions; // out 参数不能被下面的局部函数捕获
-        var win = Application.Current.MainWindow;
+        if (!_showing)
+        {
+            _showing = true;
+            req.Show();
+        }
+        else
+        {
+            Pending.Enqueue(req);
+        }
+    }
+
+    static void AdvanceQueue()
+    {
+        if (Pending.Count > 0)
+        {
+            var next = Pending.Dequeue();
+            next.Show();
+        }
+        else
+        {
+            _showing = false;
+        }
+    }
+
+    static void EnsureWindowHook(Window win)
+    {
+        if (ReferenceEquals(_hookedWin, win)) return;
+        if (_hookedWin != null) _hookedWin.Closed -= OnWindowClosed;
+        _hookedWin = win;
+        win.Closed += OnWindowClosed;
+    }
+
+    static void OnWindowClosed(object? sender, EventArgs e)
+    {
+        if (sender is Window w) w.Closed -= OnWindowClosed;
+        _hookedWin = null;
+        var rest = Pending.ToArray();
+        Pending.Clear();
+        _activeCancel?.Invoke();
+        _activeCancel = null;
+        _showing = false;
+        foreach (var req in rest)
+            req.Cancel();
+    }
+
+    static void Mount(StackPanel card, List<Button> buttons, List<Action> actions, UIElement focus, Action? onFocused = null)
+    {
+        var win = Application.Current?.MainWindow;
         var root = win?.Content as Grid;
         if (win == null || root == null)
         {
-            _open = 0;
-            acts[^1]();
+            actions[^1]();
+            AdvanceQueue();
             return;
         }
+        EnsureWindowHook(win);
 
         var cardBorder = new Border
         {
             Width = 380,
             CornerRadius = new CornerRadius(16),
-            Background = Theme.Brush("Card"),
             Padding = new Thickness(22, 18, 22, 18),
             Margin = new Thickness(0, 16, 0, 16),
             VerticalAlignment = VerticalAlignment.Center,
@@ -214,6 +351,7 @@ public static class ThemeDialog
                 BlurRadius = 30, ShadowDepth = 8, Opacity = 0.30, Color = FromHex("#1A2038"),
             },
         };
+        cardBorder.SetResourceReference(Border.BackgroundProperty, "Card");
         cardBorder.SetBinding(FrameworkElement.MaxHeightProperty,
             new System.Windows.Data.Binding("ActualHeight") { Source = win });
 
@@ -237,26 +375,27 @@ public static class ThemeDialog
         {
             if (closing) return;
             closing = true;
-            acts[resultIndex]();
+            _activeCancel = null;
+            win.PreviewKeyDown -= OnEsc;
+            overlay.IsHitTestVisible = false;
+            actions[resultIndex]();
+
             var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150));
-            fade.Completed += (_, _) =>
-            {
-                win.PreviewKeyDown -= OnEsc;
-                root.Children.Remove(overlay);
-                _open = 0;
-            };
+            fade.Completed += (_, _) => root.Children.Remove(overlay);
             mask.BeginAnimation(UIElement.OpacityProperty, fade);
             cardBorder.BeginAnimation(UIElement.OpacityProperty, fade);
+
+            // 立即释放占位并出队下一个，不依赖 150ms 淡出动画结束
+            AdvanceQueue();
         }
 
         void OnEsc(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Escape)
-            {
+            if (e.Key == Key.Escape && TryHandleEscape())
                 e.Handled = true;
-                Close(actions.Count - 1); // 约定：最后一个动作永远是取消
-            }
         }
+
+        _activeCancel = () => Close(actions.Count - 1); // 约定：最后一个动作永远是取消
         win.PreviewKeyDown += OnEsc;
         mask.MouseLeftButtonUp += (_, _) =>
         {
@@ -280,7 +419,12 @@ public static class ThemeDialog
         ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, scale);
         ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, scale);
 
-        win.Dispatcher.BeginInvoke(() => focus.Focus(), DispatcherPriority.Input);
+        win.Dispatcher.BeginInvoke(() =>
+        {
+            if (closing) return;
+            focus.Focus();
+            onFocused?.Invoke();
+        }, DispatcherPriority.Input);
     }
 
     static System.Windows.Media.Color FromHex(string hex) =>
