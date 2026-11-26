@@ -51,6 +51,27 @@ public class AppSettings
     /// <summary>启动器打开快捷方式后自动隐藏窗口</summary>
     public bool HideAfterLaunch { get; set; } = true;
 
+    /// <summary>待办筛选：all / today / upcoming / overdue / done</summary>
+    public string TodoFilter { get; set; } = "all";
+
+    /// <summary>待办排序：manual / due / created</summary>
+    public string TodoSort { get; set; } = "manual";
+
+    /// <summary>待办是否显示日历面板</summary>
+    public bool TodoCalendarView { get; set; }
+
+    /// <summary>MD 工具分屏实时预览开关</summary>
+    public bool MdSplit { get; set; }
+
+    /// <summary>MD 工具分屏比例（0..1）</summary>
+    public double MdSplitRatio { get; set; } = 0.5;
+
+    /// <summary>MD 工具是否处于预览模式</summary>
+    public bool MdPreviewMode { get; set; }
+
+    /// <summary>MD 全文检索上次选择的文件夹</summary>
+    public string MdSearchFolder { get; set; } = "";
+
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
 
@@ -153,6 +174,10 @@ public class AppSettings
         s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);
         s.LastTool = string.IsNullOrWhiteSpace(s.LastTool) ? "todo" : s.LastTool;
         s.OpenPosition = string.IsNullOrWhiteSpace(s.OpenPosition) ? "remember" : s.OpenPosition;
+        s.TodoFilter = string.IsNullOrWhiteSpace(s.TodoFilter) ? "all" : s.TodoFilter;
+        s.TodoSort = string.IsNullOrWhiteSpace(s.TodoSort) ? "manual" : s.TodoSort;
+        if (!double.IsFinite(s.MdSplitRatio)) s.MdSplitRatio = 0.5;
+        s.MdSearchFolder ??= "";
     }
 
     public void Save()

@@ -166,6 +166,7 @@ public partial class MainWindow : Window
             LauncherStorage.Flush();
             _settings.Save();
         }
+        StopTodoTimers();
         DisposeTray();
         UnregisterAllHotkeys();
         base.OnClosed(e);

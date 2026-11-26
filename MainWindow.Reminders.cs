@@ -33,6 +33,9 @@ public partial class MainWindow
 
     void StartReminderTimer() => _reminderTimer.Start();
 
+    /// <summary>供宿主退出时停止 Todo/提醒相关定时器</summary>
+    internal void StopTodoTimers() { }
+
     void ApplyRemindersLanguage()
     {
         BannerTitleTb.Text = Loc.Get("ReminderBannerTitle");

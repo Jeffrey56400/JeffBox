@@ -33,6 +33,9 @@ public static class ThemeDialog
     /// <summary>当前是否有对话框正在显示并等待用户操作（淡出动画期间不阻塞后续弹窗）</summary>
     public static bool IsOpen => _showing;
 
+    /// <summary>挂载弹窗前若主窗口隐藏或最小化，先由宿主回调恢复可见</summary>
+    public static Action? EnsureOwnerVisible { get; set; }
+
     /// <summary>供宿主 Window_PreviewKeyDown 最前拦截 Esc：只关闭当前最顶层弹窗</summary>
     public static bool TryHandleEscape()
     {
@@ -326,6 +329,11 @@ public static class ThemeDialog
     static void Mount(StackPanel card, List<Button> buttons, List<Action> actions, UIElement focus, Action? onFocused = null)
     {
         var win = Application.Current?.MainWindow;
+        if (win != null && (!win.IsVisible || win.WindowState == WindowState.Minimized))
+        {
+            EnsureOwnerVisible?.Invoke();
+            win = Application.Current?.MainWindow;
+        }
         var root = win?.Content as Grid;
         if (win == null || root == null)
         {
