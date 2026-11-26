@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
+using Microsoft.Win32;
 
 namespace TodoApp;
 
@@ -12,7 +15,7 @@ public partial class App : System.Windows.Application
         get
         {
             if (!Services.AppPaths.IsSandbox) return "";
-            var norm = System.IO.Path.GetFullPath(Services.AppPaths.DataDir)
+            var norm = Path.GetFullPath(Services.AppPaths.DataDir)
                 .TrimEnd('\\', '/').ToLowerInvariant();
             var hash = System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(norm));
             return "." + Convert.ToHexString(hash)[..8];
@@ -20,83 +23,150 @@ public partial class App : System.Windows.Application
     }
 
     static string MutexName => @"Local\JeffBox.SingleInstance" + SandboxSuffix;
-    static string SignalName => @"Local\JeffBox.ShowSignal" + SandboxSuffix;
 
     public static bool StartMinimized;
-    public static string? PendingOpenFile;
+    public static List<string> PendingOpenFiles { get; } = new();
 
-    static string? _lastCrashSig;
-    static int _crashRepeat;
+    static long _lastBurstWindowStart;
+    static int _uiBurstCount;
+    static long _lastCrashNoticeAt;
+    static bool _handlingCrash;
 
-    internal static void LogCrash(string source, Exception? ex)
-    {
-        try
-        {
-            var msg = ex == null ? "(null)" : ex.ToString();
-            var sig = source + "|" + ex?.GetType().FullName + "|" + ex?.StackTrace?.Split('\n').FirstOrDefault();
-            var path = System.IO.Path.Combine(Services.AppPaths.DataDir, "crash.log");
-            // 相同异常连发只计数，不整段刷屏（布局/渲染类异常常被布局循环反复触发）
-            if (sig != null && sig == _lastCrashSig)
-            {
-                _crashRepeat++;
-                System.IO.File.AppendAllText(path, "x" + _crashRepeat + "\n");
-                return;
-            }
-            _lastCrashSig = sig;
-            _crashRepeat = 0;
-            if (ex?.InnerException != null) msg += "\n-- Inner --\n" + ex.InnerException;
-            System.IO.File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {source}\n{msg}\n---\n");
-        }
-        catch { }
-    }
+    internal static void LogCrash(string source, Exception? ex) =>
+        Services.AppLog.Error(source, ex);
 
-    static string OpenRequestPath =>
-System.IO.Path.Combine(Services.AppPaths.DataDir, "open_request.txt");
+    static bool IsFatalException(Exception ex) =>
+        ex is OutOfMemoryException or StackOverflowException or AccessViolationException
+            or AppDomainUnloadedException or BadImageFormatException or InvalidProgramException;
 
     Mutex? _mutex;
-    EventWaitHandle? _showSignal;
-    System.Threading.CancellationTokenSource? _signalCts;
+    Services.SingleInstanceIpc? _ipcServer;
     bool _ownsMutex;
+
+    internal static bool SkipStartupForTests;
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        Services.AppPaths.EnsureMigrated(); // v1.0 更名 JeffBox：首启迁移旧 TodoApp 数据
-        // 崩溃捕获：未处理异常写日志而不是静默闪退，便于定位（%APPDATA%\JeffBox\crash.log）
-        System.Windows.Application.Current.DispatcherUnhandledException += (_, ex) =>
+        if (SkipStartupForTests)
         {
-            LogCrash("UI", ex.Exception);
-            ex.Handled = true; // 记录后吞掉，避免输入过程闪退丢内容
+            base.OnStartup(e);
+            return;
+        }
+        Services.AppPaths.EnsureMigrated(); // v1.0 更名 JeffBox：首启迁移旧 TodoApp 数据
+
+        Current.DispatcherUnhandledException += (_, ex) =>
+        {
+            if (_handlingCrash) return;
+            _handlingCrash = true;
+            try
+            {
+                var now = Environment.TickCount64;
+                if (now - _lastBurstWindowStart > 3000)
+                {
+                    _lastBurstWindowStart = now;
+                    _uiBurstCount = 0;
+                }
+                _uiBurstCount++;
+
+                var winReady = MainWindow is MainWindow w && w.IsLoaded;
+                var fatal = IsFatalException(ex.Exception) || !winReady || _uiBurstCount >= 5;
+                LogCrash(fatal ? "UI-Fatal" : "UI", ex.Exception);
+
+                if (fatal)
+                {
+                    ex.Handled = false;
+                    if (Environment.UserInteractive)
+                    {
+                        try
+                        {
+                            System.Windows.MessageBox.Show(
+                                Services.Loc.Get("Shell.CrashFatal"),
+                                Services.Loc.Get("Shell.CrashTitle"),
+                                MessageBoxButton.OK,
+                                MessageBoxImage.Error);
+                        }
+                        catch { }
+                    }
+                    return;
+                }
+
+                ex.Handled = true;
+                if (now - _lastCrashNoticeAt > 10_000 && MainWindow is MainWindow mainWin)
+                {
+                    _lastCrashNoticeAt = now;
+                    if (mainWin.IsVisible)
+                        _ = Views.ThemeDialog.AlertAsync(
+                            Services.Loc.Get("Shell.CrashTitle"),
+                            Services.Loc.Get("Shell.CrashRecovered"));
+                    else
+                        mainWin.ShowTrayWarning(
+                            Services.Loc.Get("Shell.CrashTitle"),
+                            Services.Loc.Get("Shell.CrashRecovered"));
+                }
+            }
+            finally
+            {
+                _handlingCrash = false;
+            }
         };
+
         AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
             LogCrash("Domain", ex.ExceptionObject as Exception);
-        try { System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); } catch { }
-        // 先解析命令行（二次实例也要用它传递文件），再进入单实例判断
-        foreach (var a in e.Args)
+        try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
+
+        // 解析命令行：--minimized、--wait-pid <pid>（备份导入重启等待旧进程退出）、以及要打开的 md 文件列表
+        int waitPid = 0;
+        PendingOpenFiles.Clear();
+        for (int i = 0; i < e.Args.Length; i++)
         {
-            if (a.StartsWith("-")) continue;
-            var ext = System.IO.Path.GetExtension(a).ToLowerInvariant();
-            if (File.Exists(a) && ext is ".md" or ".markdown" or ".txt")
+            var a = e.Args[i];
+            if (a.Equals("--minimized", StringComparison.OrdinalIgnoreCase))
             {
-                PendingOpenFile = System.IO.Path.GetFullPath(a);
-                break;
+                StartMinimized = true;
+                continue;
             }
+            if (a.Equals("--wait-pid", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < e.Args.Length && int.TryParse(e.Args[i + 1], out var parsed))
+                {
+                    waitPid = parsed;
+                    i++;
+                }
+                continue;
+            }
+            if (a.StartsWith("-")) continue;
+            var ext = Path.GetExtension(a).ToLowerInvariant();
+            if (File.Exists(a) && ext is ".md" or ".markdown" or ".txt")
+                PendingOpenFiles.Add(Path.GetFullPath(a));
         }
 
-        // 单实例：重复启动时唤醒已有窗口，避免托盘图标和全局热键重复注册
-        _mutex = new Mutex(true, MutexName, out var createdNew);
+        if (waitPid > 0)
+        {
+            try
+            {
+                using var oldProc = Process.GetProcessById(waitPid);
+                if (!oldProc.HasExited)
+                    oldProc.WaitForExit(5000);
+            }
+            catch { }
+        }
+
+        // 单实例：重复启动时通过命名管道唤醒已有窗口并投递全部文件，避免丢请求
+        bool createdNew = false;
+        int attempts = waitPid > 0 ? 20 : 1;
+        for (int i = 0; i < attempts; i++)
+        {
+            _mutex?.Dispose();
+            _mutex = new Mutex(true, MutexName, out createdNew);
+            if (createdNew) break;
+            if (i + 1 < attempts) Thread.Sleep(50);
+        }
+
         if (!createdNew)
         {
-            // 已有实例：把要打开的文件写入请求文件，再唤醒它
-            if (PendingOpenFile != null)
-            {
-                try
-                {
-                    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(OpenRequestPath)!);
-                    System.IO.File.WriteAllText(OpenRequestPath, PendingOpenFile);
-                }
-                catch { }
-            }
-            try { EventWaitHandle.OpenExisting(SignalName).Set(); } catch { }
+            Services.SingleInstanceIpc.SendToRunningInstance(SandboxSuffix, PendingOpenFiles);
+            _mutex?.Dispose();
+            _mutex = null;
             Shutdown();
             return;
         }
@@ -104,52 +174,80 @@ System.IO.Path.Combine(Services.AppPaths.DataDir, "open_request.txt");
 
         Services.Theme.EnsureRegistered(); // 主题画刷必须先于窗口创建注册
 
-        // 把本应用注册进系统"打开方式"列表（仅添加选项，不改默认关联）
-        if (!Services.AppPaths.IsSandbox)
+        // 把本应用注册进系统"打开方式"列表（仅值变化时写入，不重复刷写注册表）
+        if (!Services.AppPaths.IsSandbox && !string.IsNullOrEmpty(Environment.ProcessPath))
         {
             try
             {
-                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
-                    @"Software\Classes\Applications\JeffBox.exe\shell\open\command"))
-                    k.SetValue(null, "\"" + Environment.ProcessPath + "\" \"%1\"");
-                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
-                    @"Software\Classes\Applications\JeffBox.exe"))
-                    k.SetValue("FriendlyAppName", "Toolbox 工具箱");
+                var exe = Environment.ProcessPath;
+                SetRegistryValueIfChanged(
+                    Registry.CurrentUser,
+                    @"Software\Classes\Applications\JeffBox.exe\shell\open\command",
+                    null,
+                    $"\"{exe}\" \"%1\"");
+                SetRegistryValueIfChanged(
+                    Registry.CurrentUser,
+                    @"Software\Classes\Applications\JeffBox.exe",
+                    "FriendlyAppName",
+                    "JeffBox");
             }
             catch { }
         }
-        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName);
-        StartMinimized = e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
+
+        _ipcServer = Services.SingleInstanceIpc.StartServer(SandboxSuffix, files =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (MainWindow is not MainWindow win) return;
+                win.ShowFromTray();
+                if (files.Count > 0)
+                    win.OpenExternalFiles(files);
+            });
+        });
 
         base.OnStartup(e);
 
-        _signalCts = new System.Threading.CancellationTokenSource();
-        var ct = _signalCts.Token;
-        new Thread(() =>
+        var main = new MainWindow();
+        MainWindow = main;
+        if (StartMinimized)
         {
-            try
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    if (_showSignal!.WaitOne(500))
-                        Dispatcher.BeginInvoke(() =>
-                        {
-                            var win = MainWindow as MainWindow;
-                            if (win == null) return;
-                            win.ShowFromTray();
-                            win.ConsumeOpenRequest();
-                        });
-                }
-            }
-            catch (ObjectDisposedException) { }
-        })
-        { IsBackground = true }.Start();
+            // 仅创建 HWND 以初始化托盘/热键/IPC，不显示也不触发布局渲染
+            new WindowInteropHelper(main).EnsureHandle();
+        }
+        else
+        {
+            main.Show();
+        }
+    }
+
+    internal static void SetRegistryValueIfChanged(RegistryKey root, string subKeyPath, string? name, string value)
+    {
+        using (var existingKey = root.OpenSubKey(subKeyPath, writable: false))
+        {
+            if (existingKey?.GetValue(name) is string cur && string.Equals(cur, value, StringComparison.Ordinal))
+                return;
+        }
+        using var key = root.CreateSubKey(subKeyPath);
+        key.SetValue(name, value);
+    }
+
+    /// <summary>备份导入重启前主动停掉 IPC 与释放单实例互斥体，确保新实例立刻接管主实例身份</summary>
+    public void ReleaseSingleInstanceForRestart()
+    {
+        _ipcServer?.Dispose();
+        _ipcServer = null;
+        if (_ownsMutex && _mutex != null)
+        {
+            try { _mutex.ReleaseMutex(); } catch { }
+            _ownsMutex = false;
+        }
+        _mutex?.Dispose();
+        _mutex = null;
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _signalCts?.Cancel();
-        // 不 Dispose 句柄/互斥体：后台线程可能仍在 WaitOne，进程退出时由系统回收更安全
+        ReleaseSingleInstanceForRestart();
         base.OnExit(e);
     }
 }

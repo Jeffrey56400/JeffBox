@@ -15,40 +15,56 @@ public partial class MainWindow : Window
 {
     enum ToolTab { Todo, Md, Launch }
 
-    Dictionary<ToolTab, UIElement>? _toolViews;
     ToolTab _tab = ToolTab.Todo;
+    Views.MdToolView? _mdView;
+    Views.LaunchToolView? _launchView;
+    bool _suppressNavChecked;
+    bool _shownOnce;
+    bool _suppressSaveOnClose;
 
-    const string AppVersion = "1.0.6";
+    static string AppVersion =>
+        typeof(MainWindow).Assembly.GetName().Version is { } v
+            ? $"{v.Major}.{v.Minor}.{v.Build}"
+            : "1.0.6";
 
     bool _mdCloseConfirmed;
 
     public MainWindow()
     {
-        _settings = AppSettings.Load();
+        _settings = AppSettings.Current;
         Loc.Init(_settings.Language);
         Theme.Apply(_settings.Theme);
 
         InitializeComponent();
         InitTodo();
 
-        // 工具页常驻（视图已实例化），启动时恢复上次打开的工具
-        _toolViews = new Dictionary<ToolTab, UIElement>
-        {
-            [ToolTab.Todo] = TodoView,
-            [ToolTab.Md] = MdView,
-            [ToolTab.Launch] = LaunchView,
-        };
-        if (App.PendingOpenFile != null)
+        if (App.PendingOpenFiles.Count > 0)
         {
             // 双击 .md / "打开方式" 直接启动本应用：进入笔记工具的阅读模式
-            var f = App.PendingOpenFile;
-            App.PendingOpenFile = null;
+            _shownOnce = true;
+            var files = App.PendingOpenFiles.ToArray();
+            App.PendingOpenFiles.Clear();
             SwitchTool(ToolTab.Md);
-            _ = MdView.OpenExternalAsync(f);
+            OpenExternalFiles(files);
         }
-        else if (_settings.LastTool == "md") SwitchTool(ToolTab.Md);
-        else if (_settings.LastTool == "launch") SwitchTool(ToolTab.Launch);
-        ConsumeOpenRequest();
+        else if (App.StartMinimized)
+        {
+            // 静默启动只记住页签与导航选中态，延迟实例化工具页并跳过不必要渲染
+            _tab = _settings.LastTool == "md" ? ToolTab.Md
+                 : _settings.LastTool == "launch" ? ToolTab.Launch
+                 : ToolTab.Todo;
+            var nav = _tab == ToolTab.Md ? NavMd : _tab == ToolTab.Launch ? NavLaunch : NavTodo;
+            _suppressNavChecked = true;
+            nav.IsChecked = true;
+            _suppressNavChecked = false;
+            TodoView.Visibility = _tab == ToolTab.Todo ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            _shownOnce = true;
+            if (_settings.LastTool == "md") SwitchTool(ToolTab.Md);
+            else if (_settings.LastTool == "launch") SwitchTool(ToolTab.Launch);
+        }
 
         InitTodoInputsAndTimers();
         InitDetail();
@@ -57,16 +73,30 @@ public partial class MainWindow : Window
         ApplyLanguage();
     }
 
+    Views.MdToolView EnsureMdView()
+    {
+        if (_mdView == null)
+        {
+            _mdView = new Views.MdToolView { Visibility = Visibility.Collapsed };
+            ToolHost.Children.Add(_mdView);
+        }
+        return _mdView;
+    }
+
+    Views.LaunchToolView EnsureLaunchView()
+    {
+        if (_launchView == null)
+        {
+            _launchView = new Views.LaunchToolView { Visibility = Visibility.Collapsed };
+            ToolHost.Children.Add(_launchView);
+        }
+        return _launchView;
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         LoadTodosOnInit();
-        if (TodoStorage.LastLoadFailed)
-        {
-            _trayTipShown = true;
-            _tray?.ShowBalloonTip(6000, Loc.Get("DataCorruptTitle"),
-                Loc.Get("DataCorruptHint"), System.Windows.Forms.ToolTipIcon.Warning);
-        }
 
         // 托盘 + 全局快捷键
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -81,39 +111,44 @@ public partial class MainWindow : Window
         if (!AppPaths.IsSandbox)
             ApplyMdAssociation(_settings.MdAssociate);
         InitTray();
+        if (TodoStorage.LastLoadFailed)
+        {
+            _trayTipShown = true;
+            ShowTrayWarning(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint"));
+            if (!App.StartMinimized)
+                _ = Dispatcher.BeginInvoke(() =>
+                    _ = Views.ThemeDialog.AlertAsync(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint")));
+        }
         InitHotkeyBoxes();
         ApplyAllHotkeys();
         UpdateCloseTooltip();
 
         if (App.StartMinimized)
-        {
-            // OnSourceInitialized 阶段 _isVisible 还是 false，直接 Hide() 是空操作；
-            // 排到布局后再隐藏，静默启动才真正不闪窗口
-            Dispatcher.BeginInvoke(() =>
-            {
-                Hide();
-                _trayTipShown = true; // 静默启动不弹提示
-            });
-        }
+            _trayTipShown = true; // 静默启动不弹提示
     }
 
     protected override async void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        SaveWindowBounds();
+        if (!_suppressSaveOnClose)
+            SaveWindowBounds();
         if (_forceExit || !_settings.MinimizeToTray)
         {
-            // 真正退出前：MD 有未保存修改时询问（主题化弹窗是异步的：
+            // 真正退出前：MD 已实例化且有未保存修改时询问（主题化弹窗是异步的：
             // 先拦截关闭，等用户选完再真正关）
-            if (!_mdCloseConfirmed)
+            if (_mdView != null && !_mdCloseConfirmed)
             {
                 e.Cancel = true;
-                if (await MdView.ConfirmDiscardAsync())
+                if (await _mdView.ConfirmDiscardAsync())
                 {
                     _mdCloseConfirmed = true;
                     // 此刻窗口仍处于关闭流程中，直接 Close() 会抛
                     // "窗口关闭期间无法调用 Close"，排到关闭结束后再关
-                    Dispatcher.BeginInvoke(() => Close());
+                    _ = Dispatcher.BeginInvoke(() => Close());
+                }
+                else
+                {
+                    _forceExit = false; // 取消退出时必须复位，避免后续点关闭误退出
                 }
             }
             return;
@@ -124,8 +159,11 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        Save();
-        _settings.Save();
+        if (!_suppressSaveOnClose)
+        {
+            Save();
+            _settings.Save();
+        }
         DisposeTray();
         UnregisterAllHotkeys();
         base.OnClosed(e);
@@ -133,6 +171,11 @@ public partial class MainWindow : Window
 
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && Views.ThemeDialog.TryHandleEscape())
+        {
+            e.Handled = true;
+            return;
+        }
         if (TryHandleDetailKey(e)) return;
         if (SettingsOverlay.Visibility == Visibility.Visible)
         {
@@ -186,32 +229,59 @@ public partial class MainWindow : Window
 
     // ---------- 工具切换 ----------
 
-    void NavTodo_Checked(object sender, RoutedEventArgs e) => SwitchTool(ToolTab.Todo);
+    void NavTodo_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressNavChecked) SwitchTool(ToolTab.Todo);
+    }
 
-    void NavMd_Checked(object sender, RoutedEventArgs e) => SwitchTool(ToolTab.Md);
+    void NavMd_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressNavChecked) SwitchTool(ToolTab.Md);
+    }
 
-    void NavLaunch_Checked(object sender, RoutedEventArgs e) => SwitchTool(ToolTab.Launch);
+    void NavLaunch_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressNavChecked) SwitchTool(ToolTab.Launch);
+    }
 
     void SwitchTool(ToolTab tab)
     {
-        if (_toolViews == null || tab == _tab) return;
+        if (ToolHost == null) return;
+        var changing = tab != _tab;
         _tab = tab;
         // 同步左侧导航选中态：程序化切换（打开MD/热键直达/上次工具恢复）不会自动勾选，
         // 不同步会导致导航高亮停留在待办、内容却是其他工具页
         var nav = tab == ToolTab.Md ? NavMd : tab == ToolTab.Launch ? NavLaunch : NavTodo;
         if (nav.IsChecked != true)
-            nav.IsChecked = true; // 触发 NavXxx_Checked → SwitchTool，此时 _tab 已相等会直接返回
-        _settings.LastTool = tab == ToolTab.Md ? "md" : tab == ToolTab.Launch ? "launch" : "todo";
-        _settings.Save();
+        {
+            _suppressNavChecked = true;
+            nav.IsChecked = true;
+            _suppressNavChecked = false;
+        }
+        if (changing)
+        {
+            _settings.LastTool = tab == ToolTab.Md ? "md" : tab == ToolTab.Launch ? "launch" : "todo";
+            _settings.Save();
+        }
         if (tab != ToolTab.Md)
             Title = Loc.Get("AppTitle"); // MD 页会带文件名，切走时复位
-        foreach (var kv in _toolViews)
-            kv.Value.Visibility = kv.Key == tab ? Visibility.Visible : Visibility.Collapsed;
+
+        TodoView.Visibility = tab == ToolTab.Todo ? Visibility.Visible : Visibility.Collapsed;
+        if (_mdView != null) _mdView.Visibility = tab == ToolTab.Md ? Visibility.Visible : Visibility.Collapsed;
+        if (_launchView != null) _launchView.Visibility = tab == ToolTab.Launch ? Visibility.Visible : Visibility.Collapsed;
 
         if (tab == ToolTab.Md)
         {
-            MdView.OnShown();
-            MdView.FocusEditor();
+            var mv = EnsureMdView();
+            mv.Visibility = Visibility.Visible;
+            mv.OnShown();
+            mv.FocusEditor();
+        }
+        else if (tab == ToolTab.Launch)
+        {
+            var lv = EnsureLaunchView();
+            lv.Visibility = Visibility.Visible;
+            lv.OnShown();
         }
     }
 
@@ -231,7 +301,7 @@ public partial class MainWindow : Window
         if (md == null) return;
         e.Handled = true;
         SwitchTool(ToolTab.Md);
-        await MdView.OpenExternalAsync(md);
+        await EnsureMdView().OpenExternalAsync(md);
     }
 
     // ---------- 窗口状态持久化 ----------

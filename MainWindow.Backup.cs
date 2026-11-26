@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using TodoApp.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -19,13 +20,13 @@ public partial class MainWindow
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            Services.DataBackup.Export(dlg.FileName);
-            _tray?.ShowBalloonTip(2500, Loc.Get("BackupLabel"),
-                Loc.F("BackupDoneFmt", dlg.FileName), System.Windows.Forms.ToolTipIcon.Info);
+            DataBackup.Export(dlg.FileName);
+            ShowTrayInfo(Loc.Get("BackupLabel"), Loc.F("BackupDoneFmt", dlg.FileName));
         }
-        catch
+        catch (Exception ex)
         {
-            ShowTrayWarning(Loc.Get("ImportFailed") + " · " + dlg.FileName);
+            AppLog.Error("BackupExport", ex, dlg.FileName);
+            _ = Views.ThemeDialog.AlertAsync(Loc.Get("BackupExport"), Loc.Get("ImportFailed") + " · " + dlg.FileName);
         }
     }
 
@@ -33,31 +34,59 @@ public partial class MainWindow
     {
         var dlg = new OpenFileDialog { Filter = "ZIP|*.zip", Title = Loc.Get("BackupImport") };
         if (dlg.ShowDialog(this) != true) return;
-        if (!Services.DataBackup.LooksLikeBackup(dlg.FileName))
+        await ImportBackupFromPathAsync(dlg.FileName);
+    }
+
+    internal async Task<bool> ImportBackupFromPathAsync(string zipPath, bool skipConfirm = false, bool shutdownApp = true)
+    {
+        var check = DataBackup.ValidateBackup(zipPath);
+        if (!check.IsValid)
         {
-            ShowTrayWarning(Loc.Get("BackupInvalid"));
-            return;
+            var detail = check.InvalidEntry != null
+                ? $"{Loc.Get("Shell.BackupInvalidJson")}\n({check.InvalidEntry})"
+                : Loc.Get("BackupInvalid");
+            await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), detail);
+            return false;
         }
-        if (!await Views.ThemeDialog.ConfirmAsync(Loc.Get("BackupImportConfirm"),
+        if (!skipConfirm && !await Views.ThemeDialog.ConfirmAsync(Loc.Get("BackupImportConfirm"),
                 Loc.Get("BackupImport"), danger: true))
-            return;
+            return false;
         try
         {
-            // 覆盖前把当前数据先存一份临时安全副本，误导入还能救
-            var safeCopy = Services.DataBackup.ExportToTemp();
-            Services.DataBackup.Restore(dlg.FileName);
+            // 抑制关闭流程里的旧数据落盘，避免覆盖刚恢复的备份文件
+            _suppressSaveOnClose = true;
             _forceExit = true;
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+
+            // 覆盖前把当前数据先存一份临时安全副本，误导入还能救
+            _ = DataBackup.ExportToTemp();
+            DataBackup.Restore(zipPath);
+
+            // 先释放 IPC 与单实例互斥体，再拉起新进程并传入 --wait-pid 等待本进程彻底退出
+            if (System.Windows.Application.Current is App app)
+                app.ReleaseSingleInstanceForRestart();
+            var exe = Environment.ProcessPath ?? "";
+            if (shutdownApp && !string.IsNullOrEmpty(exe))
             {
-                FileName = Environment.ProcessPath ?? "",
-                UseShellExecute = true,
-            });
-            System.Windows.Application.Current.Shutdown();
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = $"--wait-pid {Environment.ProcessId}",
+                    UseShellExecute = false,
+                });
+            }
+            if (shutdownApp)
+                System.Windows.Application.Current.Shutdown();
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            ShowTrayWarning(Loc.Get("ImportFailed") + " · " + dlg.FileName);
+            _suppressSaveOnClose = false;
+            _forceExit = false;
+            _mdCloseConfirmed = false;
+            AppLog.Error("BackupImport", ex, zipPath);
+            await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("ImportFailed") + " · " + zipPath);
+            return false;
         }
     }
 }

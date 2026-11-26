@@ -1,23 +1,41 @@
 using System.IO;
-using TodoApp.Services;
 
 namespace TodoApp;
 
 public partial class MainWindow
 {
-    /// <summary>消费"打开方式"请求：切到笔记工具并加载该文件</summary>
-    public async void ConsumeOpenRequest()
+    readonly Queue<string> _openFileQueue = new();
+    bool _drainingOpenQueue;
+
+    /// <summary>按顺序打开单个或多个外部 Markdown 文件（连续多次 IPC/命令行触发不丢失、不并发抢弹窗）</summary>
+    public void OpenExternalFiles(IEnumerable<string> paths)
     {
+        foreach (var p in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                _openFileQueue.Enqueue(p);
+        }
+        if (!_drainingOpenQueue && _openFileQueue.Count > 0)
+            _ = DrainOpenQueueAsync();
+    }
+
+    async Task DrainOpenQueueAsync()
+    {
+        _drainingOpenQueue = true;
         try
         {
-            var reqPath = Path.Combine(AppPaths.DataDir, "open_request.txt");
-            if (!System.IO.File.Exists(reqPath)) return;
-            var mdPath = System.IO.File.ReadAllText(reqPath).Trim();
-            System.IO.File.Delete(reqPath);
-            if (mdPath.Length == 0 || !System.IO.File.Exists(mdPath)) return;
-            SwitchTool(ToolTab.Md);
-            await MdView.OpenExternalAsync(mdPath);
+            while (_openFileQueue.Count > 0)
+            {
+                var mdPath = _openFileQueue.Dequeue();
+                if (!File.Exists(mdPath)) continue;
+                SwitchTool(ToolTab.Md);
+                await EnsureMdView().OpenExternalAsync(mdPath);
+            }
         }
         catch { }
+        finally
+        {
+            _drainingOpenQueue = false;
+        }
     }
 }
