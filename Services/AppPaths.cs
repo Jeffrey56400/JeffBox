@@ -3,36 +3,77 @@ using System.IO;
 namespace TodoApp.Services;
 
 /// <summary>
-/// 数据目录统一入口：%APPDATA%\JeffBox。
-/// v1.0 起名 JeffBox，首次启动时从旧版 TodoApp 目录迁移（原目录保留，可回退旧版）。
-/// 设置环境变量 JEFFBOX_DATA 可重定向数据目录（自动化测试专用沙箱，避免碰真实数据）。
+/// 数据目录统一入口：
+/// 1) 环境变量 JEFFBOX_DATA（沙箱测试优先级最高）；
+/// 2) 便携模式（exe 同目录存在 JeffBox.portable 文件或 data\ 目录）→ &lt;exe目录&gt;\data；
+/// 3) 默认模式：%APPDATA%\JeffBox（首次启动从旧版 TodoApp 迁移，原目录保留）。
 /// </summary>
 public static class AppPaths
 {
     const string MigratedMarkerName = ".migrated";
+    const string PortableMarkerFile = "JeffBox.portable";
+    const string PortableDataFolder = "data";
 
     public static bool IsSandbox =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JEFFBOX_DATA"));
 
-    public static string DataDir
+    public static bool IsPortable
     {
         get
         {
-            var sandbox = Environment.GetEnvironmentVariable("JEFFBOX_DATA");
-            if (!string.IsNullOrWhiteSpace(sandbox))
-                return sandbox;
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "JeffBox");
+            _ = ResolveDataDir(Environment.GetEnvironmentVariable("JEFFBOX_DATA"), GetExeDirectory(), out var portable);
+            return portable;
         }
+    }
+
+    public static string DataDir =>
+        ResolveDataDir(Environment.GetEnvironmentVariable("JEFFBOX_DATA"), GetExeDirectory(), out _);
+
+    static string? GetExeDirectory()
+    {
+        var proc = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(proc))
+        {
+            var dir = Path.GetDirectoryName(proc);
+            if (!string.IsNullOrEmpty(dir)) return dir;
+        }
+        return string.IsNullOrWhiteSpace(AppContext.BaseDirectory) ? null : AppContext.BaseDirectory;
+    }
+
+    internal static bool HasPortableMarker(string exeDir)
+    {
+        if (string.IsNullOrWhiteSpace(exeDir)) return false;
+        return File.Exists(Path.Combine(exeDir, PortableMarkerFile)) ||
+               Directory.Exists(Path.Combine(exeDir, PortableDataFolder));
+    }
+
+    internal static string ResolveDataDir(string? sandboxEnv, string? exeDir, out bool isPortable)
+    {
+        if (!string.IsNullOrWhiteSpace(sandboxEnv))
+        {
+            isPortable = false;
+            return sandboxEnv;
+        }
+
+        if (!string.IsNullOrWhiteSpace(exeDir) && HasPortableMarker(exeDir))
+        {
+            isPortable = true;
+            return Path.Combine(exeDir, PortableDataFolder);
+        }
+
+        isPortable = false;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "JeffBox");
     }
 
     static string LegacyDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TodoApp");
 
-    /// <summary>确保首次运行时从旧版目录整体迁移。测试沙箱（JEFFBOX_DATA）不迁移，保持纯净</summary>
+    /// <summary>确保首次运行时从旧版目录整体迁移（沙箱与便携模式不迁移），并清理过期临时文件</summary>
     public static void EnsureMigrated()
     {
-        if (IsSandbox) return;
-        MigrateDirectory(LegacyDir, DataDir);
+        if (!IsSandbox && !IsPortable)
+            MigrateDirectory(LegacyDir, DataDir);
+        AtomicFile.CleanupStaleTempFiles(DataDir);
     }
 
     /// <summary>
