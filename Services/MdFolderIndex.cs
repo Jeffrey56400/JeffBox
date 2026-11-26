@@ -1,0 +1,331 @@
+using System.IO;
+using System.Text;
+
+namespace TodoApp.Services;
+
+public sealed record MdSearchHit(
+    string FilePath,
+    string RelativePath,
+    string Title,
+    int LineNumber,
+    int Column,
+    int MatchLength,
+    string Snippet);
+
+/// <summary>
+/// 跨文档全文检索（按需建索引）：
+/// 仅在用户主动选择目录触发检索时建立内存中倒排索引（ASCII 词 + CJK 二元切片），
+/// 复查时按文件修改时间与大小增量更新，避免全盘后台扫描。
+/// </summary>
+public sealed class MdFolderIndex
+{
+    sealed class IndexedDoc
+    {
+        public required string Path { get; init; }
+        public required string RelativePath { get; init; }
+        public required string Title { get; init; }
+        public required long WriteTicks { get; init; }
+        public required long Length { get; init; }
+        public required string Text { get; init; }
+        public required List<string> Tokens { get; init; }
+    }
+
+    const long MaxIndexBytes = 4L * 1024 * 1024;
+    readonly object _gate = new();
+    string _folder = "";
+    readonly Dictionary<string, IndexedDoc> _docs = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, HashSet<string>> _inverted = new(StringComparer.OrdinalIgnoreCase);
+
+    public string CurrentFolder
+    {
+        get { lock (_gate) return _folder; }
+    }
+
+    public int DocumentCount
+    {
+        get { lock (_gate) return _docs.Count; }
+    }
+
+    public async Task<int> BuildOrRefreshAsync(string folder, CancellationToken ct = default)
+    {
+        var fullRoot = Path.GetFullPath(folder).TrimEnd('\\', '/');
+        return await Task.Run(() =>
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var diskFiles = EnumerateSearchableFiles(fullRoot).ToList();
+            var toIndex = new List<(string Path, long WriteTicks, long Length)>();
+
+            lock (_gate)
+            {
+                if (!string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    _folder = fullRoot;
+                    _docs.Clear();
+                    _inverted.Clear();
+                }
+
+                foreach (var f in diskFiles)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var info = new FileInfo(f);
+                        if (!info.Exists || info.Length > MaxIndexBytes) continue;
+                        seen.Add(f);
+                        if (_docs.TryGetValue(f, out var existing) &&
+                            existing.WriteTicks == info.LastWriteTimeUtc.Ticks &&
+                            existing.Length == info.Length)
+                            continue;
+                        toIndex.Add((f, info.LastWriteTimeUtc.Ticks, info.Length));
+                    }
+                    catch { }
+                }
+
+                var removed = _docs.Keys.Where(k => !seen.Contains(k)).ToList();
+                foreach (var r in removed)
+                    RemoveDocLocked(r);
+            }
+
+            var updated = new List<IndexedDoc>(toIndex.Count);
+            foreach (var item in toIndex)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var (text, _) = MdFileIo.ReadSmart(item.Path);
+                    var rel = Path.GetRelativePath(fullRoot, item.Path);
+                    var title = ExtractTitle(text, Path.GetFileName(item.Path));
+                    var tokens = ExtractTokens(text);
+                    updated.Add(new IndexedDoc
+                    {
+                        Path = item.Path,
+                        RelativePath = rel,
+                        Title = title,
+                        WriteTicks = item.WriteTicks,
+                        Length = item.Length,
+                        Text = text,
+                        Tokens = tokens,
+                    });
+                }
+                catch { }
+            }
+
+            lock (_gate)
+            {
+                if (!string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase))
+                    return _docs.Count;
+                foreach (var doc in updated)
+                {
+                    RemoveDocLocked(doc.Path);
+                    _docs[doc.Path] = doc;
+                    foreach (var tok in doc.Tokens)
+                    {
+                        if (!_inverted.TryGetValue(tok, out var set))
+                        {
+                            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            _inverted[tok] = set;
+                        }
+                        set.Add(doc.Path);
+                    }
+                }
+                return _docs.Count;
+            }
+        }, ct);
+    }
+
+    public List<MdSearchHit> Search(string query, int maxResults = 200)
+    {
+        var hits = new List<MdSearchHit>();
+        var q = query.Trim();
+        if (q.Length == 0) return hits;
+
+        List<IndexedDoc> candidates;
+        lock (_gate)
+        {
+            if (_docs.Count == 0) return hits;
+            var qTokens = ExtractTokens(q);
+            if (qTokens.Count > 0)
+            {
+                HashSet<string>? intersect = null;
+                foreach (var tok in qTokens)
+                {
+                    if (!_inverted.TryGetValue(tok, out var posting))
+                    {
+                        intersect = new HashSet<string>();
+                        break;
+                    }
+                    if (intersect == null)
+                        intersect = new HashSet<string>(posting, StringComparer.OrdinalIgnoreCase);
+                    else
+                        intersect.IntersectWith(posting);
+                    if (intersect.Count == 0) break;
+                }
+                candidates = intersect == null
+                    ? _docs.Values.ToList()
+                    : intersect.Select(p => _docs[p]).ToList();
+            }
+            else
+            {
+                candidates = _docs.Values.ToList();
+            }
+        }
+
+        candidates.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath));
+
+        foreach (var doc in candidates)
+        {
+            ScanDocLines(doc, q, hits, maxResults);
+            if (hits.Count >= maxResults) break;
+        }
+        return hits;
+    }
+
+    static void ScanDocLines(IndexedDoc doc, string query, List<MdSearchHit> hits, int maxResults)
+    {
+        var text = doc.Text;
+        int pos = 0;
+        int lineNo = 0;
+        while (pos <= text.Length)
+        {
+            int nl = text.IndexOf('\n', pos);
+            int end = nl >= 0 ? nl : text.Length;
+            int len = end - pos;
+            if (len > 0 && text[pos + len - 1] == '\r') len--;
+            if (len > 0)
+            {
+                var lineSpan = text.AsSpan(pos, len);
+                int col = lineSpan.IndexOf(query.AsSpan(), StringComparison.OrdinalIgnoreCase);
+                if (col >= 0)
+                {
+                    var snippet = BuildSnippet(lineSpan, col, query.Length);
+                    hits.Add(new MdSearchHit(doc.Path, doc.RelativePath, doc.Title, lineNo, col, query.Length, snippet));
+                    if (hits.Count >= maxResults) return;
+                }
+            }
+            lineNo++;
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+    }
+
+    static string BuildSnippet(ReadOnlySpan<char> line, int col, int matchLen)
+    {
+        int start = Math.Max(0, col - 24);
+        int end = Math.Min(line.Length, col + matchLen + 56);
+        var slice = line[start..end].Trim().ToString();
+        if (start > 0) slice = "…" + slice;
+        if (end < line.Length) slice += "…";
+        return slice;
+    }
+
+    void RemoveDocLocked(string path)
+    {
+        if (!_docs.TryGetValue(path, out var old)) return;
+        _docs.Remove(path);
+        foreach (var tok in old.Tokens)
+        {
+            if (_inverted.TryGetValue(tok, out var set))
+            {
+                set.Remove(path);
+                if (set.Count == 0) _inverted.Remove(tok);
+            }
+        }
+    }
+
+    static string ExtractTitle(string text, string fallback)
+    {
+        int pos = 0;
+        for (int i = 0; i < 20 && pos <= text.Length; i++)
+        {
+            int nl = text.IndexOf('\n', pos);
+            int end = nl >= 0 ? nl : text.Length;
+            var span = text.AsSpan(pos, end - pos).Trim();
+            if (span.StartsWith("# "))
+            {
+                var t = span[2..].Trim().ToString();
+                if (t.Length > 0) return t;
+            }
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        return fallback;
+    }
+
+    static List<string> ExtractTokens(string text)
+    {
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var asciiBuf = new StringBuilder();
+        char prevNonAscii = '\0';
+
+        foreach (char ch in text)
+        {
+            if (ch <= 0x7F)
+            {
+                prevNonAscii = '\0';
+                if (char.IsLetterOrDigit(ch) || ch == '_')
+                {
+                    asciiBuf.Append(char.ToLowerInvariant(ch));
+                }
+                else
+                {
+                    if (asciiBuf.Length >= 2) tokens.Add(asciiBuf.ToString());
+                    asciiBuf.Clear();
+                }
+            }
+            else
+            {
+                if (asciiBuf.Length >= 2) tokens.Add(asciiBuf.ToString());
+                asciiBuf.Clear();
+
+                if (char.IsLetterOrDigit(ch))
+                {
+                    if (prevNonAscii != '\0')
+                        tokens.Add(string.Concat(prevNonAscii, ch));
+                    prevNonAscii = ch;
+                }
+                else
+                {
+                    prevNonAscii = '\0';
+                }
+            }
+        }
+        if (asciiBuf.Length >= 2) tokens.Add(asciiBuf.ToString());
+        return tokens.ToList();
+    }
+
+    static IEnumerable<string> EnumerateSearchableFiles(string root)
+    {
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+            IEnumerable<string> subs;
+            try { subs = Directory.EnumerateDirectories(dir); }
+            catch { continue; }
+            foreach (var sub in subs)
+            {
+                var name = Path.GetFileName(sub);
+                if (name.StartsWith('.') ||
+                    name.Equals("assets", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("obj", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                stack.Push(sub);
+            }
+
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(dir); }
+            catch { continue; }
+            foreach (var f in files)
+            {
+                var ext = Path.GetExtension(f);
+                if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+                    yield return f;
+            }
+        }
+    }
+}

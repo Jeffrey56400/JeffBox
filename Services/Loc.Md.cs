@@ -2,5 +2,44 @@ namespace TodoApp.Services;
 
 public sealed partial class Loc
 {
-    static IEnumerable<KeyValuePair<string, (string Zh, string En)>> MdStrings() => [];
+    static IEnumerable<KeyValuePair<string, (string Zh, string En)>> MdStrings() => new Dictionary<string, (string Zh, string En)>
+    {
+        ["Md.ReadOnlyFile"] = ("只读", "Read-only"),
+        ["Md.ErrorTitle"] = ("操作失败", "Operation Failed"),
+        ["Md.OpenFailedFmt"] = ("无法打开文件：{0}", "Could not open file: {0}"),
+        ["Md.SaveFailedFmt"] = ("保存文件失败：{0}", "Could not save file: {0}"),
+        ["Md.Copy"] = ("复制", "Copy"),
+        ["Md.SelectAll"] = ("全选", "Select All"),
+        ["Md.Split"] = ("分屏", "Split"),
+        ["Md.SplitTip"] = ("宽窗口分屏实时预览", "Side-by-side live preview"),
+        ["Md.SplitTooNarrowTip"] = ("窗口加宽后可开启分屏预览", "Widen the window to enable split preview"),
+        ["Md.Export"] = ("导出", "Export"),
+        ["Md.ExportHtmlLight"] = ("导出 HTML（浅色）", "Export HTML (Light)"),
+        ["Md.ExportHtmlDark"] = ("导出 HTML（深色）", "Export HTML (Dark)"),
+        ["Md.PrintPdf"] = ("打印 / 导出 PDF…", "Print / Export PDF…"),
+        ["Md.BatchExport"] = ("批量导出文件夹…", "Batch Export Folder…"),
+        ["Md.ExportDoneTitle"] = ("导出完成", "Export Complete"),
+        ["Md.ExportDoneFmt"] = ("已导出到：{0}", "Exported to: {0}"),
+        ["Md.ExportFailedFmt"] = ("导出失败：{0}", "Export failed: {0}"),
+        ["Md.BatchPickSource"] = ("选择包含 Markdown 文档的文件夹", "Select source folder with Markdown files"),
+        ["Md.BatchPickOutput"] = ("选择 HTML 输出文件夹", "Select output folder for HTML files"),
+        ["Md.BatchEmpty"] = ("所选文件夹内没有找到 .md / .markdown 文件", "No .md / .markdown files found in the selected folder"),
+        ["Md.BatchDoneFmt"] = ("批量导出完成：成功 {0} 个，失败 {1} 个\n输出位置：{2}", "Batch export complete: {0} succeeded, {1} failed\nOutput: {2}"),
+        ["Md.SearchDocs"] = ("全文检索", "Search Docs"),
+        ["Md.SearchDocsTip"] = ("跨文档全文检索 (Ctrl+Shift+F)", "Search across documents (Ctrl+Shift+F)"),
+        ["Md.SearchFolderPlaceholder"] = ("输入关键词搜索文件夹内的 Markdown 文档…", "Search text across Markdown files in folder…"),
+        ["Md.PickFolder"] = ("选择文件夹", "Choose Folder"),
+        ["Md.RefreshIndex"] = ("刷新索引", "Refresh"),
+        ["Md.IndexStatsFmt"] = ("{0} 篇文档 · {1} 条匹配", "{0} files · {1} match(es)"),
+        ["Md.NoFolderPicked"] = ("请先选择要检索的文档文件夹", "Choose a folder to index and search"),
+        ["Md.ExternalModified"] = ("文件已在外部被修改，是否重新加载？", "File modified externally. Reload from disk?"),
+        ["Md.ExternalDeleted"] = ("原文件在磁盘上已被移动或删除", "Original file was moved or deleted on disk"),
+        ["Md.Reload"] = ("重新加载", "Reload"),
+        ["Md.Ignore"] = ("忽略", "Ignore"),
+        ["Md.RecoverTitle"] = ("发现未保存的笔记草稿", "Recover Unsaved Draft"),
+        ["Md.RecoverPromptFmt"] = ("上次异常退出前有未保存草稿（{0}，保存于 {1}），是否恢复？", "Found an unsaved draft from an unexpected exit ({0}, saved at {1}). Recover it?"),
+        ["Md.RecoverBtn"] = ("恢复草稿", "Recover"),
+        ["Md.DraftRecovered"] = ("已恢复草稿", "Draft recovered"),
+        ["Md.Close"] = ("关闭", "Close"),
+    };
 }
