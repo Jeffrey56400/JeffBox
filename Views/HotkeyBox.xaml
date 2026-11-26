@@ -15,7 +15,7 @@
                     Focusable="True" Cursor="Hand"
                     PreviewKeyDown="Box_PreviewKeyDown"
                     MouseLeftButtonUp="Box_Click"
-                    GotFocus="Box_FocusChanged" LostFocus="Box_FocusChanged">
+                    GotKeyboardFocus="Box_FocusChanged" LostKeyboardFocus="Box_FocusChanged">
                 <TextBlock x:Name="ComboText" Text="—" FontSize="12.5"
                            Foreground="{DynamicResource TextMain}"
                            HorizontalAlignment="Center" />
