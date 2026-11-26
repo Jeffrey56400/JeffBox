@@ -20,5 +20,6 @@ public sealed partial class Loc
         new("Launcher.DataCorruptTitle", ("快捷启动数据读取失败", "Failed to read launcher data")),
         new("Launcher.DataCorruptHint", ("tools.json 已损坏，原文件已备份为 .corrupt-*，本次改动不会写盘，避免覆盖你的数据", "tools.json is corrupt; a .corrupt-* backup was kept and writing is disabled this session to protect your data")),
         new("Launcher.ReadOnlyBanner", ("tools.json 已损坏并开启只读保护（已备份为 .corrupt-*），本次改动不会写盘", "tools.json is corrupt — read-only protection active (.corrupt-* backup kept)")),
+        new("Launcher.CtrlKeepTip", ("按住 Ctrl 启动可保留窗口", "Hold Ctrl while launching to keep window open")),
     ];
 }

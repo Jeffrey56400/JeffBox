@@ -102,6 +102,9 @@ public partial class MainWindow
         OpenPosLabelTb.Text = Loc.Get("OpenPosLabel");
         RebuildOpenPosItems();
         _posComboReady = true;
+        LaunchHideLabelTb.Text = Loc.Get("Shell.LaunchHideLabel");
+        LaunchHideToggleTb.Text = Loc.Get("Shell.LaunchHideToggle");
+        SyncLaunchHide();
         HotkeyLabelTb.Text = Loc.Get("HotkeyLabel");
         HkMain.RefreshLocale();
         HkTodo.RefreshLocale();
@@ -145,6 +148,7 @@ public partial class MainWindow
         SyncThemeChecks();
         SyncCloseBehavior();
         AutoStartToggle.IsChecked = _settings.AutoStart;
+        SyncLaunchHide();
         SyncMdAssoc();
         SyncHotkeyChecks();
 
@@ -284,5 +288,21 @@ public partial class MainWindow
     {
         if (MdAssocToggle == null) return;
         MdAssocToggle.IsChecked = _settings.MdAssociate;
+    }
+
+    void SyncLaunchHide()
+    {
+        if (LaunchHideToggle == null) return;
+        LaunchHideToggle.IsChecked = AppSettings.Current.HideAfterLaunch;
+    }
+
+    void LaunchHideToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (LaunchHideToggle.IsChecked == null) return;
+        var on = LaunchHideToggle.IsChecked == true;
+        var cur = AppSettings.Current;
+        if (cur.HideAfterLaunch == on) return;
+        cur.HideAfterLaunch = on;
+        cur.Save();
     }
 }

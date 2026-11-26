@@ -1790,6 +1790,21 @@
                     <ComboBox x:Name="OpenPosCombo" Style="{StaticResource FlatCombo}" Width="196"
                               HorizontalAlignment="Left" SelectionChanged="OpenPosCombo_SelectionChanged" />
 
+                    <TextBlock x:Name="LaunchHideLabelTb" Style="{StaticResource SettingsLabel}" Text="快捷启动" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox x:Name="LaunchHideToggle" Grid.Column="0"
+                                  Style="{StaticResource SwitchCheck}" VerticalAlignment="Center"
+                                  Checked="LaunchHideToggle_Changed" Unchecked="LaunchHideToggle_Changed" />
+                        <TextBlock x:Name="LaunchHideToggleTb" Grid.Column="2" Text="启动程序后自动隐藏窗口"
+                                   FontSize="11.5" Foreground="{DynamicResource TextSub}"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </Grid>
+
                     <TextBlock x:Name="HotkeyLabelTb" Style="{StaticResource SettingsLabel}" Text="全局快捷键" />
                     <StackPanel>
                         <views:HotkeyBox x:Name="HkMain" />

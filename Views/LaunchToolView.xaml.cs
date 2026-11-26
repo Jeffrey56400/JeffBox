@@ -29,6 +29,9 @@ public partial class LaunchToolView : UserControl
 {
     const string TileDragFmt = "TodoApp_LaunchTile";
 
+    /// <summary>快捷方式启动成功后触发；参数 keepOpen 为 true 表示按住了 Ctrl 临时保留窗口</summary>
+    public event Action<bool>? Launched;
+
     public class TileVm : System.ComponentModel.INotifyPropertyChanged
     {
         public required LaunchItem Item { get; init; }
@@ -48,9 +51,11 @@ public partial class LaunchToolView : UserControl
             }
         }
 
-        public string CountTip => Item.LaunchCount > 0
-            ? Loc.F("LaunchCountFmt", Item.LaunchCount)
-            : Loc.Get("LaunchCountZero");
+        public string CountTip =>
+            (Item.LaunchCount > 0
+                ? Loc.F("LaunchCountFmt", Item.LaunchCount)
+                : Loc.Get("LaunchCountZero"))
+            + "\n" + Loc.Get("Launcher.CtrlKeepTip");
 
         public void RefreshTip(string prop = nameof(CountTip)) =>
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));
@@ -1182,7 +1187,10 @@ public partial class LaunchToolView : UserControl
         }
     }
 
-    async void Launch(TileVm vm)
+    void Launch(TileVm vm) =>
+        _ = LaunchCoreAsync(vm, (Keyboard.Modifiers & ModifierKeys.Control) != 0);
+
+    internal async Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen)
     {
         vm.Item.LaunchCount++;
         vm.RefreshTip();
@@ -1200,15 +1208,20 @@ public partial class LaunchToolView : UserControl
                 psi.WorkingDirectory = Environment.ExpandEnvironmentVariables(
                     LauncherTarget.UnwrapOuterQuotes(vm.Item.WorkingDir.Trim()));
 
+            // 允许即将启动的子进程拿到前台焦点（尤其配合后续主窗口隐藏）
+            Native.AllowSetForegroundWindow(Native.ASFW_ANY);
             await Task.Run(() =>
             {
                 using var _ = Process.Start(psi);
             });
+            Launched?.Invoke(keepOpen);
+            return true;
         }
         catch (Exception ex)
         {
             AppLog.Error("LaunchToolView.Launch", ex);
             await WarnAsync(Loc.Get("ImportFailed") + " · " + vm.Item.Path, Loc.Get("Launcher.LaunchFailedTitle"));
+            return false;
         }
     }
 

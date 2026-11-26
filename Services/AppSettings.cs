@@ -48,6 +48,9 @@ public class AppSettings
     /// <summary>启动 / 快捷方式呼出时窗口出现的位置：remember(默认) / screen(鼠标屏居中) / near(鼠标附近)</summary>
     public string OpenPosition { get; set; } = "remember";
 
+    /// <summary>启动器打开快捷方式后自动隐藏窗口</summary>
+    public bool HideAfterLaunch { get; set; } = true;
+
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
 
