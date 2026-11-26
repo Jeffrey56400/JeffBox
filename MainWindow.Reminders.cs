@@ -175,15 +175,16 @@ public partial class MainWindow
         _bannerTimer.Start();
     }
 
-    void NotifyTrayReminder(string title, string msg, TodoViewModel vm)
-    {
-        // TODO(shell2): 接入 ShowTrayInfo(title, msg, () => OpenReminderTaskFromTray(vm.Id))
-        ShowTrayInfo(title, msg);
-    }
+    void NotifyTrayReminder(string title, string msg, TodoViewModel vm) =>
+        ShowTrayInfo(title, msg, () => OpenReminderTaskFromTray(vm.Id));
 
     internal void OpenReminderTaskFromTray(Guid todoId)
     {
         ShowFromTray();
+        if (SettingsOverlay.Visibility == Visibility.Visible)
+            CloseSettings();
+        if (MoveOverlay.Visibility == Visibility.Visible)
+            CloseMoveOverlay();
         if (_tab != ToolTab.Todo)
             SwitchTool(ToolTab.Todo);
         var vm = FindVmById(todoId);

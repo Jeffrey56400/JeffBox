@@ -199,7 +199,7 @@ public partial class MainWindow
             Effect = hasTasks
                 ? new System.Windows.Media.Effects.DropShadowEffect
                 {
-                    BlurRadius = 10, ShadowDepth = 1, Direction = 270, Opacity = 0.08, Color = ColorFromHex("#3A4160"),
+                    BlurRadius = 10, ShadowDepth = 1, Direction = 270, Opacity = 0.08, Color = Theme.Color("ShadowColor"),
                 }
                 : null,
         };

@@ -78,7 +78,7 @@
             <Setter Property="Effect">
                 <Setter.Value>
                     <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270"
-                                      Opacity="0.10" Color="#3A4160" />
+                                      Opacity="0.10" Color="{DynamicResource ShadowColor}" />
                 </Setter.Value>
             </Setter>
             <Style.Triggers>
@@ -86,28 +86,16 @@
                     <Setter Property="Effect">
                         <Setter.Value>
                             <DropShadowEffect BlurRadius="10" ShadowDepth="1" Direction="270"
-                                              Opacity="0.05" Color="#3A4160" />
+                                              Opacity="0.05" Color="{DynamicResource ShadowColor}" />
                         </Setter.Value>
                     </Setter>
                 </DataTrigger>
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="TodoFocusVisual">
-            <Setter Property="Control.Template">
-                <Setter.Value>
-                    <ControlTemplate>
-                        <Rectangle Stroke="{DynamicResource Accent}" StrokeThickness="1.6"
-                                   StrokeDashArray="2 2" RadiusX="8" RadiusY="8" Margin="-2"
-                                   SnapsToDevicePixels="True" />
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <!-- ============ 圆形勾选框（带动画） ============ -->
         <Style x:Key="TodoCheck" TargetType="CheckBox">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource TodoFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Template">
@@ -115,13 +103,13 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Grid Width="34" Height="34" Background="Transparent">
                             <Ellipse x:Name="FocusRing" Width="28" Height="28"
-                                     Stroke="{DynamicResource Accent}" StrokeThickness="1.5" Opacity="0" />
+                                     Stroke="{DynamicResource FocusRing}" StrokeThickness="1.5" Opacity="0" />
                             <Ellipse x:Name="Ring" Width="21" Height="21"
                                      Stroke="{DynamicResource TrackOff}" StrokeThickness="1.6" />
                             <Ellipse x:Name="Fill" Width="21" Height="21"
                                      Fill="{DynamicResource Accent}" Opacity="0" />
                             <Path x:Name="Check" Data="M 6.5,11.2 L 10.2,14.8 L 16,7.5"
-                                  Stroke="White" StrokeThickness="2.4"
+                                  Stroke="{DynamicResource OnAccent}" StrokeThickness="2.4"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                   Opacity="0" />
                         </Grid>
@@ -173,13 +161,13 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Grid Width="24" Height="24" Background="Transparent">
                             <Ellipse x:Name="FocusRing" Width="20" Height="20"
-                                     Stroke="{DynamicResource Accent}" StrokeThickness="1.4" Opacity="0" />
+                                     Stroke="{DynamicResource FocusRing}" StrokeThickness="1.4" Opacity="0" />
                             <Ellipse x:Name="Ring" Width="14" Height="14"
                                      Stroke="{DynamicResource TrackOff}" StrokeThickness="1.4" />
                             <Ellipse x:Name="Fill" Width="14" Height="14"
                                      Fill="{DynamicResource Accent}" Opacity="0" />
                             <Path x:Name="Check" Data="M 4.3,7.4 L 6.7,9.8 L 10.6,5"
-                                  Stroke="White" StrokeThickness="1.8"
+                                  Stroke="{DynamicResource OnAccent}" StrokeThickness="1.8"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                   Opacity="0" />
                         </Grid>
@@ -240,7 +228,7 @@
 
         <!-- ============ 删除按钮（悬停卡片时出现） ============ -->
         <Style x:Key="DeleteBtn" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource TodoFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Visibility" Value="Collapsed" />
             <Setter Property="Width" Value="28" />
             <Setter Property="Height" Value="28" />
@@ -272,7 +260,7 @@
 
         <!-- ============ 卡片右侧「›」：展开子任务 / 打开详情 ============ -->
         <Style x:Key="ChevronBtn" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource TodoFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Width" Value="28" />
             <Setter Property="Height" Value="28" />
             <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
@@ -332,7 +320,7 @@
                                 <Setter TargetName="Bd" Property="Effect">
                                     <Setter.Value>
                                         <DropShadowEffect BlurRadius="10" ShadowDepth="0"
-                                                          Opacity="0.20" Color="#5B7CFF" />
+                                                          Opacity="0.20" Color="{DynamicResource AccentShadowColor}" />
                                     </Setter.Value>
                                 </Setter>
                             </Trigger>
@@ -350,7 +338,7 @@
 
         <!-- ============ 优先级选择按钮 ============ -->
         <Style x:Key="PriorityBtn" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{StaticResource TodoFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Background" Value="{DynamicResource Pill}" />
             <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
             <Setter Property="FontSize" Value="12" />
@@ -408,7 +396,7 @@
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource TodoFocusVisual}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
@@ -424,17 +412,17 @@
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}" />
-                                <Setter Property="Foreground" Value="White" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FocusRing}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsChecked" Value="True" />
                                     <Condition Property="IsKeyboardFocused" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TextMain}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FocusRing}" />
                             </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -1145,7 +1133,7 @@
                     MaxHeight="{Binding ActualHeight, RelativeSource={RelativeSource FindAncestor, AncestorType=Window}}">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270"
-                                      Opacity="0.08" Color="#3A4160" />
+                                      Opacity="0.08" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
@@ -1374,7 +1362,7 @@
                         MaxHeight="170">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270"
-                                          Opacity="0.08" Color="#3A4160" />
+                                          Opacity="0.08" Color="{DynamicResource ShadowColor}" />
                     </Border.Effect>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="CalTaskList" />
@@ -1426,7 +1414,7 @@
                 <Border Width="72" Height="72" CornerRadius="36" Background="{DynamicResource Card}">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="18" ShadowDepth="2" Direction="270"
-                                          Opacity="0.10" Color="#3A4160" />
+                                          Opacity="0.10" Color="{DynamicResource ShadowColor}" />
                     </Border.Effect>
                     <TextBlock Text="✓" FontSize="34" Foreground="{DynamicResource Accent}" Opacity="0.55"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -1451,7 +1439,7 @@
                         MouseEnter="PreviewPopup_Enter" MouseLeave="PreviewPopup_Leave"
                         MouseLeftButtonUp="PreviewPopup_Click">
                     <Border.Effect>
-                        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.22" Color="#10131F" />
+                        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.22" Color="{DynamicResource ShadowColor}" />
                     </Border.Effect>
                     <StackPanel>
                         <TextBlock x:Name="PreviewTitleTb" Text="{Binding Text}"
@@ -1484,7 +1472,7 @@
                     BorderBrush="{DynamicResource Line}" BorderThickness="1.2"
                     CornerRadius="10" Padding="14,8">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.20" Color="#10131F" />
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.20" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="UndoMsgTb" Foreground="{DynamicResource TextMain}" FontSize="12.5" VerticalAlignment="Center"
@@ -1526,7 +1514,7 @@
                     </LinearGradientBrush>
                 </Border.Background>
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Color="#3A3E6E" />
+                    <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <Border.RenderTransform>
                     <TranslateTransform x:Name="BannerShift" />
@@ -1576,7 +1564,7 @@
         <!-- ======== 详情浮层（实时编辑，任意层级） ======== -->
         <Grid x:Name="DetailOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
               KeyboardNavigation.TabNavigation="Cycle">
-            <Border x:Name="OverlayMask" Background="#73161C2E" Opacity="0"
+            <Border x:Name="OverlayMask" Background="{DynamicResource OverlayMask}" Opacity="0"
                     MouseLeftButtonUp="OverlayMask_MouseLeftButtonUp" />
             <Border x:Name="OverlayCard" Width="382" CornerRadius="16" Background="{DynamicResource Card}"
                     Padding="22,18" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -1586,7 +1574,7 @@
                     <ScaleTransform x:Name="OverlayScale" ScaleX="0.96" ScaleY="0.96" />
                 </Border.RenderTransform>
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="#1A2038" />
+                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
@@ -1749,7 +1737,7 @@
         <!-- ======== 移动任务到目标父级浮层（右键「移到…」） ======== -->
         <Grid x:Name="MoveOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
               KeyboardNavigation.TabNavigation="Cycle">
-            <Border x:Name="MoveMask" Background="#73161C2E" Opacity="0"
+            <Border x:Name="MoveMask" Background="{DynamicResource OverlayMask}" Opacity="0"
                     MouseLeftButtonUp="MoveMask_MouseLeftButtonUp" />
             <Border x:Name="MoveCard" Width="350" CornerRadius="16" Background="{DynamicResource Card}"
                     Padding="20,16" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -1758,7 +1746,7 @@
                     <ScaleTransform x:Name="MoveScale" ScaleX="0.96" ScaleY="0.96" />
                 </Border.RenderTransform>
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="#1A2038" />
+                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <Grid>
                     <Grid.RowDefinitions>

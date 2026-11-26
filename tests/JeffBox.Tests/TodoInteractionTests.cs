@@ -552,11 +552,15 @@ public class TodoInteractionTests
                 var bannerHost = (Grid)win.FindName("BannerHost");
                 Assert.NotEqual(Visibility.Visible, bannerHost.Visibility);
                 Assert.Contains(dueTask.Id, notified);
+                Assert.NotNull(GetFieldOrNull<Action>(win, "_trayBalloonClick"));
 
-                // Restore window, snooze via Detail snooze button -> clears notified & reschedules timer
-                win.WindowState = WindowState.Normal;
+                // Clicking tray balloon restores window, opens detail for that task, and allows snoozing
+                Invoke(win, "OnTrayBalloonClicked");
                 WpfStaHost.Pump();
-                Invoke(win, "OpenDetail", dueTask);
+                Assert.Equal(WindowState.Normal, win.WindowState);
+                var detailOverlay = (Grid)win.FindName("DetailOverlay");
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+                Assert.Same(dueTask, GetFieldOrNull<TodoViewModel>(win, "_detailVm"));
                 var snoozePanel = (StackPanel)win.FindName("DetailSnoozePanel");
                 Assert.Equal(Visibility.Visible, snoozePanel.Visibility);
                 var snooze15 = (Button)win.FindName("DetailSnooze15mBtn");
@@ -672,6 +676,26 @@ public class TodoInteractionTests
                     KeyboardNavigation.GetTabNavigation((Grid)win1.FindName("DetailOverlay")));
                 Assert.Equal(KeyboardNavigationMode.Cycle,
                     KeyboardNavigation.GetTabNavigation((Grid)win1.FindName("MoveOverlay")));
+
+                // Visual theme checks in Dark mode: themed Popup/Toast + border, light image wrap, readable done text
+                var prevTheme = Theme.Current;
+                try
+                {
+                    Theme.Apply(Theme.Dark);
+                    WpfStaHost.Pump();
+                    var previewCard = (Border)win1.FindName("PreviewPopupCard");
+                    var undoToast = (Border)win1.FindName("UndoToast");
+                    var imageWrap = (Border)win1.FindName("PreviewImageWrap");
+                    Assert.True(previewCard.BorderThickness.Left > 0);
+                    Assert.True(undoToast.BorderThickness.Left > 0);
+                    Assert.Equal(Theme.Color("Card", Theme.Dark), ((SolidColorBrush)previewCard.Background).Color);
+                    Assert.Equal(Theme.Color("Card", Theme.Dark), ((SolidColorBrush)undoToast.Background).Color);
+                    Assert.True(RelativeLuminance(((SolidColorBrush)imageWrap.Background).Color) > 0.8);
+                }
+                finally
+                {
+                    Theme.Apply(prevTheme);
+                }
 
                 // Persist filter, sort, calendar, and subtask collapse state
                 ((System.Windows.Controls.RadioButton)win1.FindName("FilterActive")).IsChecked = true;
