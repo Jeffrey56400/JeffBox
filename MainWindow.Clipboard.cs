@@ -27,8 +27,7 @@ public partial class MainWindow
         var stored = Attachments.AddCopy(todoId, ofd.FileName);
         if (stored == null)
         {
-            _tray?.ShowBalloonTip(2500, Loc.Get("ImportFailed"), ofd.FileName,
-                System.Windows.Forms.ToolTipIcon.Warning);
+            ShowTrayWarning($"{Loc.Get("ImportFailed")} · {ofd.FileName}");
             return;
         }
         InsertMdImage(box, stored);
@@ -134,8 +133,7 @@ public partial class MainWindow
                 if (name != null)
                 {
                     if (blank)
-                        _tray?.ShowBalloonTip(4000, Loc.Get("PasteBlankTitle"),
-                            Loc.Get("PasteBlankHint"), System.Windows.Forms.ToolTipIcon.Warning);
+                        ShowTrayWarning($"{Loc.Get("PasteBlankTitle")}: {Loc.Get("PasteBlankHint")}");
                     InsertMdImage(box, name);
                 }
                 return true;

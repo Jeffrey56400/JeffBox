@@ -2,5 +2,44 @@ namespace TodoApp.Services;
 
 public sealed partial class Loc
 {
-    static IEnumerable<KeyValuePair<string, (string Zh, string En)>> TodoStrings() => [];
+    static IEnumerable<KeyValuePair<string, (string Zh, string En)>> TodoStrings() =>
+    [
+        new("Todo.SearchPlaceholder", ("搜索标题或详情… (Ctrl+F)", "Search title or details… (Ctrl+F)")),
+        new("Todo.QuickToday", ("今日", "Today")),
+        new("Todo.QuickOverdue", ("逾期", "Overdue")),
+        new("Todo.SortDefault", ("默认排序", "Manual")),
+        new("Todo.SortPriority", ("按优先级", "Priority")),
+        new("Todo.SortDue", ("按截止时间", "Due date")),
+        new("Todo.SortCreated", ("按创建时间", "Created")),
+        new("Todo.SortTip", ("排序方式", "Sort order")),
+        new("Todo.RecurrenceLabel", ("重复", "Repeat")),
+        new("Todo.RecurrenceNone", ("不重复", "None")),
+        new("Todo.RecurrenceDaily", ("每日", "Daily")),
+        new("Todo.RecurrenceWorkdays", ("工作日", "Workdays")),
+        new("Todo.RecurrenceWeekly", ("每周", "Weekly")),
+        new("Todo.RecurrenceMonthly", ("每月", "Monthly")),
+        new("Todo.Snooze15m", ("推迟15分钟", "15m")),
+        new("Todo.Snooze1h", ("推迟1小时", "1h")),
+        new("Todo.SnoozeTomorrow", ("明天", "Tomorrow")),
+        new("Todo.DeletedFmt", ("已删除「{0}」", "Deleted \"{0}\"")),
+        new("Todo.DeletedCountFmt", ("已清除 {0} 条已完成待办", "Cleared {0} completed task(s)")),
+        new("Todo.Undo", ("撤销", "Undo")),
+        new("Todo.CalNewOnDay", ("+ 在该日新建", "+ New on day")),
+        new("Todo.CalNewPlaceholder", ("输入待办标题，Enter 添加，Esc 取消", "Task title, Enter to add, Esc to cancel")),
+        new("Todo.CtxOpenDetail", ("打开详情", "Open details")),
+        new("Todo.CtxMarkDone", ("标记完成", "Mark done")),
+        new("Todo.CtxMarkActive", ("标为未完成", "Mark active")),
+        new("Todo.CtxAddSubtask", ("添加子任务", "Add subtask")),
+        new("Todo.CtxPriority", ("优先级", "Priority")),
+        new("Todo.CtxDue", ("截止时间", "Due date")),
+        new("Todo.CtxRecurrence", ("重复周期", "Repeat")),
+        new("Todo.CtxMoveTo", ("移到…", "Move to…")),
+        new("Todo.CtxPromoteRoot", ("提升为根任务", "Promote to root")),
+        new("Todo.MovePickerTitle", ("移动「{0}」到", "Move \"{0}\" to")),
+        new("Todo.MoveSearchHint", ("搜索目标任务…", "Filter target tasks…")),
+        new("Todo.MoveRootOption", ("根任务（顶层）", "Root (top level)")),
+        new("Todo.MoveNoTarget", ("没有可移动的目标任务", "No valid target tasks")),
+        new("Todo.AddSubPromptTitle", ("添加子任务", "Add subtask")),
+        new("Todo.AddSubPromptMsg", ("输入子任务标题", "Enter subtask title")),
+    ];
 }
