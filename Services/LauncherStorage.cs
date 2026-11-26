@@ -1,6 +1,9 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using Application = System.Windows.Application;
 
 namespace TodoApp.Services;
 
@@ -9,6 +12,10 @@ public class LaunchItem
     public string Id { get; set; } = System.Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
+    /// <summary>启动参数（可选）</summary>
+    public string Arguments { get; set; } = "";
+    /// <summary>工作目录（可选）</summary>
+    public string WorkingDir { get; set; } = "";
     /// <summary>累计启动次数（用于"最常用"排序）</summary>
     public int LaunchCount { get; set; }
 
@@ -33,40 +40,92 @@ public class LauncherData
     public bool SortByCount { get; set; }
 }
 
-/// <summary>快捷启动持久化：%APPDATA%\JeffBox\tools.json（多分类结构，兼容旧版平铺数组）</summary>
+[JsonSourceGenerationOptions(WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(LauncherData))]
+[JsonSerializable(typeof(List<LaunchItem>))]
+internal partial class LauncherJsonContext : JsonSerializerContext { }
+
+/// <summary>
+/// 快捷启动持久化：%APPDATA%\JeffBox\tools.json（多分类结构，兼容旧版平铺数组）。
+/// 支持防抖后台写盘、退出 Flush、原子写以及损坏备份与只读保护。
+/// </summary>
 public static class LauncherStorage
 {
-    static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    const int DebounceMs = 300;
 
     static string FilePath =>
         System.IO.Path.Combine(AppPaths.DataDir, "tools.json");
 
+    /// <summary>是否处于「上次加载失败」状态：为 true 时进入只读保护，绝不覆盖磁盘损坏文件</summary>
+    public static bool LastLoadFailed { get; private set; }
+
+    static readonly object PendingLock = new();
+    static readonly object WriteLock = new();
+    static System.Threading.Timer? _debounceTimer;
+    static LauncherData? _pendingData;
+    static string? _pendingPath;
+    static bool _exitHooked;
+
+    /// <summary>确保在 UI 线程注册应用退出时的自动 Flush 兜底</summary>
+    public static void EnsureExitHook()
+    {
+        if (_exitHooked) return;
+        var app = Application.Current;
+        if (app == null) return;
+        _exitHooked = true;
+        app.Exit += (_, _) => Flush();
+    }
+
     public static LauncherData Load()
     {
+        LastLoadFailed = false;
+        var path = FilePath;
         try
         {
-            if (!File.Exists(FilePath)) return NewData();
-            var text = File.ReadAllText(FilePath).TrimStart();
+            if (!File.Exists(path)) return NewData();
+
+            var raw = ReadAllTextWithRetry(path);
+            var trimmed = raw.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+            if (trimmed.Length == 0)
+                throw new JsonException("tools.json is empty");
+
             // 旧版格式：平铺数组 [ {Name,Path}, ... ] → 迁移进默认分类
-            if (text.StartsWith("["))
+            if (trimmed.StartsWith('['))
             {
-                var legacy = JsonSerializer.Deserialize<List<LaunchItem>>(File.ReadAllText(FilePath))
-                             ?? new List<LaunchItem>();
+                var legacy = JsonSerializer.Deserialize(raw, LauncherJsonContext.Default.ListLaunchItem)
+                             ?? throw new JsonException("Null legacy launcher list");
+                legacy.RemoveAll(i => i == null);
+                foreach (var item in legacy) NormalizeItem(item);
                 return new LauncherData
                 {
                     Categories = { new LaunchCategory { Name = "", Items = legacy } },
                 };
             }
-            var data = JsonSerializer.Deserialize<LauncherData>(File.ReadAllText(FilePath));
-            if (data == null || data.Categories.Count == 0) return NewData();
+
+            var data = JsonSerializer.Deserialize(raw, LauncherJsonContext.Default.LauncherData)
+                       ?? throw new JsonException("Null LauncherData");
+            data.Categories ??= new List<LaunchCategory>();
             data.Categories.RemoveAll(c => c == null);
-            if (data.Categories.Count == 0) return NewData();
-            data.Categories.ForEach(c =>
+            if (data.Categories.Count == 0)
+                data.Categories.Add(new LaunchCategory { Name = "" });
+
+            foreach (var c in data.Categories)
             {
+                if (string.IsNullOrEmpty(c.Id)) c.Id = System.Guid.NewGuid().ToString("N");
+                c.Name ??= "";
                 c.Items ??= new List<LaunchItem>();
                 c.Items.RemoveAll(i => i == null);
-            });
+                foreach (var item in c.Items) NormalizeItem(item);
+            }
             return data;
+        }
+        catch (Exception ex) when (File.Exists(path))
+        {
+            // 文件存在但解析/读取失败：备份原文件为 .corrupt-<时间戳>，进入只读保护，绝不覆盖坏文件
+            LastLoadFailed = true;
+            App.LogCrash("LauncherStorage.Load", ex);
+            TryBackupCorrupt(path);
+            return NewData();
         }
         catch
         {
@@ -74,22 +133,161 @@ public static class LauncherStorage
         }
     }
 
-    static LauncherData NewData() =>
-        new() { Categories = { new LaunchCategory { Name = "" } } };
+    static string ReadAllTextWithRetry(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (IOException) when (attempt < 2 && File.Exists(path))
+            {
+                Thread.Sleep(40);
+            }
+        }
+    }
 
-    public static void Save(LauncherData data)
+    static void TryBackupCorrupt(string path)
     {
         try
         {
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath)!);
-            var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(data, JsonOpts));
-            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-            else File.Move(tmp, FilePath);
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var backup = path + ".corrupt-" + stamp;
+            if (File.Exists(backup))
+                backup = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            File.Copy(path, backup, overwrite: true);
         }
-        catch
+        catch { }
+    }
+
+    static void NormalizeItem(LaunchItem item)
+    {
+        if (string.IsNullOrEmpty(item.Id)) item.Id = System.Guid.NewGuid().ToString("N");
+        item.Name ??= "";
+        item.Path ??= "";
+        item.Arguments ??= "";
+        item.WorkingDir ??= "";
+        item.IconPath ??= "";
+    }
+
+    static LauncherData NewData() =>
+        new() { Categories = { new LaunchCategory { Name = "" } } };
+
+    /// <summary>防抖后台写盘（约 300ms 合并频繁变更，不阻塞 UI 线程）</summary>
+    public static void ScheduleSave(LauncherData data)
+    {
+        if (LastLoadFailed) return;
+        var snapshot = CloneData(data);
+        var targetPath = FilePath;
+        lock (PendingLock)
         {
-            // 磁盘异常不崩溃
+            _pendingData = snapshot;
+            _pendingPath = targetPath;
+            _debounceTimer ??= new System.Threading.Timer(_ => FlushInternal(), null, Timeout.Infinite, Timeout.Infinite);
+            _debounceTimer.Change(DebounceMs, Timeout.Infinite);
         }
+    }
+
+    /// <summary>立即同步刷出所有待写数据（退出或测试时调用）</summary>
+    public static void Flush() => FlushInternal();
+
+    /// <summary>取消待写的防抖数据并等待在途写入结束（备份恢复覆盖前调用，避免旧数据反手覆写）</summary>
+    public static void CancelPendingSave()
+    {
+        lock (WriteLock)
+        {
+            lock (PendingLock)
+            {
+                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _pendingData = null;
+                _pendingPath = null;
+            }
+        }
+    }
+
+    /// <summary>同步原子保存（用于显式立即落盘场景）</summary>
+    public static void Save(LauncherData data)
+    {
+        if (LastLoadFailed) return;
+        var snapshot = CloneData(data);
+        var targetPath = FilePath;
+        lock (WriteLock)
+        {
+            lock (PendingLock)
+            {
+                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _pendingData = null;
+                _pendingPath = null;
+            }
+            if (!LastLoadFailed)
+                WriteAtomic(snapshot, targetPath);
+        }
+    }
+
+    static void FlushInternal()
+    {
+        lock (WriteLock)
+        {
+            LauncherData? data;
+            string? path;
+            lock (PendingLock)
+            {
+                _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                data = _pendingData;
+                path = _pendingPath;
+                _pendingData = null;
+                _pendingPath = null;
+            }
+            if (data != null && path != null && !LastLoadFailed)
+                WriteAtomic(data, path);
+        }
+    }
+
+    static void WriteAtomic(LauncherData data, string path)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(data, LauncherJsonContext.Default.LauncherData);
+            AtomicFile.WriteAllText(path, json);
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("LauncherStorage.Save", ex);
+        }
+    }
+
+    static LauncherData CloneData(LauncherData src)
+    {
+        var copy = new LauncherData
+        {
+            SelectedCategory = src.SelectedCategory,
+            SortByCount = src.SortByCount,
+            Categories = new List<LaunchCategory>(src.Categories.Count),
+        };
+        foreach (var cat in src.Categories)
+        {
+            var catCopy = new LaunchCategory
+            {
+                Id = cat.Id,
+                Name = cat.Name,
+                Items = new List<LaunchItem>(cat.Items.Count),
+            };
+            foreach (var it in cat.Items)
+            {
+                catCopy.Items.Add(new LaunchItem
+                {
+                    Id = it.Id,
+                    Name = it.Name,
+                    Path = it.Path,
+                    Arguments = it.Arguments,
+                    WorkingDir = it.WorkingDir,
+                    LaunchCount = it.LaunchCount,
+                    IconPath = it.IconPath,
+                });
+            }
+            copy.Categories.Add(catCopy);
+        }
+        return copy;
     }
 }

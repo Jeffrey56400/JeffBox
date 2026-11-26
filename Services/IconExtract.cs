@@ -1,5 +1,9 @@
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -7,9 +11,15 @@ using System.Windows.Media.Imaging;
 
 namespace TodoApp.Services;
 
-/// <summary>从 exe/lnk/文件/文件夹提取 Shell 图标</summary>
+/// <summary>
+/// 从 exe/lnk/文件/文件夹/协议/网址提取图标，带并发安全有界 LRU 缓存与后台 STA 异步提取。
+/// </summary>
 public static class IconExtract
 {
+    public const int MaxCacheSize = 256;
+    const int CustomIconDecodeWidth = 64;
+    const int StaWorkerCount = 4;
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEINFO
     {
@@ -18,6 +28,8 @@ public static class IconExtract
         public uint dwAttributes;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
         public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+        public string szTypeName;
     }
 
     private const uint SHGFI_ICON = 0x100;
@@ -31,6 +43,64 @@ public static class IconExtract
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    // 并发安全有界 LRU 缓存（只存已 Freeze 的 BitmapSource）
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<string, LinkedListNode<(string Key, BitmapSource Icon)>> CacheMap = new(StringComparer.Ordinal);
+    private static readonly LinkedList<(string Key, BitmapSource Icon)> CacheLru = new();
+
+    public static int CacheCount
+    {
+        get { lock (CacheLock) return CacheMap.Count; }
+    }
+
+    public static void ClearCache()
+    {
+        lock (CacheLock)
+        {
+            CacheMap.Clear();
+            CacheLru.Clear();
+        }
+    }
+
+    private static bool TryGetFromCache(string key, out BitmapSource? icon)
+    {
+        lock (CacheLock)
+        {
+            if (CacheMap.TryGetValue(key, out var node))
+            {
+                CacheLru.Remove(node);
+                CacheLru.AddFirst(node);
+                icon = node.Value.Icon;
+                return true;
+            }
+        }
+        icon = null;
+        return false;
+    }
+
+    private static void PutInCache(string key, BitmapSource icon)
+    {
+        if (!icon.IsFrozen && icon.CanFreeze) icon.Freeze();
+        lock (CacheLock)
+        {
+            if (CacheMap.TryGetValue(key, out var existing))
+            {
+                CacheLru.Remove(existing);
+                existing.Value = (key, icon);
+                CacheLru.AddFirst(existing);
+                return;
+            }
+            if (CacheMap.Count >= MaxCacheSize && CacheLru.Last is { } tail)
+            {
+                CacheLru.RemoveLast();
+                CacheMap.Remove(tail.Value.Key);
+            }
+            var node = new LinkedListNode<(string, BitmapSource)>((key, icon));
+            CacheLru.AddFirst(node);
+            CacheMap[key] = node;
+        }
+    }
 
     /// <summary>取 32x32 图标；folder=true 时 path 为目录。文件不存在时回退为按扩展名的通用图标。</summary>
     public static BitmapSource? Get(string path, bool folder = false)
@@ -70,22 +140,32 @@ public static class IconExtract
         }
     }
 
+    /// <summary>按扩展名取系统通用图标（不触碰目标磁盘/网络路径）</summary>
+    public static BitmapSource? GetByExtension(string ext) =>
+        Get(string.IsNullOrEmpty(ext) ? ".bin" : ext, folder: false);
+
     /// <summary>
-    /// 用户指定的自定义图标：.ico 直接解码，png/jpg 用 BitmapFrame，
-    /// exe/dll 走 Shell 提取（取程序自身图标）。失败返回 null（磁贴回退默认图标）。
+    /// 用户指定的自定义图标：png/jpg/bmp/webp 限 DecodePixelWidth=64 解码，
+    /// ico/exe/dll 走 Shell 提取。失败返回 null（磁贴回退默认图标）。
     /// </summary>
     public static BitmapSource? GetCustom(string path)
     {
         try
         {
             var ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is ".png" or ".jpg" or ".jpeg")
+            if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp" or ".gif")
             {
-                var frame = BitmapFrame.Create(new Uri(path), BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                frame.Freeze();
-                return frame;
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var bi = new BitmapImage();
+                bi.BeginInit();
+                bi.CacheOption = BitmapCacheOption.OnLoad;
+                bi.DecodePixelWidth = CustomIconDecodeWidth;
+                bi.StreamSource = fs;
+                bi.EndInit();
+                bi.Freeze();
+                return bi;
             }
-            // .ico / .exe / .dll / 其他 → Shell 图标（ico 也走这里，能拿到位图句柄）
+            // .ico / .exe / .dll / 其他 → Shell 图标
             return Get(path, folder: false);
         }
         catch
@@ -94,24 +174,190 @@ public static class IconExtract
         }
     }
 
+    public static bool TryGetCustomCached(string path, out BitmapSource? icon)
+    {
+        var key = "custom:" + path.ToLowerInvariant();
+        return TryGetFromCache(key, out icon);
+    }
+
     public static BitmapSource? GetCustomCached(string path)
     {
         var key = "custom:" + path.ToLowerInvariant();
-        if (Cache.TryGetValue(key, out var cached)) return cached;
+        if (TryGetFromCache(key, out var cached)) return cached;
         var icon = GetCustom(path);
-        if (icon != null) Cache[key] = icon;
+        if (icon != null) PutInCache(key, icon);
         return icon;
     }
 
-    /// <summary>图标缓存：同一图标文件路径只提取一次</summary>
-    private static readonly Dictionary<string, BitmapSource?> Cache = new();
+    public static bool TryGetCached(string path, bool folder, out BitmapSource? icon)
+    {
+        var key = (folder ? "dir:" : "file:") + path.ToLowerInvariant();
+        return TryGetFromCache(key, out icon);
+    }
 
     public static BitmapSource? GetCached(string path, bool folder = false)
     {
-        var key = (folder ? "dir:" : "") + path.ToLowerInvariant();
-        if (Cache.TryGetValue(key, out var cached)) return cached;
+        var key = (folder ? "dir:" : "file:") + path.ToLowerInvariant();
+        if (TryGetFromCache(key, out var cached)) return cached;
         var icon = Get(path, folder);
-        if (icon != null) Cache[key] = icon; // 失败不缓存：文件出现后仍可重试
+        if (icon != null) PutInCache(key, icon); // 失败不缓存：文件出现后仍可重试
         return icon;
+    }
+
+    static string TileCacheKey(string targetPath, string iconPath) =>
+        "tile:" + iconPath.Trim().ToLowerInvariant() + "|" + targetPath.Trim().ToLowerInvariant();
+
+    /// <summary>纯内存缓存查询（零磁盘/Shell IO，可在 UI 线程直接调用）</summary>
+    public static bool TryGetTileIconCached(string targetPath, string iconPath, out BitmapSource? icon) =>
+        TryGetFromCache(TileCacheKey(targetPath, iconPath), out icon);
+
+    /// <summary>同步解析磁贴图标（包含 Directory.Exists/PATH/协议探测，请在后台 STA 线程调用）</summary>
+    public static BitmapSource? GetTileIcon(string targetPath, string iconPath)
+    {
+        var tileKey = TileCacheKey(targetPath, iconPath);
+        if (TryGetFromCache(tileKey, out var hit)) return hit;
+
+        BitmapSource? icon = null;
+
+        if (!string.IsNullOrWhiteSpace(iconPath))
+        {
+            var expandedIcon = Environment.ExpandEnvironmentVariables(LauncherTarget.UnwrapOuterQuotes(iconPath.Trim()));
+            if (File.Exists(expandedIcon))
+                icon = GetCustomCached(expandedIcon);
+        }
+
+        if (icon == null && !string.IsNullOrWhiteSpace(targetPath))
+        {
+            var kind = LauncherTarget.Classify(targetPath, out var normalized, out var resolvedExec);
+            icon = kind switch
+            {
+                LaunchTargetKind.Directory => GetCached(resolvedExec ?? normalized, folder: true),
+                LaunchTargetKind.File => GetCached(resolvedExec ?? normalized, folder: false),
+                LaunchTargetKind.PathCommand => resolvedExec != null
+                    ? GetCached(resolvedExec, folder: false)
+                    : GetCached(".exe", folder: false),
+                LaunchTargetKind.WebUrl => GetCached(".url", folder: false),
+                LaunchTargetKind.Protocol => ResolveProtocolIcon(normalized),
+                _ => ExtractFallbackForUnreachable(normalized),
+            };
+        }
+
+        if (icon != null) PutInCache(tileKey, icon);
+        return icon;
+    }
+
+    static BitmapSource? ResolveProtocolIcon(string uriText)
+    {
+        var colon = uriText.IndexOf(':');
+        if (colon > 1)
+        {
+            var scheme = uriText[..colon];
+            var src = LauncherTarget.ResolveProtocolIconSource(scheme);
+            if (src != null)
+            {
+                var icon = GetCached(src, folder: false);
+                if (icon != null) return icon;
+            }
+        }
+        return GetCached(".url", folder: false);
+    }
+
+    static BitmapSource? ExtractFallbackForUnreachable(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var ext = Path.GetExtension(path);
+        return string.IsNullOrEmpty(ext) ? GetCached(path, folder: false) : GetCached(ext, folder: false);
+    }
+
+    // ---------- 后台 STA 工作池：防止 UNC/离线盘卡住 UI 线程，且满足 SHGetFileInfo 的 STA 要求 ----------
+
+    static readonly object PoolLock = new();
+    static BlockingCollection<Action>? _staQueue;
+
+    static void EnsureStaPool()
+    {
+        if (_staQueue != null) return;
+        lock (PoolLock)
+        {
+            if (_staQueue != null) return;
+            var q = new BlockingCollection<Action>();
+            for (int i = 0; i < StaWorkerCount; i++)
+            {
+                var t = new Thread(() =>
+                {
+                    foreach (var work in q.GetConsumingEnumerable())
+                    {
+                        try { work(); } catch { }
+                    }
+                })
+                {
+                    IsBackground = true,
+                    Name = $"JeffBox-IconSTA-{i}",
+                };
+                t.SetApartmentState(ApartmentState.STA);
+                t.Start();
+            }
+            _staQueue = q;
+        }
+    }
+
+    /// <summary>在后台 STA 线程池异步提取磁贴图标；已在缓存时立即完成且零 IO。</summary>
+    public static Task<BitmapSource?> GetTileIconAsync(string targetPath, string iconPath, CancellationToken ct = default)
+    {
+        if (TryGetTileIconCached(targetPath, iconPath, out var cached))
+            return Task.FromResult(cached);
+
+        if (ct.IsCancellationRequested)
+            return Task.FromCanceled<BitmapSource?>(ct);
+
+        EnsureStaPool();
+        var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _staQueue!.Add(() =>
+        {
+            if (ct.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(ct);
+                return;
+            }
+            try
+            {
+                tcs.TrySetResult(GetTileIcon(targetPath, iconPath));
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    /// <summary>在后台 STA 线程池异步提取自定义图标</summary>
+    public static Task<BitmapSource?> GetCustomAsync(string path, CancellationToken ct = default)
+    {
+        if (TryGetCustomCached(path, out var cached))
+            return Task.FromResult(cached);
+
+        if (ct.IsCancellationRequested)
+            return Task.FromCanceled<BitmapSource?>(ct);
+
+        EnsureStaPool();
+        var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _staQueue!.Add(() =>
+        {
+            if (ct.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(ct);
+                return;
+            }
+            try
+            {
+                tcs.TrySetResult(GetCustomCached(path));
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        return tcs.Task;
     }
 }
