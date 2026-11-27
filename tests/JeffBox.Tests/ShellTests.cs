@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using TodoApp;
+using TodoApp.Models;
 using TodoApp.Services;
 using TodoApp.Views;
 using Application = System.Windows.Application;
@@ -85,6 +86,249 @@ public class ShellTests
         thread.Join();
         if (failure != null)
             throw new TargetInvocationException(failure);
+    }
+
+    [Fact]
+    public void ImportBackup_DoesNotRewriteDirtyDraftOnClose()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+        MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "draft-in-backup");
+        var exportDir = Path.Combine(Path.GetTempPath(), "jb-export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exportDir);
+        var zipPath = Path.Combine(exportDir, "backup.zip");
+        try
+        {
+            DataBackup.Export(zipPath);
+            RunOnWpf(async () =>
+            {
+                var win = new MainWindow
+                {
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -20000,
+                    Top = -20000,
+                };
+                Application.Current.MainWindow = win;
+                win.Show();
+                try
+                {
+                    var ensure = typeof(MainWindow).GetMethod("EnsureMdView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    var md = (MdToolView)ensure.Invoke(win, null)!;
+                    var editor = (TextBox)md.FindName("Editor")!;
+                    editor.Text = "editor-now";
+                    var imported = await win.ImportBackupFromPathAsync(zipPath, skipConfirm: true, shutdownApp: false);
+                    Assert.True(imported);
+
+                    var closed = typeof(MdToolView).GetMethod("HostWindow_Closed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    closed.Invoke(md, [win, EventArgs.Empty]);
+                    var draft = MdDraftStore.TryLoad();
+                    Assert.NotNull(draft);
+                    Assert.Equal("draft-in-backup", draft!.Content);
+                }
+                finally
+                {
+                    while (ThemeDialog.TryHandleEscape()) { }
+                    typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(win, true);
+                    typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(win, true);
+                    if (typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(win) is MdToolView mv)
+                        typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .Invoke(mv, [false]);
+                    if (win.IsLoaded) win.Close();
+                }
+                return true;
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(exportDir)) Directory.Delete(exportDir, true);
+        }
+    }
+
+    [Fact]
+    public void OpenExternalFiles_CancelStopsTheRestOfTheQueue()
+    {
+        using var sb = new SandboxScope();
+        var first = sb.PathInData("a.md");
+        var second = sb.PathInData("b.md");
+        File.WriteAllText(first, "FILE-A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(second, "FILE-B", MdFileIo.Utf8NoBom);
+        RunOnWpf(() =>
+        {
+            var win = new MainWindow
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+            };
+            Application.Current.MainWindow = win;
+            win.Show();
+            try
+            {
+                var ensure = typeof(MainWindow).GetMethod("EnsureMdView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var md = (MdToolView)ensure.Invoke(win, null)!;
+                var editor = (TextBox)md.FindName("Editor")!;
+                editor.Text = "local edit";
+
+                win.OpenExternalFiles([first, second]);
+                Assert.True(ThemeDialog.IsOpen);
+
+                var cancel = FindVisualButtons(win).Last(b => Equals(b.Content, Loc.Get("Cancel")));
+                cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                while (ThemeDialog.IsOpen && waited.ElapsedMilliseconds < 2000)
+                    PumpDispatcher();
+
+                Assert.False(ThemeDialog.IsOpen);
+                Assert.Equal("local edit", editor.Text);
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                if (typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(win) is MdToolView mv)
+                    typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(mv, [false]);
+                if (win.IsLoaded) win.Close();
+            }
+        });
+    }
+
+    static void PumpDispatcher()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    static IEnumerable<Button> FindVisualButtons(DependencyObject root)
+    {
+        int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is Button b) yield return b;
+            foreach (var sub in FindVisualButtons(child)) yield return sub;
+        }
+    }
+
+    [Fact]
+    public void SessionEnding_FlushesPendingTodoSaveBeforePrompt()
+    {
+        using var sb = new SandboxScope();
+        RunOnWpf(() =>
+        {
+            var win = new MainWindow
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+            };
+            Application.Current.MainWindow = win;
+            win.Show();
+            try
+            {
+                var ensure = typeof(MainWindow).GetMethod("EnsureMdView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var md = (MdToolView)ensure.Invoke(win, null)!;
+                ((TextBox)md.FindName("Editor")!).Text = "dirty note";
+
+                TodoStorage.ScheduleSave(() => [new TodoItem { Text = "flush-on-logoff" }]);
+                var settings = (AppSettings)typeof(MainWindow)
+                    .GetField("_settings", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(win)!;
+                settings.Language = "en";
+
+                var handler = typeof(MainWindow).GetMethod("App_SessionEnding", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var argsType = typeof(SessionEndingCancelEventArgs);
+                var ctor = argsType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .First(c => c.GetParameters().Length == 1);
+                var args = (SessionEndingCancelEventArgs)ctor.Invoke([ReasonSessionEnding.Logoff]);
+                handler.Invoke(win, [Application.Current, args]);
+
+                Assert.Contains(TodoStorage.Load(), item => item.Text == "flush-on-logoff");
+                Assert.Equal("en", AppSettings.Load().Language);
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                if (typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(win) is MdToolView mv)
+                    typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(mv, [false]);
+                typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                if (win.IsLoaded) win.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void SessionEnding_WritesDirtyMarkdownDraftImmediately()
+    {
+        using var sb = new SandboxScope();
+        RunOnWpf(() =>
+        {
+            var win = new MainWindow
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+            };
+            Application.Current.MainWindow = win;
+            win.Show();
+            try
+            {
+                var ensure = typeof(MainWindow).GetMethod("EnsureMdView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var md = (MdToolView)ensure.Invoke(win, null)!;
+                var editor = (TextBox)md.FindName("Editor")!;
+                editor.Text = "unsaved session note";
+                MdDraftStore.Clear();
+
+                var handler = typeof(MainWindow).GetMethod("App_SessionEnding", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var argsType = typeof(SessionEndingCancelEventArgs);
+                var ctor = argsType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .First(c => c.GetParameters().Length == 1);
+                var args = (SessionEndingCancelEventArgs)ctor.Invoke([ReasonSessionEnding.Logoff]);
+                handler.Invoke(win, [Application.Current, args]);
+
+                var draft = MdDraftStore.TryLoad();
+                Assert.NotNull(draft);
+                Assert.Equal("unsaved session note", draft!.Content);
+                Assert.True(args.Cancel);
+
+                var closed = typeof(MdToolView).GetMethod("HostWindow_Closed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                closed.Invoke(md, [win, EventArgs.Empty]);
+                draft = MdDraftStore.TryLoad();
+                Assert.NotNull(draft);
+                Assert.Equal("unsaved session note", draft!.Content);
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                var mdField = typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (mdField?.GetValue(win) is MdToolView mv)
+                    typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(mv, [false]);
+                typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                if (win.IsLoaded) win.Close();
+            }
+        });
     }
 
     [Fact]

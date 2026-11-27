@@ -285,7 +285,58 @@ public class TodoInteractionTests
                 Assert.NotNull(nextChild.FirstImageName);
                 Assert.NotNull(Attachments.GetPath(nextChild.Id, nextChild.FirstImageName!));
 
-                // Toggling back and forth should not spawn a duplicate
+                // Toggling back and forth should not leave a duplicate next to the original
+                vm.IsDone = false;
+                vm.IsDone = true;
+                Assert.Equal(2, all.Count);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Recurrence_UncheckRemovesSpawnedNext_AndAllowsSpawnAfterItWasDeleted()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var item = new TodoItem
+                {
+                    Text = "Daily Standup",
+                    DueAt = DateTime.Today.AddHours(9),
+                    Recurrence = TodoRecurrence.Daily,
+                };
+                var vm = new TodoViewModel(item);
+                Invoke(win, "Attach", vm);
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                all.Add(vm);
+
+                vm.IsDone = true;
+                var spawned = all.Single(v => v.Id != vm.Id);
+                Assert.True(vm.Item.RecurrenceSpawned);
+
+                vm.IsDone = false;
+                Assert.False(vm.Item.RecurrenceSpawned);
+                Assert.DoesNotContain(all, v => v.Id == spawned.Id);
+                Assert.Single(all);
+
+                vm.IsDone = true;
+                Assert.Equal(2, all.Count);
+                var respawned = all.Single(v => v.Id != vm.Id);
+                Assert.NotEqual(spawned.Id, respawned.Id);
+
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { respawned } });
+                var dismissBtn = (Button)win.FindName("UndoDismissBtn");
+                dismissBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                Assert.Single(all);
+
                 vm.IsDone = false;
                 vm.IsDone = true;
                 Assert.Equal(2, all.Count);
@@ -580,6 +631,175 @@ public class TodoInteractionTests
                 bannerSnooze1h.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.True(dueTask.DueAt > DateTime.Now.AddMinutes(50));
                 Assert.DoesNotContain(dueTask.Id, notified);
+
+                // Two reminders due together: show the first, keep the second, reveal it after dismiss
+                var alpha = new TodoViewModel(new TodoItem
+                {
+                    Text = "Alpha due",
+                    DueAt = DateTime.Now.AddMinutes(-3),
+                    Remind = true,
+                });
+                var beta = new TodoViewModel(new TodoItem
+                {
+                    Text = "Beta due",
+                    DueAt = DateTime.Now.AddMinutes(-1),
+                    Remind = true,
+                });
+                Invoke(win, "Attach", alpha);
+                Invoke(win, "Attach", beta);
+                all.Add(alpha);
+                all.Add(beta);
+                Invoke(win, "CheckReminders");
+
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Alpha due", bannerMsg.Text);
+                Assert.Contains(alpha.Id, notified);
+                Assert.Contains(beta.Id, notified);
+
+                Invoke(win, "HideBanner");
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Beta due", bannerMsg.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Reminders_OpeningWindow_ShowsQueuedTrayReminders()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                var alpha = new TodoViewModel(new TodoItem
+                {
+                    Text = "Alpha due",
+                    DueAt = DateTime.Now.AddMinutes(-3),
+                    Remind = true,
+                });
+                var beta = new TodoViewModel(new TodoItem
+                {
+                    Text = "Beta due",
+                    DueAt = DateTime.Now.AddMinutes(-1),
+                    Remind = true,
+                });
+                Invoke(win, "Attach", alpha);
+                Invoke(win, "Attach", beta);
+                all.Add(alpha);
+                all.Add(beta);
+
+                win.WindowState = WindowState.Minimized;
+                WpfStaHost.Pump();
+                Invoke(win, "CheckReminders");
+
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                Assert.NotEqual(Visibility.Visible, bannerHost.Visibility);
+
+                win.WindowState = WindowState.Normal;
+                WpfStaHost.Pump();
+
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Alpha due", bannerMsg.Text);
+
+                Invoke(win, "HideBanner");
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Beta due", bannerMsg.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Reminders_ViewButton_OpensTheBannerTask_NotTheQueuedOne()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                var alpha = new TodoViewModel(new TodoItem
+                {
+                    Text = "Alpha due",
+                    DueAt = DateTime.Now.AddMinutes(-3),
+                    Remind = true,
+                });
+                var beta = new TodoViewModel(new TodoItem
+                {
+                    Text = "Beta due",
+                    DueAt = DateTime.Now.AddMinutes(-1),
+                    Remind = true,
+                });
+                Invoke(win, "Attach", alpha);
+                Invoke(win, "Attach", beta);
+                all.Add(alpha);
+                all.Add(beta);
+                Invoke(win, "CheckReminders");
+
+                var viewBtn = (Button)win.FindName("BannerViewBtn");
+                viewBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var detail = (Grid)win.FindName("DetailOverlay");
+                Assert.Equal(Visibility.Visible, detail.Visibility);
+                Assert.Same(alpha, GetFieldOrNull<TodoViewModel>(win, "_detailVm"));
+
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Beta due", bannerMsg.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Detail_OffGridMinute_StaysExactWhenHourChanges()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var due = DateTime.Today.AddHours(10).AddMinutes(17);
+                var vm = new TodoViewModel(new TodoItem
+                {
+                    Text = "Off grid",
+                    DueAt = due,
+                    Remind = true,
+                });
+                Invoke(win, "Attach", vm);
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                all.Add(vm);
+                Invoke(win, "OpenDetail", vm);
+
+                var minCombo = (ComboBox)win.FindName("MinCombo");
+                Assert.Equal("17", minCombo.SelectedItem as string);
+
+                var hourCombo = (ComboBox)win.FindName("HourCombo");
+                hourCombo.SelectedIndex = 11;
+
+                Assert.NotNull(vm.DueAt);
+                Assert.Equal(11, vm.DueAt!.Value.Hour);
+                Assert.Equal(17, vm.DueAt.Value.Minute);
             }
             finally
             {

@@ -19,6 +19,9 @@ public static class DataBackup
     const int DefaultPreimportKeepCount = 3;
     static long _preimportSeq;
 
+    /// <summary>测试用：在移走一个多余文件之前调用。抛错时已移走的文件会放回，并且不会解压。</summary>
+    internal static Action<string>? OnRemovingExtra;
+
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
     public static void Export(string zipPath)
     {
@@ -331,6 +334,137 @@ public static class DataBackup
 
         var dir = AppPaths.DataDir;
         Directory.CreateDirectory(dir);
-        ZipFile.ExtractToDirectory(zipPath, dir, overwriteFiles: true);
+
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var zip = ZipFile.OpenRead(zipPath))
+        {
+            foreach (var entry in zip.Entries)
+            {
+                var rel = NormalizeArchivePath(entry.FullName);
+                if (rel.Length == 0 || rel.EndsWith('/')) continue;
+                if (rel.Contains("../", StringComparison.Ordinal) || Path.IsPathRooted(rel))
+                    continue;
+                keep.Add(rel);
+            }
+        }
+
+        // 整目录回滚，但跳过源 zip，并保留包里没有对应核心文件的那一份本地数据。
+        // 多余文件先移到临时目录，失败时放回，避免解压没发生却已经删掉用户文件。
+        RemoveEntriesMissingFromBackup(dir, keep, Path.GetFullPath(zipPath));
+    }
+
+    static string NormalizeArchivePath(string fullName)
+    {
+        var norm = fullName.Replace('\\', '/').Trim();
+        while (norm.StartsWith("./", StringComparison.Ordinal))
+            norm = norm[2..];
+        return norm.Trim('/');
+    }
+
+    /// <summary>
+    /// 包里没有某一份核心文件时，不删除本地对应数据。
+    /// 只有启动器的包因此不会清掉待办、设置和附件。
+    /// </summary>
+    static bool IsProtectedCoreFile(string relativePath, HashSet<string> keepRelative)
+    {
+        if (!keepRelative.Contains("todos.json") &&
+            (relativePath.Equals("todos.json", StringComparison.OrdinalIgnoreCase) ||
+             relativePath.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (!keepRelative.Contains("tools.json") &&
+            relativePath.Equals("tools.json", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!keepRelative.Contains("settings.json") &&
+            relativePath.Equals("settings.json", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    /// <summary>删掉数据目录里备份包没有的文件和因此变空的子目录，使导入回到备份当时的内容。</summary>
+    static void RemoveEntriesMissingFromBackup(string dataDir, HashSet<string> keepRelative, string preserveFullPath)
+    {
+        var root = Path.GetFullPath(dataDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var preserve = Path.GetFullPath(preserveFullPath);
+
+        var files = Directory.EnumerateFiles(dataDir, "*", SearchOption.AllDirectories).ToList();
+        var quarantineRoot = Path.Combine(Path.GetTempPath(), "jb-restore-" + Guid.NewGuid().ToString("N"));
+        var moved = new List<(string Original, string Quarantined)>();
+        var committed = false;
+        try
+        {
+            foreach (var file in files)
+            {
+                var full = Path.GetFullPath(file);
+                if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.Equals(full, preserve, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var rel = full[root.Length..].Replace('\\', '/');
+                if (keepRelative.Contains(rel) || IsProtectedCoreFile(rel, keepRelative))
+                    continue;
+
+                OnRemovingExtra?.Invoke(full);
+                var quarantined = Path.Combine(quarantineRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
+                File.Move(full, quarantined);
+                moved.Add((full, quarantined));
+            }
+
+            var dirs = Directory.EnumerateDirectories(dataDir, "*", SearchOption.AllDirectories)
+                .OrderByDescending(d => d.Length)
+                .ToList();
+            foreach (var sub in dirs)
+            {
+                if (!Directory.EnumerateFileSystemEntries(sub).Any())
+                    Directory.Delete(sub);
+            }
+        }
+        catch
+        {
+            RestoreQuarantine(moved);
+            TryDeleteDirectory(quarantineRoot);
+            throw;
+        }
+
+        try
+        {
+            ZipFile.ExtractToDirectory(preserve, dataDir, overwriteFiles: true);
+            committed = true;
+        }
+        catch
+        {
+            RestoreQuarantine(moved);
+            TryDeleteDirectory(quarantineRoot);
+            throw;
+        }
+
+        if (committed)
+            TryDeleteDirectory(quarantineRoot);
+    }
+
+    static void RestoreQuarantine(List<(string Original, string Quarantined)> moved)
+    {
+        for (var i = moved.Count - 1; i >= 0; i--)
+        {
+            var (original, quarantined) = moved[i];
+            if (!File.Exists(quarantined)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+            File.Move(quarantined, original, overwrite: true);
+        }
+    }
+
+    static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, true);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.Quarantine", $"Failed to delete {path}", ex);
+        }
     }
 }

@@ -57,6 +57,7 @@ public partial class MainWindow
             _suppressSaveOnClose = true;
             _forceExit = true;
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
+            _mdView?.LeaveDraftOnDiskAtClose();
             _shutdown.PrepareForBackupRestart();
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();

@@ -72,6 +72,18 @@ public sealed class MdFolderIndex
         get { lock (_gate) return _isTruncated; }
     }
 
+    public bool HadEnumerationErrors
+    {
+        get { lock (_gate) return _hadEnumerationErrors; }
+    }
+
+    bool _hadEnumerationErrors;
+
+    /// <summary>测试用：替换目录枚举。返回的序列若在遍历时抛错，索引应跳过该目录而不是整次失败。</summary>
+    internal static Func<string, IEnumerable<string>>? EnumerateDirectoriesOverride;
+
+    internal static Func<string, IEnumerable<string>>? EnumerateFilesOverride;
+
     public void Clear()
     {
         lock (_gate)
@@ -81,6 +93,7 @@ public sealed class MdFolderIndex
             _inverted.Clear();
             _totalBytes = 0;
             _isTruncated = false;
+            _hadEnumerationErrors = false;
         }
     }
 
@@ -90,7 +103,7 @@ public sealed class MdFolderIndex
         return Task.Run(() =>
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var diskFiles = EnumerateSearchableFiles(fullRoot).ToList();
+            var diskFiles = EnumerateSearchableFiles(fullRoot, out var hadEnumErrors);
             diskFiles.Sort(StringComparer.OrdinalIgnoreCase);
             var toIndex = new List<(string Path, long WriteTicks, long Length)>();
             int keptCount = 0;
@@ -190,6 +203,7 @@ public sealed class MdFolderIndex
                 }
                 _totalBytes = _docs.Values.Sum(d => d.Length);
                 _isTruncated = truncated;
+                _hadEnumerationErrors = hadEnumErrors;
                 return _docs.Count;
             }
         }, ct);
@@ -355,16 +369,27 @@ public sealed class MdFolderIndex
         return tokens.ToList();
     }
 
-    static IEnumerable<string> EnumerateSearchableFiles(string root)
+    static List<string> EnumerateSearchableFiles(string root, out bool hadErrors)
     {
+        hadErrors = false;
+        var result = new List<string>();
         var stack = new Stack<string>();
         stack.Push(root);
         while (stack.Count > 0)
         {
             var dir = stack.Pop();
-            IEnumerable<string> subs;
-            try { subs = Directory.EnumerateDirectories(dir); }
-            catch (Exception ex) { AppLog.Warn("MdFolderIndexEnumDirs", $"Failed to enumerate {dir}", ex); continue; }
+            List<string> subs;
+            try
+            {
+                subs = (EnumerateDirectoriesOverride ?? Directory.EnumerateDirectories)(dir).ToList();
+            }
+            catch (Exception ex)
+            {
+                hadErrors = true;
+                AppLog.Warn("MdFolderIndexEnumDirs", $"Failed to enumerate {dir}", ex);
+                continue;
+            }
+
             foreach (var sub in subs)
             {
                 var name = Path.GetFileName(sub);
@@ -377,17 +402,27 @@ public sealed class MdFolderIndex
                 stack.Push(sub);
             }
 
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(dir); }
-            catch (Exception ex) { AppLog.Warn("MdFolderIndexEnumFiles", $"Failed to enumerate files in {dir}", ex); continue; }
+            List<string> files;
+            try
+            {
+                files = (EnumerateFilesOverride ?? Directory.EnumerateFiles)(dir).ToList();
+            }
+            catch (Exception ex)
+            {
+                hadErrors = true;
+                AppLog.Warn("MdFolderIndexEnumFiles", $"Failed to enumerate files in {dir}", ex);
+                continue;
+            }
+
             foreach (var f in files)
             {
                 var ext = Path.GetExtension(f);
                 if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
                     ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) ||
                     ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
-                    yield return f;
+                    result.Add(f);
             }
         }
+        return result;
     }
 }

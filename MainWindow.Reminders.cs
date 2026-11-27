@@ -13,7 +13,11 @@ public partial class MainWindow
     // 到期提醒（按下一个到期时间动态调度，避免固定轮询与整树分配）
     readonly DispatcherTimer _reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     readonly HashSet<Guid> _notified = new();
+    readonly Queue<TodoViewModel> _pendingReminders = new();
     readonly DispatcherTimer _bannerTimer = new() { Interval = TimeSpan.FromSeconds(8) };
+    readonly DispatcherTimer _trayReminderTimer = new() { Interval = TimeSpan.FromSeconds(8) };
+    bool _reminderShowing;
+    bool _ignoreNextBalloonClose;
     TodoViewModel? _bannerVm;
     int _bannerGen;            // 横幅动画代际，防止旧动画 Completed 误关新横幅
 
@@ -21,6 +25,7 @@ public partial class MainWindow
     {
         _reminderTimer.Tick += (_, _) => CheckReminders();
         _bannerTimer.Tick += (_, _) => HideBanner();
+        _trayReminderTimer.Tick += (_, _) => OnTrayReminderFallback();
         StateChanged += (_, _) => OnTodoWindowVisibilityOrStateChanged();
         IsVisibleChanged += (_, _) => OnTodoWindowVisibilityOrStateChanged();
     }
@@ -31,8 +36,35 @@ public partial class MainWindow
     {
         if (!_ready) return;
         if (IsTodoWindowVisible())
+        {
             RefreshDueTree(_all);
+            PromoteTrayReminderToBanner();
+        }
         RescheduleReminderTimer();
+    }
+
+    /// <summary>窗口重新可见时，把托盘里正在显示和排队的提醒改成窗口横幅。</summary>
+    void PromoteTrayReminderToBanner()
+    {
+        if (BannerHost.Visibility == Visibility.Visible) return;
+        if (!_reminderShowing && _pendingReminders.Count == 0) return;
+        _trayReminderTimer.Stop();
+        if (_reminderShowing && _bannerVm != null)
+        {
+            var current = _bannerVm;
+            _reminderShowing = false;
+            ShowBanner(current);
+            return;
+        }
+        PresentNextReminder();
+    }
+
+    void OnTrayReminderFallback()
+    {
+        _trayReminderTimer.Stop();
+        if (BannerHost.Visibility == Visibility.Visible) return;
+        if (!_reminderShowing) return;
+        DismissCurrentReminder();
     }
 
     void MarkInitialOverdueReminders()
@@ -85,6 +117,9 @@ public partial class MainWindow
     {
         _reminderTimer.Stop();
         _bannerTimer.Stop();
+        _trayReminderTimer.Stop();
+        _pendingReminders.Clear();
+        _reminderShowing = false;
         _hoverTimer.Stop();
         _popupCloseTimer.Stop();
         _undoTimer.Stop();
@@ -144,13 +179,44 @@ public partial class MainWindow
         if (dueNotify != null)
         {
             foreach (var vm in dueNotify)
-                ShowBanner(vm);
+            {
+                if (ReferenceEquals(vm, _bannerVm) && _reminderShowing) continue;
+                if (_pendingReminders.Any(q => q.Id == vm.Id)) continue;
+                _pendingReminders.Enqueue(vm);
+            }
+            PresentNextReminder();
         }
         RescheduleReminderTimer();
     }
 
+    void PresentNextReminder()
+    {
+        if (_reminderShowing) return;
+        while (_pendingReminders.Count > 0)
+        {
+            var vm = _pendingReminders.Dequeue();
+            if (vm.IsDone || !vm.Remind || vm.DueAt is not DateTime due || due > DateTime.Now)
+            {
+                _notified.Remove(vm.Id);
+                continue;
+            }
+            _reminderShowing = true;
+            ShowBanner(vm);
+            return;
+        }
+    }
+
+    /// <summary>当前这条提醒已经结束（关掉横幅或托盘气泡），再显示队列里的下一条。</summary>
+    void DismissCurrentReminder()
+    {
+        if (!_reminderShowing && _pendingReminders.Count == 0) return;
+        _reminderShowing = false;
+        PresentNextReminder();
+    }
+
     void ShowBanner(TodoViewModel vm)
     {
+        _reminderShowing = true;
         _bannerVm = vm;
         _bannerGen++;
         var msg = Loc.F("OverdueBannerFmt", vm.Text);
@@ -158,8 +224,12 @@ public partial class MainWindow
         if (!IsTodoWindowVisible())
         {
             NotifyTrayReminder(Loc.Get("ReminderBannerTitle"), msg, vm);
+            _trayReminderTimer.Stop();
+            _trayReminderTimer.Start();
             return;
         }
+
+        _trayReminderTimer.Stop();
 
         BannerMsg.Text = msg;
         BannerHost.Visibility = Visibility.Visible;
@@ -196,6 +266,13 @@ public partial class MainWindow
     {
         _bannerTimer.Stop();
         _bannerGen++;
+        _reminderShowing = false;
+        if (_pendingReminders.Count > 0)
+        {
+            PresentNextReminder();
+            return;
+        }
+
         var gen = _bannerGen;
         var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220));
         fade.Completed += (_, _) =>
@@ -216,8 +293,9 @@ public partial class MainWindow
 
     void BannerViewBtn_Click(object sender, RoutedEventArgs e)
     {
+        var vm = _bannerVm;
         HideBanner();
-        if (_bannerVm is { } vm) OpenDetail(vm);
+        if (vm != null) OpenDetail(vm);
     }
 
     void BannerSnooze15m_Click(object sender, RoutedEventArgs e)
@@ -249,7 +327,7 @@ public partial class MainWindow
             _populatingDetail = true;
             DueDatePicker.SelectedDate = newDue.Date;
             HourCombo.SelectedIndex = newDue.Hour;
-            MinCombo.SelectedIndex = Math.Clamp((int)Math.Round(newDue.Minute / 5.0), 0, 11);
+            SetMinuteCombo(MinCombo, newDue.Minute);
             UpdateDetailRemindEnabled(true);
             _populatingDetail = false;
         }

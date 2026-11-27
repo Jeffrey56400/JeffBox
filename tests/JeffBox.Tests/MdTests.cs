@@ -161,6 +161,127 @@ public class MdTests
     }
 
     [Fact]
+    public void ExternalReload_AsksBeforeDiscardingUnsavedEdits()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("note.md");
+        File.WriteAllText(path, "original", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window
+            {
+                Width = 900,
+                Height = 600,
+                Content = view,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Opacity = 0,
+            };
+            var hostGrid = new Grid();
+            var dialogHost = new Window
+            {
+                Width = 500,
+                Height = 400,
+                Content = hostGrid,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Opacity = 0,
+            };
+            var prevMain = System.Windows.Application.Current!.MainWindow;
+            win.Show();
+            dialogHost.Show();
+            System.Windows.Application.Current.MainWindow = dialogHost;
+            WpfStaHost.Pump();
+            try
+            {
+                var editor = (System.Windows.Controls.TextBox)view.FindName("Editor")!;
+                InvokeNonPublic(view, "LoadFile", path, null);
+                WpfStaHost.Pump();
+                editor.Text = "local edit";
+                InvokeNonPublic(view, "SetDirty", true);
+                InvokeNonPublic(view, "SaveDraftNow");
+                Assert.NotNull(MdDraftStore.TryLoad());
+
+                File.WriteAllText(path, "external text", MdFileIo.Utf8NoBom);
+                var reloadBtn = (System.Windows.Controls.Button)view.FindName("ExternalReloadBtn")!;
+                InvokeNonPublic(view, "ExternalReloadBtn_Click", reloadBtn, new RoutedEventArgs());
+                WpfStaHost.Pump();
+
+                var cancel = FindVisualChildren<System.Windows.Controls.Button>(hostGrid)
+                    .First(b => Equals(b.Content, Loc.Get("Cancel")));
+                cancel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                var fade = System.Diagnostics.Stopwatch.StartNew();
+                while (FindVisualChildren<System.Windows.Controls.Button>(hostGrid)
+                           .Any(b => Equals(b.Content, Loc.Get("Cancel")))
+                       && fade.ElapsedMilliseconds < 1000)
+                    WpfStaHost.Pump();
+
+                Assert.Equal("local edit", editor.Text);
+                Assert.True(view.IsDirty);
+                Assert.NotNull(MdDraftStore.TryLoad());
+
+                InvokeNonPublic(view, "ExternalReloadBtn_Click", reloadBtn, new RoutedEventArgs());
+                WpfStaHost.Pump();
+                var confirm = FindVisualChildren<System.Windows.Controls.Button>(hostGrid)
+                    .Last(b => Equals(b.Content, Loc.Get("Md.Reload")));
+                confirm.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                while (editor.Text != "external text" && waited.ElapsedMilliseconds < 2000)
+                    WpfStaHost.Pump();
+
+                Assert.Equal("external text", editor.Text);
+                Assert.False(view.IsDirty);
+                Assert.Null(MdDraftStore.TryLoad());
+            }
+            finally
+            {
+                System.Windows.Application.Current.MainWindow = prevMain;
+                dialogHost.Close();
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task FolderIndex_DeferredEnumerationError_SkipsThatDirectory()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("notes");
+        var locked = Path.Combine(root, "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(root, "keep.md"), "keepme visible", MdFileIo.Utf8NoBom);
+
+        MdFolderIndex.EnumerateFilesOverride = dir =>
+        {
+            if (string.Equals(Path.GetFileName(dir), "locked", StringComparison.OrdinalIgnoreCase))
+                return ThrowOnRead();
+            return Directory.EnumerateFiles(dir);
+        };
+        try
+        {
+            var index = new MdFolderIndex();
+            int count = await index.BuildOrRefreshAsync(root);
+            Assert.Equal(1, count);
+            Assert.True(index.HadEnumerationErrors);
+            Assert.Single(index.Search("keepme"));
+        }
+        finally
+        {
+            MdFolderIndex.EnumerateFilesOverride = null;
+            MdFolderIndex.EnumerateDirectoriesOverride = null;
+        }
+
+        static IEnumerable<string> ThrowOnRead()
+        {
+            yield return "skipped.md";
+            throw new UnauthorizedAccessException("denied");
+        }
+    }
+
+    [Fact]
     public void DraftStore_SavesLoadsSkipsIdenticalAndClears()
     {
         using var sb = new SandboxScope();

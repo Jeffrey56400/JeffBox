@@ -41,9 +41,13 @@ public class TodoItem
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public TodoRecurrence Recurrence { get; set; }
 
-    /// <summary>是否已为本次完成生成下一期，防止重复勾选多次派生</summary>
+    /// <summary>是否已为本次完成生成下一期。取消完成时清除，并删掉对应的下一期。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RecurrenceSpawned { get; set; }
+
+    /// <summary>本次完成自动生成的下一期待办 Id。取消完成时用来撤回那一条。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid? SpawnedNextId { get; set; }
 
     /// <summary>子任务是否处于收起状态（默认 false=展开，向后兼容缺省 JSON 字段）</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

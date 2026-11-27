@@ -79,6 +79,132 @@ public class DataBackupTests
     }
 
     [Fact]
+    public void Restore_DeletesFilesThatAreNotInTheArchive()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+
+        var exportDir = Path.Combine(Path.GetTempPath(), "jb-export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exportDir);
+        try
+        {
+            var zipPath = Path.Combine(exportDir, "backup.zip");
+            DataBackup.Export(zipPath);
+
+            var draftDir = sb.PathInData("md-drafts");
+            Directory.CreateDirectory(draftDir);
+            var draft = Path.Combine(draftDir, "draft.json");
+            File.WriteAllText(draft, "written after the backup");
+
+            DataBackup.Restore(zipPath);
+
+            Assert.False(File.Exists(draft));
+            Assert.False(Directory.Exists(draftDir));
+            var restored = TodoStorage.Load();
+            Assert.Single(restored);
+            Assert.Equal("Keep", restored[0].Text);
+        }
+        finally
+        {
+            if (Directory.Exists(exportDir)) Directory.Delete(exportDir, true);
+        }
+    }
+
+    [Fact]
+    public void Restore_KeepsTheArchiveWhenItLivesInsideTheDataDirectory()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+        File.WriteAllText(sb.PathInData("tools.json"), """{ "Categories": [] }""");
+
+        var exportDir = Path.Combine(Path.GetTempPath(), "jb-export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exportDir);
+        try
+        {
+            var outside = Path.Combine(exportDir, "backup.zip");
+            DataBackup.Export(outside);
+            var inside = sb.PathInData("backup.zip");
+            File.Copy(outside, inside);
+            File.WriteAllText(sb.PathInData("later.txt"), "after backup");
+
+            DataBackup.Restore(inside);
+
+            Assert.True(File.Exists(inside));
+            Assert.False(File.Exists(sb.PathInData("later.txt")));
+            Assert.Equal("Keep", TodoStorage.Load()[0].Text);
+        }
+        finally
+        {
+            if (Directory.Exists(exportDir)) Directory.Delete(exportDir, true);
+        }
+    }
+
+    [Fact]
+    public void Restore_MoveFailure_PutsAlreadyMovedFilesBack()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+        var exportDir = Path.Combine(Path.GetTempPath(), "jb-export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exportDir);
+        try
+        {
+            var zipPath = Path.Combine(exportDir, "backup.zip");
+            DataBackup.Export(zipPath);
+            TodoStorage.Save([new TodoItem { Text = "Changed" }]);
+            File.WriteAllText(sb.PathInData("first.txt"), "one");
+            File.WriteAllText(sb.PathInData("second.txt"), "two");
+
+            DataBackup.OnRemovingExtra = path =>
+            {
+                if (Path.GetFileName(path).Equals("second.txt", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("locked");
+            };
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnRemovingExtra = null;
+            }
+
+            Assert.True(File.Exists(sb.PathInData("first.txt")));
+            Assert.True(File.Exists(sb.PathInData("second.txt")));
+            Assert.Equal("Changed", TodoStorage.Load()[0].Text);
+        }
+        finally
+        {
+            if (Directory.Exists(exportDir)) Directory.Delete(exportDir, true);
+        }
+    }
+
+    [Fact]
+    public void Restore_PartialArchive_DoesNotDeleteMissingCoreFiles()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep todos" }]);
+        var settings = new AppSettings { Language = "en" };
+        settings.Save();
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-tools-only-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+
+            DataBackup.Restore(zipPath);
+
+            Assert.Equal("Keep todos", TodoStorage.Load()[0].Text);
+            Assert.Equal("en", AppSettings.Load().Language);
+            Assert.Equal("""{ "Categories": [] }""", File.ReadAllText(sb.PathInData("tools.json")).Trim());
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
     public void ValidateBackup_AndRestore_RejectInvalidJsonOrZipSlip()
     {
         using var sb = new SandboxScope();

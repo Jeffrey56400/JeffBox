@@ -24,6 +24,8 @@ public sealed class TrayIcon : IDisposable
     const int WM_LBUTTONUP = 0x0202;
     const int WM_LBUTTONDBLCLK = 0x0203;
     const int WM_RBUTTONUP = 0x0205;
+    const int NIN_BALLOONHIDE = 0x0403;
+    const int NIN_BALLOONTIMEOUT = 0x0404;
     const int NIN_BALLOONUSERCLICK = 0x0405;
 
     const int NIM_ADD = 0x0;
@@ -142,6 +144,7 @@ public sealed class TrayIcon : IDisposable
     public event Action? LeftClick;
     public event Action? DoubleClick;
     public event Action? BalloonTipClicked;
+    public event Action? BalloonTipClosed;
 
     public TrayIcon()
     {
@@ -241,6 +244,11 @@ public sealed class TrayIcon : IDisposable
                     break;
                 case WM_RBUTTONUP:
                     OpenContextMenu();
+                    handled = true;
+                    break;
+                case NIN_BALLOONHIDE:
+                case NIN_BALLOONTIMEOUT:
+                    BalloonTipClosed?.Invoke();
                     handled = true;
                     break;
                 case NIN_BALLOONUSERCLICK:

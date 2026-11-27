@@ -275,6 +275,15 @@ public partial class MainWindow : Window
         _shutdown.ForceExit = _forceExit;
         _shutdown.MdCloseConfirmed = _mdCloseConfirmed;
         bool hasDirtyMd = _mdView is { IsDirty: true };
+        if (hasDirtyMd)
+            _mdView!.FlushDraft();
+        if (!_suppressSaveOnClose)
+        {
+            SaveWindowBounds();
+            FlushTodoOnClose();
+            LauncherStorage.Flush();
+            _settings.Save();
+        }
         var action = _shutdown.BeginSessionEnding(hasDirtyMd);
         _forceExit = _shutdown.ForceExit;
         _mdCloseConfirmed = _shutdown.MdCloseConfirmed;
@@ -290,13 +299,6 @@ public partial class MainWindow : Window
                 _ = Dispatcher.BeginInvoke(() => Close());
                 break;
             case SessionEndingAction.AllowSessionEnd:
-                if (!_suppressSaveOnClose)
-                {
-                    SaveWindowBounds();
-                    FlushTodoOnClose();
-                    LauncherStorage.Flush();
-                    _settings.Save();
-                }
                 break;
         }
     }

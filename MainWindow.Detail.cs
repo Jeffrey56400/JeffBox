@@ -158,7 +158,7 @@ public partial class MainWindow
 
         DueDatePicker.SelectedDate = vm.DueAt?.Date;
         HourCombo.SelectedIndex = vm.DueAt?.Hour ?? 9;
-        MinCombo.SelectedIndex = vm.DueAt is { } d ? Math.Clamp((int)Math.Round(d.Minute / 5.0), 0, 11) : 0;
+        SetMinuteCombo(MinCombo, vm.DueAt?.Minute ?? 0);
         UpdateDetailRemindEnabled(vm.DueAt != null);
         SetPriorityRadio(vm.Priority);
         if (_combosReady) DetailRecurrenceCombo.SelectedIndex = (int)vm.Recurrence;
@@ -213,7 +213,7 @@ public partial class MainWindow
         if (due is DateTime dd)
         {
             int h = HourCombo.SelectedIndex >= 0 ? HourCombo.SelectedIndex : 9;
-            int m = MinCombo.SelectedIndex >= 0 ? MinCombo.SelectedIndex * 5 : 0;
+            int m = ReadMinuteCombo(MinCombo);
             due = dd.Date.AddHours(h).AddMinutes(m);
         }
         else
@@ -222,6 +222,35 @@ public partial class MainWindow
         }
         UpdateDetailRemindEnabled(due != null);
         _detailVm.DueAt = due;
+    }
+
+    /// <summary>分钟下拉默认 5 分钟一档。不是整档的截止时间单独加一项，避免打开详情或改小时时被四舍五入。</summary>
+    static List<string> MinuteLabels(int minute)
+    {
+        var values = Enumerable.Range(0, 12).Select(i => i * 5).ToList();
+        var exact = Math.Clamp(minute, 0, 59);
+        if (!values.Contains(exact))
+        {
+            values.Add(exact);
+            values.Sort();
+        }
+        return values.Select(v => $"{v:00}").ToList();
+    }
+
+    void SetMinuteCombo(ComboBox combo, int minute)
+    {
+        var labels = MinuteLabels(minute);
+        combo.ItemsSource = labels;
+        combo.SelectedItem = $"{Math.Clamp(minute, 0, 59):00}";
+    }
+
+    static int ReadMinuteCombo(ComboBox combo)
+    {
+        if (combo.SelectedItem is string label &&
+            int.TryParse(label, out var minute) &&
+            minute is >= 0 and <= 59)
+            return minute;
+        return combo.SelectedIndex >= 0 ? Math.Clamp(combo.SelectedIndex, 0, 11) * 5 : 0;
     }
 
     void UpdateDetailRemindEnabled(bool hasDue)

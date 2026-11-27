@@ -595,6 +595,8 @@ public partial class MainWindow
             case nameof(TodoViewModel.IsDone):
                 if (vm.IsDone && vm.Recurrence != TodoRecurrence.None && !vm.Item.RecurrenceSpawned)
                     SpawnNextOccurrence(vm);
+                else if (!vm.IsDone && vm.Item.RecurrenceSpawned)
+                    RetractSpawnedOccurrence(vm);
                 ScheduleTodoSave();
                 ApplyFilter();
                 RescheduleReminderTimer();
@@ -638,6 +640,7 @@ public partial class MainWindow
     {
         completedVm.Item.RecurrenceSpawned = true;
         var nextItem = TodoQuery.CreateNextOccurrence(completedVm.Item, DateTime.Today);
+        completedVm.Item.SpawnedNextId = nextItem.Id;
         CopyTodoAttachments(completedVm.Item, nextItem);
 
         var nextVm = new TodoViewModel(nextItem, completedVm.Parent, completedVm.Level);
@@ -652,6 +655,41 @@ public partial class MainWindow
             int idx = _all.IndexOf(completedVm);
             _all.Insert(idx >= 0 ? idx : 0, nextVm);
         }
+    }
+
+    void RetractSpawnedOccurrence(TodoViewModel completedVm)
+    {
+        var spawnedId = completedVm.Item.SpawnedNextId;
+        completedVm.Item.RecurrenceSpawned = false;
+        completedVm.Item.SpawnedNextId = null;
+        if (spawnedId is not Guid id || id == Guid.Empty) return;
+
+        var spawned = FindVmById(id);
+        if (spawned == null) return;
+
+        if (_detailVm != null && spawned.Flatten().Any(d => ReferenceEquals(d, _detailVm)))
+            CloseDetail();
+
+        _suppressSave = true;
+        try
+        {
+            foreach (var node in spawned.Flatten().ToList())
+            {
+                Detach(node);
+                _notified.Remove(node.Id);
+                Attachments.DeleteAll(node.Id);
+            }
+
+            var list = spawned.Parent != null ? spawned.Parent.Children : _all;
+            list.Remove(spawned);
+        }
+        finally
+        {
+            _suppressSave = false;
+        }
+
+        ApplyFilter();
+        RescheduleReminderTimer();
     }
 
     static void CopyTodoAttachments(TodoItem src, TodoItem dst)

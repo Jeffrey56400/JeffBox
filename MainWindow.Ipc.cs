@@ -30,7 +30,11 @@ public partial class MainWindow
                 var mdPath = _openFileQueue.Dequeue();
                 if (!File.Exists(mdPath)) continue;
                 SwitchTool(ToolTab.Md);
-                await EnsureMdView().OpenExternalAsync(mdPath);
+                if (!await EnsureMdView().OpenExternalAsync(mdPath))
+                {
+                    _openFileQueue.Clear();
+                    break;
+                }
             }
         }
         catch (Exception ex)

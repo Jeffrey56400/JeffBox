@@ -37,6 +37,7 @@ public partial class MainWindow
         _tray.DoubleClick += OnTrayDoubleClick;
         _tray.LeftClick += OnTrayLeftClick;
         _tray.BalloonTipClicked += OnTrayBalloonClicked;
+        _tray.BalloonTipClosed += OnTrayBalloonClosed;
 
         _titleDesc = DependencyPropertyDescriptor.FromProperty(TitleProperty, typeof(MainWindow));
         _titleDesc?.AddValueChanged(this, OnWindowTitleChanged);
@@ -73,12 +74,29 @@ public partial class MainWindow
 
     void OnTrayBalloonClicked()
     {
+        _ignoreNextBalloonClose = true;
         var act = _trayBalloonClick;
         _trayBalloonClick = null;
         if (act != null)
+        {
             act();
+            DismissCurrentReminder();
+        }
         else
+        {
             ShowFromTray();
+        }
+    }
+
+    void OnTrayBalloonClosed()
+    {
+        if (_ignoreNextBalloonClose)
+        {
+            _ignoreNextBalloonClose = false;
+            return;
+        }
+        if (BannerHost.Visibility == Visibility.Visible) return;
+        DismissCurrentReminder();
     }
 
     void DisposeTray()

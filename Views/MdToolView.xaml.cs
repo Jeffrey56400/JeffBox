@@ -241,9 +241,22 @@ public partial class MdToolView : UserControl
 
     void HostWindow_Deactivated(object? sender, EventArgs e) => SaveDraftNow();
 
+    bool _discardUnsavedDraft;
+    bool _leaveDraftOnDisk;
+
+    /// <summary>导入备份后关闭窗口时，既不把当前编辑写回草稿，也不清掉磁盘上刚恢复的草稿。</summary>
+    public void LeaveDraftOnDiskAtClose() => _leaveDraftOnDisk = true;
+
     void HostWindow_Closed(object? sender, EventArgs e)
     {
-        MdDraftStore.Clear();
+        if (!_leaveDraftOnDisk)
+        {
+            // 仍是脏的且用户没有选择「不保存」：留给下次启动恢复。关机时窗口被关掉不能把刚写的草稿清掉。
+            if (_dirty && !_discardUnsavedDraft)
+                SaveDraftNow();
+            else
+                MdDraftStore.Clear();
+        }
         StopWatcher();
         ReleaseSearchAndImageCaches(clearFolderIndex: true);
     }
@@ -307,23 +320,26 @@ public partial class MdToolView : UserControl
     }
 
     /// <summary>外部打开（双击 / 打开方式 / 拖入）：加载后进入阅读（预览）模式</summary>
-    public async Task OpenExternalAsync(string path)
+    /// <summary>返回 false 表示用户取消了未保存确认，调用方应停止这一批后续文件。</summary>
+    public async Task<bool> OpenExternalAsync(string path)
     {
-        if (_fileActionBusy) return;
+        if (_fileActionBusy) return false;
         _fileActionBusy = true;
         _openingExternal = true;
         try
         {
-            if (!await ConfirmDiscardAsync()) return;
+            if (!await ConfirmDiscardAsync()) return false;
             if (LoadFile(path))
             {
                 _recoveryChecked = true;
                 EnterPreviewModeCore(persist: false);
             }
+            return true;
         }
         catch (Exception ex)
         {
             AppLog.Error("MdOpenExternal", ex, path);
+            return true;
         }
         finally
         {
@@ -452,6 +468,7 @@ public partial class MdToolView : UserControl
 
     void SetDirty(bool dirty)
     {
+        if (dirty) _discardUnsavedDraft = false;
         _dirty = dirty;
         if (dirty && !_readOnly && !_fileLocked)
         {
@@ -464,6 +481,9 @@ public partial class MdToolView : UserControl
         }
         UpdatePathLabel();
     }
+
+    /// <summary>立刻把未保存笔记写入草稿。关机、注销时调用，不等 1.5 秒定时器。</summary>
+    public void FlushDraft() => SaveDraftNow();
 
     void SaveDraftNow()
     {
@@ -801,6 +821,8 @@ public partial class MdToolView : UserControl
         var r = await ThemeDialog.ConfirmSaveAsync(Loc.Get("MdDirtyHint"));
         if (r == null) return false;
         if (r == true) return Save();
+        _discardUnsavedDraft = true;
+        MdDraftStore.Clear();
         return true;
     }
 
@@ -948,9 +970,17 @@ public partial class MdToolView : UserControl
 
     void HideExternalBanner() => ExternalBanner.Visibility = Visibility.Collapsed;
 
-    void ExternalReloadBtn_Click(object sender, RoutedEventArgs e)
+    async void ExternalReloadBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_file == null || !File.Exists(_file)) { HideExternalBanner(); return; }
+        if (_dirty)
+        {
+            var confirmed = await ThemeDialog.ConfirmAsync(
+                Loc.Get("Md.ReloadDiscardConfirm"),
+                Loc.Get("Md.Reload"),
+                danger: true);
+            if (!confirmed || _file == null || !File.Exists(_file)) return;
+        }
         int line = !_previewMode ? Math.Max(0, Editor.GetFirstVisibleLineIndex()) : 0;
         LoadFile(_file, line > 0 ? line : null);
     }
@@ -1883,7 +1913,11 @@ public partial class MdToolView : UserControl
         {
             await _folderIndex.BuildOrRefreshAsync(folder, ct);
             RunFolderQuery();
-            if (alertOnTruncated && _folderIndex.IsTruncated)
+            if (_folderIndex.HadEnumerationErrors && _folderIndex.DocumentCount == 0)
+            {
+                _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.IndexFailed"));
+            }
+            else if (alertOnTruncated && _folderIndex.IsTruncated)
             {
                 var maxMb = Math.Max(1L, _folderIndex.MaxTotalBytes / (1024 * 1024));
                 _ = ShowAlertAsync(
@@ -1895,6 +1929,7 @@ public partial class MdToolView : UserControl
         catch (Exception ex)
         {
             AppLog.Error("MdFolderIndex", ex);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.IndexFailed"));
         }
     }
 
