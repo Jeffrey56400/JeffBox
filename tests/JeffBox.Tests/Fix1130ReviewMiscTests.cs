@@ -84,4 +84,30 @@ public class Fix1130ReviewMiscTests
             Assert.Equal(1, placeholders.Count(t => t.EndsWith(missingText)));
         });
     }
+
+    // ---------- M5：损坏备份剪枝的时间戳口径要一致（文件名时间戳是本地时间） ----------
+
+    [Fact]
+    public void CorruptBackups_Prune_RenamedNewerBackupSurvivesAgainstOlderAutoNamed()
+    {
+        using var sb = new SandboxScope();
+        var src = sb.PathInData("data.json");
+        File.WriteAllText(src, "v1");
+
+        // 自动命名（文件名含本地时间戳）但较旧：时间戳为 1 小时前
+        var olderAuto = Path.Combine(sb.DataDir, $"data.json.corrupt-{DateTime.Now.AddHours(-1):yyyyMMdd-HHmmss-fff}-0001");
+        File.WriteAllText(olderAuto, "older");
+        // 手工改名（文件名里没有时间戳）但较新：解析失败只能退回 mtime 排序，mtime 为现在
+        var newerManual = Path.Combine(sb.DataDir, "data.json.corrupt-manual-rename");
+        File.WriteAllText(newerManual, "newer");
+        File.SetLastWriteTime(newerManual, DateTime.Now);
+
+        // 再备份一次触发剪枝：除新备份外只保留 1 份，被剪掉的应是较旧的自动命名文件
+        Assert.NotNull(CorruptBackups.Backup(src, keep: 2));
+
+        Assert.True(File.Exists(newerManual),
+            "较新的手工改名备份被误剪：回退用了 UTC mtime，与本地时间的文件名时间戳混排后凭空早了时区偏移的小时数");
+        Assert.False(File.Exists(olderAuto), "应剪掉较旧的自动命名备份");
+        Assert.Equal(2, Directory.GetFiles(sb.DataDir, "data.json.corrupt-*").Length);
+    }
 }

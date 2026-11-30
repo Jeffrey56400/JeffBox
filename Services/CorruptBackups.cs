@@ -93,7 +93,9 @@ public static class CorruptBackups
                     // 按 mtime 排序会把最新的损坏现场误判为最旧而被剪掉
                     if (!TryGetNameTimestamp(name, prefix, out var orderKey))
                     {
-                        try { orderKey = File.GetLastWriteTimeUtc(p); }
+                        // 回退值必须与文件名时间戳同口径（本地时间）：DateTime 比较只看 Ticks 不看 Kind，
+                        // 用 UTC mtime 会让手工改名的备份在 UTC+8 凭空早 8 小时而被优先剪掉
+                        try { orderKey = File.GetLastWriteTime(p); }
                         catch { orderKey = DateTime.MinValue; }
                     }
                     return (Path: p, OrderKey: orderKey, Name: name);
