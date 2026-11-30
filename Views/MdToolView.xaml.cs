@@ -547,7 +547,9 @@ public partial class MdToolView : UserControl
 
     void SaveDraftNow()
     {
-        if (!_dirty || _readOnly || _fileLocked) return;
+        // 与 HostWindow_Closed 同口径：用户已选「不保存」、或导入备份后要求保留磁盘草稿时，不把当前内容写成草稿
+        // （关机 / 注销 / 失活 / 定时器都走这里，否则刚被放弃的内容会在下次启动时又弹出恢复提示）
+        if (!_dirty || _readOnly || _fileLocked || _discardUnsavedDraft || _leaveDraftOnDisk) return;
         MdDraftStore.Save(_file, _encoding, Editor.Text);
     }
 

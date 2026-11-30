@@ -551,4 +551,43 @@ public class Fix1130MdViewTests
             }
         });
     }
+
+    // ---------- 修复项 9：FlushDraft 不检查 _discardUnsavedDraft / _leaveDraftOnDisk，把用户已放弃的内容重新写成草稿 ----------
+
+    [Fact]
+    public void FlushDraft_SkipsDiscardedOrLeaveOnDiskDrafts_LikeHostWindowClosed()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var editor = host.Editor;
+            editor.Text = "discarded content";
+            Assert.True(view.IsDirty);
+
+            // 未保存确认里选「不保存」：草稿被清、_discardUnsavedDraft 置位（随后的 LoadFile 失败时视图仍是脏 + 已放弃）
+            var discardTask = view.ConfirmDiscardAsync();
+            WaitFor(() => ThemeDialog.IsOpen);
+            ClickDialogButton(host.Root, Loc.Get("DontSave"));
+            WaitFor(() => discardTask.IsCompleted);
+            Assert.True(discardTask.GetAwaiter().GetResult());
+            Assert.True(view.IsDirty);
+            Assert.False(File.Exists(DraftFile));
+            Assert.True(GetField<bool>(view, "_discardUnsavedDraft"));
+
+            // 关机 / 注销 / 失活 / 定时器：都不得把用户已放弃的内容重新写回草稿
+            view.FlushDraft();
+            InvokeNonPublic(view, "SaveDraftNow");
+            Assert.False(File.Exists(DraftFile));
+
+            // 导入备份后要求关闭时保留磁盘上的草稿：同样不覆盖它
+            MdDraftStore.Save(sb.PathInData("x.md"), MdFileIo.Utf8NoBom, "restored draft on disk");
+            var before = File.ReadAllText(DraftFile);
+            view.LeaveDraftOnDiskAtClose();
+            view.FlushDraft();
+            InvokeNonPublic(view, "SaveDraftNow");
+            Assert.Equal(before, File.ReadAllText(DraftFile));
+        });
+    }
 }
