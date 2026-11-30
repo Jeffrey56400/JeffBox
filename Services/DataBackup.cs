@@ -47,6 +47,10 @@ public static class DataBackup
     const long MaxEntryBytes = 512L * 1024 * 1024;
     const long MaxTotalBytes = 2L * 1024 * 1024 * 1024;
 
+    /// <summary>测试用：覆盖解压上限（单条目 / 累计），null 表示用默认值</summary>
+    internal static long? MaxEntryBytesOverride;
+    internal static long? MaxTotalBytesOverride;
+
     // 数据目录与暂存目录的枚举一律走 FsWalk（不跟随 junction/symlink；云同步占位符照常处理）：
     // 链接指向数据目录之外的真实文件，跟随枚举会把外面的文件误打包进备份、或在导入时误移走甚至永久删除。
     // 隐藏/系统文件照常导出、照常隔离；不可访问的子目录让枚举抛异常（与 SearchOption 重载的旧行为一致）。
@@ -322,6 +326,8 @@ public static class DataBackup
             using var zip = ZipFile.OpenRead(zipPath);
             var hasCoreFile = false;
             var totalEntryBytes = 0L;
+            var maxEntry = MaxEntryBytesOverride ?? MaxEntryBytes;
+            var maxTotal = MaxTotalBytesOverride ?? MaxTotalBytes;
             var probeRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "jb-zip-probe"))
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -345,17 +351,18 @@ public static class DataBackup
                 if (nameError != null)
                     return new BackupValidationResult(false, nameError, entry.FullName);
 
-                // 解压上限：单条目与总量超限直接拒绝（防 zip 炸弹撑爆内存/磁盘）
+                // 解压上限：按中央目录声明的长度先拒一轮（防 zip 炸弹撑爆内存/磁盘）；
+                // 声明长度可被伪造，解压阶段还会按实际解出的字节数再执行一次
                 if (!raw.EndsWith('/') && entry.Length > 0)
                 {
-                    if (entry.Length > MaxEntryBytes)
+                    if (entry.Length > maxEntry)
                         return new BackupValidationResult(false,
-                            $"Archive entry exceeds size limit ({MaxEntryBytes / (1024 * 1024)} MB): {entry.FullName}",
+                            $"Archive entry exceeds size limit ({maxEntry / (1024 * 1024)} MB): {entry.FullName}",
                             entry.FullName);
                     totalEntryBytes += entry.Length;
-                    if (totalEntryBytes > MaxTotalBytes)
+                    if (totalEntryBytes > maxTotal)
                         return new BackupValidationResult(false,
-                            $"Backup archive exceeds total size limit ({MaxTotalBytes / (1024 * 1024 * 1024)} GB).");
+                            $"Backup archive exceeds total size limit ({maxTotal / (1024 * 1024 * 1024)} GB).");
                 }
 
                 // 目录条目跳过内容检查
@@ -437,9 +444,10 @@ public static class DataBackup
     static string ReadEntryText(ZipArchiveEntry entry)
     {
         // 读取条目文本前先按单条目上限做防御性检查（正常流程已在 ValidateBackup 阶段拒绝）
-        if (entry.Length > MaxEntryBytes)
+        var maxEntry = MaxEntryBytesOverride ?? MaxEntryBytes;
+        if (entry.Length > maxEntry)
             throw new InvalidDataException(
-                $"Archive entry exceeds size limit ({MaxEntryBytes / (1024 * 1024)} MB): {entry.FullName}");
+                $"Archive entry exceeds size limit ({maxEntry / (1024 * 1024)} MB): {entry.FullName}");
         using var s = entry.Open();
         using var sr = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return sr.ReadToEnd();
@@ -631,7 +639,7 @@ public static class DataBackup
         var stagingRoot = CreateStagingRoot(dataDir);
         try
         {
-            ZipFile.ExtractToDirectory(preserve, stagingRoot, overwriteFiles: true);
+            ExtractToStaging(preserve, stagingRoot);
         }
         catch
         {
@@ -732,6 +740,56 @@ public static class DataBackup
             TryDeleteDirectory(quarantineRoot);
             TryDeleteDirectory(stagingRoot);
             DeleteImportInProgressMarker(markerPath);
+        }
+    }
+
+    /// <summary>
+    /// 逐条目解压到暂存目录，边解压边按实际解出的字节数执行上限（中央目录声明的长度可被伪造，不能作为依据）：
+    /// 单条目实际解出超过 MaxEntryBytes、累计超过 MaxTotalBytes 立即中止并抛 InvalidDataException。
+    /// 不用 ZipFile.ExtractToDirectory：它没有任何计量手段（.NET 9 对 Stored 条目不按声明的无压缩长度截断，
+    /// 声明 100 字节的条目实际可以解出任意多）。仍然防御性地拒绝绝对路径与越界路径。
+    /// </summary>
+    static void ExtractToStaging(string zipPath, string stagingRoot)
+    {
+        var rootPrefix = Path.GetFullPath(stagingRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var maxEntry = MaxEntryBytesOverride ?? MaxEntryBytes;
+        var maxTotal = MaxTotalBytesOverride ?? MaxTotalBytes;
+        using var zip = ZipFile.OpenRead(zipPath);
+        long total = 0;
+        var buffer = new byte[64 * 1024];
+        foreach (var entry in zip.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.FullName)) continue;
+            if (Path.IsPathRooted(entry.FullName))
+                throw new InvalidDataException($"Unsafe archive entry path: {entry.FullName}");
+            var dest = Path.GetFullPath(Path.Combine(stagingRoot, entry.FullName));
+            if (!dest.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Unsafe archive entry traversal: {entry.FullName}");
+
+            if (entry.Name.Length == 0)
+            {
+                Directory.CreateDirectory(dest); // 目录条目（含 zip 里的空目录）
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            using var src = entry.Open();
+            using var dst = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None);
+            long entryBytes = 0;
+            int read;
+            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                entryBytes += read;
+                total += read;
+                if (entryBytes > maxEntry)
+                    throw new InvalidDataException(
+                        $"Archive entry exceeds size limit ({maxEntry / (1024 * 1024)} MB): {entry.FullName}");
+                if (total > maxTotal)
+                    throw new InvalidDataException(
+                        $"Backup archive exceeds total size limit ({maxTotal / (1024 * 1024 * 1024)} GB).");
+                dst.Write(buffer, 0, read);
+            }
         }
     }
 

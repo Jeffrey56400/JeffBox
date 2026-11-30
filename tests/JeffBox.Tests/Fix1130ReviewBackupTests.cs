@@ -657,6 +657,83 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R6：解压上限按实际解出的字节数执行 ----------
+
+    [Fact]
+    public void Restore_AbortsWhenEntryActuallyDecompressesBeyondLimit_LeavesDataDirUntouched()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        File.WriteAllText(sb.PathInData("extra.txt"), "导入前就在这里");
+        var before = Snapshot(sb.DataDir);
+
+        var zipPath = TempZip("jb-realbomb-entry");
+        DataBackup.MaxEntryBytesOverride = 1024;
+        try
+        {
+            // Stored 条目中央目录声明只有 100 字节，实际解出 200 KB（.NET 对不压缩条目不按声明长度截断）：
+            // 预校验按声明放行，解压必须按实际字节数中止
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+                WriteStoredEntry(z, "attachments/big.bin", new string('x', 200 * 1024));
+            }
+            PatchCentralDirectoryUncompressedSize(zipPath, entryIndex: 1, newSize: 100);
+            var check = DataBackup.ValidateBackup(zipPath);
+            Assert.True(check.IsValid, check.ErrorMessage);
+
+            Assert.Throws<InvalidDataException>(() => DataBackup.Restore(zipPath));
+
+            Assert.Equal(before, Snapshot(sb.DataDir)); // 数据目录未被触碰
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*")); // 没留下暂存目录
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            DataBackup.MaxEntryBytesOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_AbortsWhenTotalActuallyDecompressedBytesExceedLimit_LeavesDataDirUntouched()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var before = Snapshot(sb.DataDir);
+
+        var zipPath = TempZip("jb-realbomb-total");
+        DataBackup.MaxEntryBytesOverride = 1024;
+        DataBackup.MaxTotalBytesOverride = 1024;
+        try
+        {
+            // 两个 Stored 条目各自声明 100 字节、实际各解出 700 字节：各自低于单条目上限，累计超过总量上限
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+                WriteStoredEntry(z, "attachments/part1.bin", new string('x', 700));
+                WriteStoredEntry(z, "attachments/part2.bin", new string('y', 700));
+            }
+            PatchCentralDirectoryUncompressedSize(zipPath, entryIndex: 1, newSize: 100);
+            PatchCentralDirectoryUncompressedSize(zipPath, entryIndex: 2, newSize: 100);
+            var check = DataBackup.ValidateBackup(zipPath);
+            Assert.True(check.IsValid, check.ErrorMessage);
+
+            Assert.Throws<InvalidDataException>(() => DataBackup.Restore(zipPath));
+
+            Assert.Equal(before, Snapshot(sb.DataDir));
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+        }
+        finally
+        {
+            DataBackup.MaxEntryBytesOverride = null;
+            DataBackup.MaxTotalBytesOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     static string TempZip(string prefix) =>
@@ -690,6 +767,14 @@ public class Fix1130ReviewBackupTests
     static void WriteEntry(ZipArchive zip, string name, string content)
     {
         var entry = zip.CreateEntry(name);
+        using var sw = new StreamWriter(entry.Open());
+        sw.Write(content);
+    }
+
+    /// <summary>写一个不压缩（Stored）的条目：.NET 对 Stored 条目不按声明的无压缩长度截断解压输出</summary>
+    static void WriteStoredEntry(ZipArchive zip, string name, string content)
+    {
+        var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);
         using var sw = new StreamWriter(entry.Open());
         sw.Write(content);
     }
