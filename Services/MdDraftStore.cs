@@ -23,7 +23,7 @@ internal partial class MdDraftJsonContext : JsonSerializerContext
 /// 未保存笔记草稿自动暂存与崩溃后恢复：
 /// 暂存到 AppPaths.DataDir/md-drafts/draft.json（跟随 JEFFBOX_DATA 沙箱），
 /// 正常保存、切换/新建放弃或干净退出后自动清理；异常崩溃后下次打开提供恢复，
-/// 过期（超过 30 天）草稿及未被引用的草稿 assets 会自动清理（进程内首次进入入口时执行一次启动清理），
+/// 过期（超过 30 天）草稿及孤儿 assets 在每次读取草稿（TryLoad）时自动清理，
 /// draft.json 损坏时按 .corrupt 策略备份后清理。
 /// </summary>
 public static class MdDraftStore
@@ -49,26 +49,6 @@ public static class MdDraftStore
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return false;
         var ext = Path.GetExtension(path);
         return DraftLinkExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
-    }
-
-    static int _startupCleanupDone;
-
-    /// <summary>测试用：复位进程内一次性启动清理标记。</summary>
-    internal static void ResetStartupCleanupForTests() => Interlocked.Exchange(ref _startupCleanupDone, 0);
-
-    /// <summary>进程内只执行一次的启动清理：给 CleanupExpired 接上调用点，清扫过期草稿与孤儿 assets。</summary>
-    static void RunStartupCleanupOnce()
-    {
-        if (Interlocked.Exchange(ref _startupCleanupDone, 1) != 0)
-            return;
-        try
-        {
-            CleanupExpired();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn("MdDraftStartupCleanup", "Startup draft cleanup failed", ex);
-        }
     }
 
     public static void Save(string? filePath, Encoding encoding, string content)
@@ -98,7 +78,6 @@ public static class MdDraftStore
 
     internal static MdDraftData? TryLoad(DateTime utcNow)
     {
-        RunStartupCleanupOnce();
         try
         {
             if (!File.Exists(DraftFilePath))

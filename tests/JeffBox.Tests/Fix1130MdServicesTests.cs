@@ -214,24 +214,24 @@ public class Fix1130MdServicesTests
     }
 
     [Fact]
-    public void DraftStore_EntryPointCleansExpiredDraft_AndOnceGuardKeepsExpiryWorking()
+    public void DraftStore_EntryPointCleansExpiredDraftAndItsAssets_OnEveryCall()
     {
         using var sb = new SandboxScope();
-        MdDraftStore.ResetStartupCleanupForTests(); // 触发入口处的一次性启动清理
         Directory.CreateDirectory(MdDraftStore.DraftAssetsDir);
         File.WriteAllBytes(Path.Combine(MdDraftStore.DraftAssetsDir, "img-old.png"), [1, 2, 3, 4]);
         var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");
 
+        // 没有草稿只剩 assets：入口不误报有待恢复的草稿（未过期的孤儿 assets 留给按年龄的清理）
         Assert.False(MdDraftStore.HasPendingDraft());
         MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "expired draft");
         BumpDraftAge(draftFile, days: 31);
 
-        // 31 天前的草稿连同 assets 在入口调用时被清理
+        // 31 天前的草稿连同 assets 在入口（TryLoad 自身的过期判断）被清理
         Assert.False(MdDraftStore.HasPendingDraft());
         Assert.False(File.Exists(draftFile));
         Assert.False(Directory.Exists(MdDraftStore.DraftAssetsDir));
 
-        // 启动清理只执行一次：再次写入过期草稿仍由 TryLoad 自身的过期兜底清理
+        // 再次写入过期草稿：每次进入入口都会清理，不依赖任何「只跑一次」的启动清理
         MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "expired again");
         BumpDraftAge(draftFile, days: 31);
         Assert.False(MdDraftStore.HasPendingDraft());
