@@ -168,4 +168,60 @@ public class Fix1130MdServicesTests
         data.SavedAtUtcTicks = DateTime.UtcNow.AddDays(-days).Ticks;
         File.WriteAllText(draftFile, JsonSerializer.Serialize(data, MdDraftJsonContext.Default.MdDraftData), MdFileIo.Utf8NoBom);
     }
+
+    // ---------- 修复项 3：孤儿图片扫描覆盖子目录文档、.txt 文档与 ../assets 引用 ----------
+
+    [Fact]
+    public void OrphanScan_ProtectsReferencesFromSubDirDocsAndTxtDocs()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var assetsDir = Path.Combine(docDir, "assets");
+        var subDir = Path.Combine(docDir, "2024");
+        Directory.CreateDirectory(assetsDir);
+        Directory.CreateDirectory(subDir);
+
+        File.WriteAllText(Path.Combine(docDir, "a.md"), "# top\n\n无引用\n", MdFileIo.Utf8NoBom);
+        // 子目录文档以 ../assets/ 引用上级 assets（渲染端可正常显示）
+        File.WriteAllText(Path.Combine(subDir, "old.md"), "# old\n\n![i](../assets/sub-ref.png)\n", MdFileIo.Utf8NoBom);
+        // .txt 文档同样可以引用 assets
+        File.WriteAllText(Path.Combine(docDir, "refs.txt"), "![t](assets/txt-ref.png)\n", MdFileIo.Utf8NoBom);
+
+        var subRef = Path.Combine(assetsDir, "sub-ref.png");
+        var txtRef = Path.Combine(assetsDir, "txt-ref.png");
+        var orphan = Path.Combine(assetsDir, "orphan.png");
+        foreach (var p in new[] { subRef, txtRef, orphan })
+            File.WriteAllBytes(p, [1, 2, 3, 4]);
+
+        var scan = MdAssetCleaner.FindOrphanImages(docDir);
+        Assert.False(scan.HadReadErrors);
+        Assert.DoesNotContain(subRef, scan.OrphanFiles);
+        Assert.DoesNotContain(txtRef, scan.OrphanFiles);
+        Assert.Equal(orphan, Assert.Single(scan.OrphanFiles));
+    }
+
+    [Fact]
+    public void OrphanScan_LockedSubDirDoc_AbortsScan()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var assetsDir = Path.Combine(docDir, "assets");
+        var subDir = Path.Combine(docDir, "2024");
+        Directory.CreateDirectory(assetsDir);
+        Directory.CreateDirectory(subDir);
+
+        File.WriteAllText(Path.Combine(docDir, "a.md"), "# top\n", MdFileIo.Utf8NoBom);
+        var subDoc = Path.Combine(subDir, "old.md");
+        File.WriteAllText(subDoc, "![i](../assets/sub-ref.png)\n", MdFileIo.Utf8NoBom);
+        var subRef = Path.Combine(assetsDir, "sub-ref.png");
+        File.WriteAllBytes(subRef, [1, 2, 3, 4]);
+
+        // 被独占锁定的子目录文档读不了：带着不完整引用信息删除会误删，必须中止
+        using (new FileStream(subDoc, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var scan = MdAssetCleaner.FindOrphanImages(docDir);
+            Assert.True(scan.HadReadErrors);
+            Assert.Empty(scan.OrphanFiles);
+        }
+    }
 }

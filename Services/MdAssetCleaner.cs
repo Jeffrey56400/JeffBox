@@ -16,7 +16,8 @@ public sealed record MdRecycleResult(
 
 /// <summary>
 /// Markdown 文档同级 assets/ 孤儿图片扫描与回收站清理：
-/// 扫描同目录下全部 .md / .markdown 文件的引用，结合未保存编辑区文本进行保护性比对；
+/// 扫描文档目录下递归的全部 .md / .markdown / .txt 文件的引用（子目录文档与 .txt 同样受保护），
+/// 结合未保存编辑区文本进行保护性比对；
 /// 用户确认后通过 Win32 SHFileOperation (FOF_ALLOWUNDO) 安全移入回收站。
 /// </summary>
 public static partial class MdAssetCleaner
@@ -71,11 +72,14 @@ public static partial class MdAssetCleaner
         var mdPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var f in Directory.EnumerateFiles(fullDocDir))
+            // 引用来源扩大到文档目录下递归的全部 .md / .markdown / .txt：
+            // 子目录文档（可经 ../assets/ 引用上级 assets）与 .txt 文档同样受保护
+            foreach (var f in Directory.EnumerateFiles(fullDocDir, "*", SearchOption.AllDirectories))
             {
                 var ext = Path.GetExtension(f);
                 if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase))
+                    ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
                     mdPaths.Add(Path.GetFullPath(f));
             }
         }
@@ -96,23 +100,23 @@ public static partial class MdAssetCleaner
             }
         }
 
-        var texts = new List<string>(mdPaths.Count);
+        var docs = new List<(string Dir, string Text)>(mdPaths.Count);
         foreach (var mdPath in mdPaths)
         {
             if (unsavedContentsByFullPath != null &&
                 TryGetOverride(unsavedContentsByFullPath, mdPath, out var overrideText))
             {
-                texts.Add(overrideText);
+                docs.Add((Path.GetDirectoryName(mdPath) ?? fullDocDir, overrideText));
                 continue;
             }
             try
             {
                 var (text, _) = MdFileIo.ReadSmart(mdPath);
-                texts.Add(text);
+                docs.Add((Path.GetDirectoryName(mdPath) ?? fullDocDir, text));
             }
             catch (Exception ex)
             {
-                // 任一同目录文档读取失败都中止清理，避免误删该文档引用的图片
+                // 任一引用来源文档读取失败都中止清理，避免带着不完整引用信息误删图片
                 AppLog.Error("MdOrphanScanRead", ex, mdPath);
                 return new MdOrphanScanResult(assetsDir, Array.Empty<string>(), true);
             }
@@ -121,7 +125,17 @@ public static partial class MdAssetCleaner
         var orphans = new List<string>();
         foreach (var asset in assetFiles)
         {
-            if (!IsAssetReferencedInAny(texts, fullDocDir, asset))
+            var isReferenced = false;
+            foreach (var (refDir, text) in docs)
+            {
+                // 按引用文档自身所在目录解析相对路径，子目录文档的 ../assets/ 指向本目录 assets
+                if (IsAssetReferenced(text, refDir, asset))
+                {
+                    isReferenced = true;
+                    break;
+                }
+            }
+            if (!isReferenced)
                 orphans.Add(asset);
         }
         return new MdOrphanScanResult(assetsDir, orphans, false);
