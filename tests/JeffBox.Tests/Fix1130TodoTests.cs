@@ -168,6 +168,43 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 10：日历模式下优先级/重复周期变化后刷新日历明细 ----------
+
+    [Fact]
+    public void CalendarDetail_ShowsUpdatedPriority_AfterChange()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var task = new TodoViewModel(new TodoItem { Text = "Rent", DueAt = DateTime.Today.AddHours(9) });
+                AddTask(win, task);
+                Invoke(win, "SetCalendarMode", true, false);
+                Invoke(win, "SelectCalendarDay", DateTime.Today);
+                WpfStaHost.Pump();
+
+                var calList = (StackPanel)win.FindName("CalTaskList");
+                string PriorityMeta(int p) => Loc.F("MetaPriorityFmt", Loc.PriorityName(p));
+                Assert.Contains(CalMetaTexts(calList), t => t.EndsWith(PriorityMeta(0)));
+
+                task.Priority = 3;
+                Assert.Contains(CalMetaTexts(calList), t => t.EndsWith(PriorityMeta(3)));
+                Assert.DoesNotContain(CalMetaTexts(calList), t => t.EndsWith(PriorityMeta(0)));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    static IEnumerable<string> CalMetaTexts(StackPanel calList) =>
+        calList.Children.OfType<Border>()
+            .SelectMany(row => FindVisualChildren<System.Windows.Controls.TextBlock>(row))
+            .Select(tb => tb.Text);
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

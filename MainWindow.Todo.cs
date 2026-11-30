@@ -623,13 +623,13 @@ public partial class MainWindow
                     ApplyFilter();
                 break;
             case nameof(TodoViewModel.Priority):
-                ScheduleTodoSave(refreshCalendar: false);
+                ScheduleTodoSave();
                 // 截止时间排序下优先级是次键（TodoQuery.CompareItems），变化后同样要重算
                 if (_sortMode is TodoSortMode.Priority or TodoSortMode.DueAt)
                     ApplyFilter();
                 break;
             case nameof(TodoViewModel.Recurrence):
-                ScheduleTodoSave(refreshCalendar: false);
+                ScheduleTodoSave();
                 break;
             // 其余（DueText/SubProgress/PreviewMeta 等派生属性）不落盘
         }
