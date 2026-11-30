@@ -122,6 +122,29 @@ public class Fix1130MdServicesTests
     }
 
     [Fact]
+    public void DraftStore_ExpiredCorruptJson_BackedUpAsCorruptBeforeCleanup()
+    {
+        using var sb = new SandboxScope();
+        Directory.CreateDirectory(MdDraftStore.DraftDir);
+        Directory.CreateDirectory(MdDraftStore.DraftAssetsDir);
+        File.WriteAllBytes(Path.Combine(MdDraftStore.DraftAssetsDir, "img-old.png"), [1, 2, 3, 4]);
+        const string corruptJson = "{ this is not json";
+        var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");
+        File.WriteAllText(draftFile, corruptJson, MdFileIo.Utf8NoBom);
+        File.SetLastWriteTimeUtc(draftFile, DateTime.UtcNow.AddDays(-31)); // 超过保留期
+
+        // 启动清理对超过保留期的损坏 draft.json：先按 .corrupt 策略留底再清理，与 TryLoad 分支口径一致（修复前直接删）
+        MdDraftStore.CleanupExpired();
+        Assert.False(File.Exists(draftFile));
+        Assert.False(Directory.Exists(MdDraftStore.DraftAssetsDir));
+
+        // 损坏内容留了底，可人工找回
+        var backups = Directory.GetFiles(MdDraftStore.DraftDir, "draft.json.corrupt-*");
+        Assert.Single(backups);
+        Assert.Equal(corruptJson, File.ReadAllText(backups[0]));
+    }
+
+    [Fact]
     public void DraftStore_LockedJson_NotCleared()
     {
         using var sb = new SandboxScope();

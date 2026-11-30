@@ -170,6 +170,7 @@ public static class MdDraftStore
             if (File.Exists(DraftFilePath))
             {
                 DateTime savedUtc;
+                bool corrupt = false;
                 try
                 {
                     var json = File.ReadAllText(DraftFilePath, MdFileIo.Utf8NoBom);
@@ -182,10 +183,14 @@ public static class MdDraftStore
                 {
                     AppLog.Error("MdDraftCleanupRead", ex);
                     savedUtc = File.GetLastWriteTimeUtc(DraftFilePath);
+                    corrupt = true;
                 }
 
                 if (now - savedUtc >= MaxDraftAge)
                 {
+                    // 解析失败的草稿超过保留期也要清理，但先按 .corrupt 策略留底，与 TryLoad 的损坏分支口径一致
+                    if (corrupt && CorruptBackups.Backup(DraftFilePath) == null)
+                        AppLog.Warn("MdDraftCorruptBackup", "Failed to back up corrupted draft.json before clearing");
                     if (Directory.Exists(DraftAssetsDir))
                         cleaned += Directory.GetFiles(DraftAssetsDir, "*", SearchOption.AllDirectories).Length;
                     Clear(clearAssets: true);
