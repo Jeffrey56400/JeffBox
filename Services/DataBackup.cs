@@ -511,8 +511,17 @@ public static class DataBackup
                 .ToList();
             foreach (var sub in dirs)
             {
-                if (!Directory.EnumerateFileSystemEntries(sub).Any())
-                    Directory.Delete(sub);
+                // 空目录删除失败（如被资源管理器等进程占用）只跳过并记日志：
+                // 不影响导入正确性（解压会按需重建目录），不再触发整个导入的全量回滚
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(sub).Any())
+                        Directory.Delete(sub);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("DataBackup.Restore", $"Failed deleting empty directory {sub}", ex);
+                }
             }
 
             // 提交：把暂存目录内容整体移入数据目录，并记录新写入清单以便失败回滚

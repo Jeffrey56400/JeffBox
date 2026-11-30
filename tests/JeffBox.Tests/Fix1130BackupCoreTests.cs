@@ -242,6 +242,54 @@ public class Fix1130BackupCoreTests
         }
     }
 
+    // ---------- 修复项 5：空目录删除失败不再触发全量回滚 ----------
+
+    [Fact]
+    public void Restore_EmptyDirDeleteFailure_ImportsSuccessfully()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-lockeddir-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+
+            // 多余文件放在一个会被外部进程占用的目录里：文件被隔离后目录变空，删除必然失败
+            var lockedDir = sb.PathInData("locked-empty");
+            Directory.CreateDirectory(lockedDir);
+            File.WriteAllText(Path.Combine(lockedDir, "extra.txt"), "remove me");
+
+            using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/c ping -n 60 127.0.0.1 > nul",
+                WorkingDirectory = lockedDir, // 子进程的工作目录句柄会让 Directory.Delete 失败
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            })!;
+            try
+            {
+                // 修复前：Directory.Delete 抛 IOException 会把整个导入回滚并抛出
+                DataBackup.Restore(zipPath);
+
+                Assert.Equal("Keep", TodoStorage.Load()[0].Text); // 导入成功
+                Assert.True(Directory.Exists(lockedDir)); // 删除失败被跳过，目录保留
+                Assert.False(File.Exists(Path.Combine(lockedDir, "extra.txt"))); // 多余文件仍被正常清理
+            }
+            finally
+            {
+                child.Kill(entireProcessTree: true);
+                child.WaitForExit(5000);
+            }
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     /// <summary>递归快照数据目录：相对路径 -> 文本内容，用于前后一致性比较</summary>
