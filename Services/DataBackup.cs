@@ -37,6 +37,9 @@ public static class DataBackup
     /// <summary>测试用：在移走一个多余文件之前调用。抛错时已移走的文件会放回，数据目录保持导入前原样（不会提交解压结果）。</summary>
     internal static Action<string>? OnRemovingExtra;
 
+    /// <summary>测试用：在把一个暂存文件移入数据目录之前调用（参数为目标路径）。抛错时模拟提交阶段中途失败，已写入的文件会被回滚。</summary>
+    internal static Action<string>? OnMovingStagedFile;
+
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
     public static void Export(string zipPath)
     {
@@ -485,6 +488,7 @@ public static class DataBackup
         AppLog.Warn("DataBackup.Restore", $"Import quarantine directory (rollback files): {quarantineRoot}");
         var moved = new List<(string Original, string Quarantined)>();
         var written = new List<string>();
+        var createdDirs = new List<string>();
         var committed = false;
         try
         {
@@ -528,8 +532,8 @@ public static class DataBackup
                 }
             }
 
-            // 提交：把暂存目录内容整体移入数据目录，并记录新写入清单以便失败回滚
-            MoveStagingIntoDataDir(stagingRoot, dataDir, written);
+            // 提交：把暂存目录内容整体移入数据目录，并记录新写入清单与新建目录以便失败回滚
+            MoveStagingIntoDataDir(stagingRoot, dataDir, written, createdDirs);
             committed = true;
         }
         catch
@@ -537,6 +541,8 @@ public static class DataBackup
             // 回滚：先删本次新写入的文件，再把隔离目录里的文件按原路径逐项放回（单项失败不阻断其余回滚）
             RollbackWrittenFiles(written);
             RestoreQuarantine(moved);
+            // 提交阶段新建的目录在文件回滚后会留成空目录：按由深到浅的顺序删掉（放回后仍有内容的保留）
+            RemoveDirectoriesCreatedDuringCommit(createdDirs);
             TryDeleteDirectory(quarantineRoot);
             TryDeleteDirectory(stagingRoot);
             throw;
@@ -572,21 +578,45 @@ public static class DataBackup
         return fallback;
     }
 
-    /// <summary>把暂存目录的内容整体移入数据目录，并把新写入的文件记入 written 清单。</summary>
-    static void MoveStagingIntoDataDir(string stagingRoot, string dataDir, List<string> written)
+    /// <summary>把暂存目录的内容整体移入数据目录，并把新写入的文件记入 written、本次新建的目录记入 createdDirs，以便失败回滚。</summary>
+    static void MoveStagingIntoDataDir(string stagingRoot, string dataDir, List<string> written, List<string> createdDirs)
     {
         // 先按暂存里的目录结构建好目标目录（含 zip 里的空目录），再逐个移入文件
         var stagingDirs = Directory.EnumerateDirectories(stagingRoot, "*", DataDirEnumerationOptions).ToList();
         foreach (var dir in stagingDirs)
-            Directory.CreateDirectory(Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, dir)));
+        {
+            var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, dir));
+            if (!Directory.Exists(target)) createdDirs.Add(target);
+            Directory.CreateDirectory(target);
+        }
 
         var stagingFiles = Directory.EnumerateFiles(stagingRoot, "*", DataDirEnumerationOptions).ToList();
         foreach (var file in stagingFiles)
         {
             var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var targetDir = Path.GetDirectoryName(target)!;
+            if (!Directory.Exists(targetDir)) createdDirs.Add(targetDir);
+            Directory.CreateDirectory(targetDir);
+            OnMovingStagedFile?.Invoke(target);
             File.Move(file, target, overwrite: true);
             written.Add(target);
+        }
+    }
+
+    /// <summary>删掉提交阶段新建、回滚后已空的目录（由深到浅；放回后仍有内容的目录保留）。</summary>
+    static void RemoveDirectoriesCreatedDuringCommit(List<string> createdDirs)
+    {
+        foreach (var dir in createdDirs.OrderByDescending(d => d.Length))
+        {
+            try
+            {
+                if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                    Directory.Delete(dir);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("DataBackup.Restore", $"Failed removing directory created during import {dir}", ex);
+            }
         }
     }
 

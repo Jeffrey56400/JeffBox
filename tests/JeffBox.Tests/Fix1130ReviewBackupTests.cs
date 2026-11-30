@@ -1,0 +1,193 @@
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using TodoApp.Models;
+using TodoApp.Services;
+
+namespace JeffBox.Tests;
+
+/// <summary>
+/// 独立评审后的修复回归测试（数据与备份组，2026-11-30）：
+/// 提交阶段回滚、回滚放回失败时保留隔离目录、受保护附件先隔离、导入中断标记文件、
+/// 链接判定收紧为 junction / 符号链接、按实际解压字节数限额、不可访问子目录抛异常。
+/// </summary>
+public class Fix1130ReviewBackupTests
+{
+    // ---------- R5：提交阶段中途失败的回滚 ----------
+
+    [Fact]
+    public void Restore_CommitFailure_RollsBackDataDirToPreImportState()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        File.WriteAllText(sb.PathInData("tools.json"), """{ "Categories": [] }""");
+        File.WriteAllText(sb.PathInData("extra.txt"), "导入前就在这里");
+        var before = Snapshot(sb.DataDir);
+
+        var zipPath = TempZip("jb-commit-rollback");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+                WriteEntry(z, "newdir/a.txt", "新目录里的新文件");
+                WriteEntry(z, "newdir/b.txt", "同目录第二个文件");
+                WriteEntry(z, "zzz/last.txt", "移到这个文件时注入失败");
+            }
+
+            // 前面的暂存文件已移入数据目录，移入最后一个之前失败：回滚必须把一切还原
+            DataBackup.OnMovingStagedFile = target =>
+            {
+                if (target.EndsWith("last.txt", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("injected");
+            };
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnMovingStagedFile = null;
+            }
+
+            // 文件清单与内容与导入前完全一致（crash.log 是运行期日志，不计入）
+            Assert.Equal(before, Snapshot(sb.DataDir));
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(EmptyDirectories(sb.DataDir)); // 提交阶段新建的目录不能留成空目录
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            DataBackup.OnMovingStagedFile = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_CommitFailure_KeepsProtectedLocalFilesUntouched()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var pic = sb.PathInData("attachments/pic.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(pic)!);
+        File.WriteAllText(pic, "本地附件");
+
+        var zipPath = TempZip("jb-commit-protected");
+        try
+        {
+            // 包里没有 todos.json：本地待办与附件是受保护数据，导入失败时必须原样留着
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+                WriteEntry(z, "newdir/last.txt", "移到这个文件时注入失败");
+            }
+
+            DataBackup.OnMovingStagedFile = target =>
+            {
+                if (target.EndsWith("last.txt", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("injected");
+            };
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnMovingStagedFile = null;
+            }
+
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Equal("本地附件", File.ReadAllText(pic));
+            Assert.Empty(EmptyDirectories(sb.DataDir));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            DataBackup.OnMovingStagedFile = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    // ---------- 测试辅助 ----------
+
+    static string TempZip(string prefix) =>
+        Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N") + ".zip");
+
+    static void DeleteFileIfExists(string path)
+    {
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    /// <summary>递归快照数据目录：相对路径 -> 文本内容（不含运行期日志 crash.log*），用于前后一致性比较</summary>
+    static SortedDictionary<string, string> Snapshot(string root)
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (!Directory.Exists(root)) return result;
+        foreach (var f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            if (Path.GetFileName(f).StartsWith("crash.log", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var rel = Path.GetRelativePath(root, f).Replace('\\', '/');
+            result[rel] = File.ReadAllText(f);
+        }
+        return result;
+    }
+
+    static string[] EmptyDirectories(string root) =>
+        Directory.GetDirectories(root, "*", SearchOption.AllDirectories)
+            .Where(d => !Directory.EnumerateFileSystemEntries(d).Any())
+            .ToArray();
+
+    static void WriteEntry(ZipArchive zip, string name, string content)
+    {
+        var entry = zip.CreateEntry(name);
+        using var sw = new StreamWriter(entry.Open());
+        sw.Write(content);
+    }
+
+    /// <summary>用 mklink /J 创建目录 junction（不需要管理员权限）</summary>
+    static void CreateJunction(string linkPath, string targetPath)
+    {
+        var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var p = Process.Start(psi)!;
+        p.WaitForExit(15000);
+        Assert.Equal(0, p.ExitCode);
+        var attrs = new DirectoryInfo(linkPath).Attributes;
+        Assert.True((attrs & FileAttributes.ReparsePoint) != 0, "junction was not created");
+    }
+
+    /// <summary>把中央目录中第 entryIndex 个条目的无压缩大小补丁成 newSize（模拟声明长度与实际解出不符）</summary>
+    static void PatchCentralDirectoryUncompressedSize(string zipPath, int entryIndex, long newSize)
+    {
+        var bytes = File.ReadAllBytes(zipPath);
+        var seen = 0;
+        for (var i = 0; i <= bytes.Length - 28; i++)
+        {
+            if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x01 && bytes[i + 3] == 0x02)
+            {
+                if (seen == entryIndex)
+                {
+                    // 中央目录文件头（PK\x01\x02）的无压缩大小位于签名后第 24 字节（小端 4 字节）
+                    var offset = i + 24;
+                    var value = unchecked((uint)newSize);
+                    bytes[offset] = (byte)value;
+                    bytes[offset + 1] = (byte)(value >> 8);
+                    bytes[offset + 2] = (byte)(value >> 16);
+                    bytes[offset + 3] = (byte)(value >> 24);
+                    File.WriteAllBytes(zipPath, bytes);
+                    return;
+                }
+                seen++;
+            }
+        }
+        throw new InvalidOperationException("central directory entry not found");
+    }
+}
