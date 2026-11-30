@@ -399,6 +399,17 @@ public sealed class MdFolderIndex
                     name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("obj", StringComparison.OrdinalIgnoreCase))
                     continue;
+                // 跳过 junction/symlink 等重解析点：环状链接若被入栈会让枚举永不终止
+                try
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                }
+                catch (Exception ex)
+                {
+                    // 取不到属性时保持原有行为，交由后续目录枚举的错误处理兜底
+                    AppLog.Warn("MdFolderIndexReparse", $"Failed to get attributes for {sub}", ex);
+                }
                 stack.Push(sub);
             }
 

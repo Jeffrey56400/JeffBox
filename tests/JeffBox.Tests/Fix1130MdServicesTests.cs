@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -223,5 +224,62 @@ public class Fix1130MdServicesTests
             Assert.True(scan.HadReadErrors);
             Assert.Empty(scan.OrphanFiles);
         }
+    }
+
+    // ---------- 修复项 4：目录枚举跳过 ReparsePoint（junction/symlink） ----------
+
+    [Fact]
+    public void FolderIndex_SkipsJunctionDirs_InsteadOfIndexingThroughThem()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("notes");
+        var sub = Path.Combine(root, "sub");
+        var elsewhere = sb.PathInData("elsewhere");
+        Directory.CreateDirectory(sub);
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(root, "a.md"), "root doc visible", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(elsewhere, "b.md"), "outside doc", MdFileIo.Utf8NoBom);
+
+        // junction 指向目录树外的兄弟目录：修复后不应被跟随索引
+        CreateJunction(Path.Combine(sub, "linked"), elsewhere);
+
+        var index = new MdFolderIndex();
+        Assert.Equal(1, index.BuildOrRefreshAsync(root).GetAwaiter().GetResult());
+        Assert.Single(index.Search("root doc visible"));
+        Assert.Empty(index.Search("outside doc"));
+    }
+
+    [Fact]
+    public void FolderIndex_CyclicJunction_CannotLoopEnumerationForever()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("notes");
+        var sub = Path.Combine(root, "sub");
+        Directory.CreateDirectory(sub);
+        File.WriteAllText(Path.Combine(root, "a.md"), "cycle guard visible", MdFileIo.Utf8NoBom);
+
+        // 环状 junction：sub/loop → root。修复前被入栈会无限枚举（无法取消也无结果）
+        CreateJunction(Path.Combine(sub, "loop"), root);
+
+        var index = new MdFolderIndex();
+        var task = index.BuildOrRefreshAsync(root);
+        Assert.True(task.Wait(TimeSpan.FromSeconds(30)), "目录枚举未能终止（环状 junction 被跟随）");
+        Assert.Equal(1, index.DocumentCount);
+        Assert.Single(index.Search("cycle guard"));
+    }
+
+    static void CreateJunction(string linkPath, string targetPath)
+    {
+        // junction 无需管理员权限，用 mklink /J 构造真实 reparse point
+        var psi = new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+            CreateNoWindow = true,
+            UseShellExecute = false,
+        };
+        using var p = Process.Start(psi)!;
+        p.WaitForExit(15000);
+        Assert.True(Directory.Exists(linkPath), $"junction 创建失败: {linkPath} -> {targetPath}");
     }
 }
