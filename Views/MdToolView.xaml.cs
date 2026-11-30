@@ -775,6 +775,7 @@ public partial class MdToolView : UserControl
         {
             var text = CurrentText;
             var prevFile = _file;
+            var wasReadOnly = _readOnly;
             _suppressWatchUntil = Environment.TickCount64 + 1500;
             MdFileIo.WriteSmart(path, text, _encoding);
 
@@ -796,6 +797,17 @@ public partial class MdToolView : UserControl
             }
             Editor.IsReadOnly = _fileLocked;
 
+            // 保存后体积越过只读阈值：与 LoadFile 一致把正文搬到 _docText 并清空 Editor。
+            // 否则 _readOnly==true 而 _docText 为空，CurrentText 从此恒为空串——再保存假成功、另存为写出 0 字节、
+            // 导出拿到空文本、清理图片把全部引用判为孤儿
+            if (_readOnly && !wasReadOnly)
+            {
+                _loading = true;
+                _docText = text;
+                Editor.Clear();
+                _loading = false;
+            }
+
             SetDirty(false);
             MdDraftStore.Clear();
             HideExternalBanner();
@@ -804,6 +816,12 @@ public partial class MdToolView : UserControl
             SaveRecent();
             UpdatePathLabel();
             UpdateWindowTitle();
+
+            if (_readOnly && !wasReadOnly)
+            {
+                UpdateSplitState();
+                EnterPreviewModeCore(persist: false);
+            }
             return true;
         }
         catch (Exception ex)
