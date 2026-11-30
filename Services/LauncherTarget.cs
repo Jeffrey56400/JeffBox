@@ -41,8 +41,8 @@ public static class LauncherTarget
             return isWebUrl ? LaunchTargetKind.WebUrl : LaunchTargetKind.Protocol;
         }
 
-        // 2. file:// URI 转本地路径
-        if (Uri.TryCreate(normalized, UriKind.Absolute, out uri) && uri.IsFile && !uri.IsUnc)
+        // 2. file:// URI 转本地路径（UNC 形式 file://server/share/... 的 LocalPath 即 \\server\share\...，一并探测）
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out uri) && uri.IsFile)
         {
             var local = uri.LocalPath;
             if (Directory.Exists(local)) { resolvedExecutable = local; return LaunchTargetKind.Directory; }

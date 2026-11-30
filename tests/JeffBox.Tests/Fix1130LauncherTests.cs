@@ -412,4 +412,28 @@ public class Fix1130LauncherTests
             }
         });
     }
+
+    // ---------- 修复项 5：file:// UNC 形式的目标不支持 ----------
+
+    [Fact]
+    public void LauncherTarget_FileUriWithUncHost_ClassifiesFromUncLocalPath()
+    {
+        var machine = Environment.MachineName;
+        var adminShareDir = $@"\\{machine}\C$\Windows";
+        // 前提：本机默认管理共享 C$ 可访问（关闭管理共享的机器上此用例的前置断言会明确失败）
+        Assert.True(System.IO.Directory.Exists(adminShareDir), $"前提条件：管理共享 {adminShareDir} 应可访问");
+
+        // file://机器名/C$/Windows → 与直接写 UNC 一致地识别为目录（此前被判 Invalid）
+        // 注：Uri 会把主机名归一化为小写，路径比较按 Windows 惯例忽略大小写
+        var kind = LauncherTarget.Classify($"file://{machine}/C$/Windows", out _, out var resolved);
+        Assert.Equal(LaunchTargetKind.Directory, kind);
+        Assert.Equal(adminShareDir, resolved, ignoreCase: true);
+        var directKind = LauncherTarget.Classify(adminShareDir, out _, out var directResolved);
+        Assert.Equal(directKind, kind);
+        Assert.Equal(directResolved, resolved, ignoreCase: true);
+
+        // 不存在的 UNC 主机：file:// 形式与 UNC 直写判成一致（Invalid），不因写法不同而漂移
+        Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify(@"\\no-such-host-jeffbox\share\tool.exe", out _, out _));
+        Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify("file://no-such-host-jeffbox/share/tool.exe", out _, out _));
+    }
 }
