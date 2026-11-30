@@ -50,5 +50,7 @@ public sealed partial class Loc
         new("Shell.BackupRestoredRestartFailed", ("数据已恢复为备份内容，但自动重新启动失败。\n请手动重新打开 JeffBox。", "Your data has been restored from the backup, but JeffBox could not restart automatically.\nPlease reopen JeffBox manually.")),
         new("Shell.BackupExportFailed", ("导出失败", "Export failed")),
         new("Shell.BackupPreimportKeptFmt", ("导入前的数据已另存为安全副本：\n{0}", "Your pre-import data was saved as a safety copy:\n{0}")),
+        new("Shell.SaveFailedTitle", ("数据保存失败", "Could not save data")),
+        new("Shell.SaveFailedMsg", ("待办、设置或启动器数据无法写入磁盘（磁盘已满、只读或被占用），本次改动可能丢失，请检查磁盘后重试。", "Todo, settings or launcher data could not be written to disk (full, read-only or locked). Recent changes may be lost — check the disk and try again.")),
     ];
 }

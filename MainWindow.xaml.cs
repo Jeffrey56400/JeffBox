@@ -91,6 +91,11 @@ public partial class MainWindow : Window
         InitDetail();
         InitReminders();
 
+        // 三存储写盘失败 → 托盘警告（节流）；静态事件，OnClosed 里取消订阅
+        TodoStorage.SaveFailed += OnStorageSaveFailed;
+        AppSettings.SaveFailed += OnStorageSaveFailed;
+        LauncherStorage.SaveFailed += OnStorageSaveFailed;
+
         ApplyLanguage();
     }
 
@@ -309,6 +314,9 @@ public partial class MainWindow : Window
             app.SessionEnding -= App_SessionEnding;
         if (ReferenceEquals(Views.ThemeDialog.EnsureOwnerVisible?.Target, this))
             Views.ThemeDialog.EnsureOwnerVisible = null;
+        TodoStorage.SaveFailed -= OnStorageSaveFailed;
+        AppSettings.SaveFailed -= OnStorageSaveFailed;
+        LauncherStorage.SaveFailed -= OnStorageSaveFailed;
 
         try { _lifecycleCts.Cancel(); }
         catch (ObjectDisposedException) { }

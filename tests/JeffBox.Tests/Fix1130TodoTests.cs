@@ -751,6 +751,85 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 12：三存储写盘失败时托盘警告一次（节流） ----------
+
+    static void RaiseSaveFailed(Type storage, Exception ex)
+    {
+        var raise = storage.GetMethod("RaiseSaveFailed", BindingFlags.Static | BindingFlags.NonPublic)!;
+        raise.Invoke(null, new object[] { ex });
+    }
+
+    static bool AnySubscriberTargets(MainWindow win, params Type[] storages) =>
+        storages.SelectMany(s => (s.GetField("SaveFailed", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null) as Delegate)
+            ?.GetInvocationList() ?? [])
+        .Any(d => ReferenceEquals(d.Target, win));
+
+    [Fact]
+    public void StorageSaveFailed_NotifiesOnce_AndThrottlesAcrossStorages_AndUnsubscribesOnClose()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            var cleaned = false;
+            try
+            {
+                LauncherStorage.ResetForTests(); // 清掉其它测试留下的 30 秒节流
+                Assert.True(AnySubscriberTargets(win, typeof(TodoStorage), typeof(AppSettings), typeof(LauncherStorage)));
+                Assert.Equal(0, win.SaveFailedNoticeAt);
+
+                // 任一存储写盘失败 → 提示一次
+                RaiseSaveFailed(typeof(TodoStorage), new IOException("disk full"));
+                var first = win.SaveFailedNoticeAt;
+                Assert.True(first > 0);
+
+                // 持续故障期间另外两个存储也失败、同一存储再次失败：30 秒内合并为一次
+                RaiseSaveFailed(typeof(AppSettings), new IOException("disk full"));
+                RaiseSaveFailed(typeof(LauncherStorage), new IOException("disk full"));
+                RaiseSaveFailed(typeof(TodoStorage), new IOException("disk full"));
+                Assert.Equal(first, win.SaveFailedNoticeAt);
+
+                // 节流窗口过后再次失败 → 再次提示（先复位存储层自身的 30 秒节流，否则事件根本不会触发）
+                SetField(win, "_saveFailedNoticeAt", 1L);
+                TodoStorage.ResetForTests();
+                RaiseSaveFailed(typeof(TodoStorage), new IOException("disk full"));
+                Assert.True(win.SaveFailedNoticeAt > 1);
+
+                CleanupWindow(win);
+                cleaned = true;
+                Assert.False(AnySubscriberTargets(win, typeof(TodoStorage), typeof(AppSettings), typeof(LauncherStorage)));
+            }
+            finally
+            {
+                if (!cleaned) CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void StorageSaveFailed_RaisedOnBackgroundThread_IsMarshalledToUiThread()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                LauncherStorage.ResetForTests();
+                // 写线程触发：处理器只排到 UI 线程，未推帧前不应在后台线程碰托盘
+                Task.Run(() => RaiseSaveFailed(typeof(TodoStorage), new IOException("disk full"))).Wait();
+                Assert.Equal(0, win.SaveFailedNoticeAt);
+
+                WpfStaHost.Pump();
+                Assert.True(win.SaveFailedNoticeAt > 0);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

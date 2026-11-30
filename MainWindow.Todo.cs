@@ -201,6 +201,30 @@ public partial class MainWindow
             BuildCalendar();
     }
 
+    // 三存储写盘失败（磁盘满/只读/杀软长期占用）：界面看似一切正常、落盘全败，必须给用户一个可见信号。
+    // 托盘警告 30 秒内合并为一次，避免持续故障期间反复弹气泡。
+    const int SaveFailedNoticeThrottleMs = 30_000;
+    long _saveFailedNoticeAt;
+
+    /// <summary>上次弹出「保存失败」托盘警告的时刻（Environment.TickCount64，0=从未）；节流用，供测试观测</summary>
+    internal long SaveFailedNoticeAt => Volatile.Read(ref _saveFailedNoticeAt);
+
+    /// <summary>TodoStorage/AppSettings/LauncherStorage 的 SaveFailed 订阅入口：可能在后台写线程触发，切回 UI 线程再碰托盘</summary>
+    void OnStorageSaveFailed(Exception ex)
+    {
+        if (Dispatcher.CheckAccess()) PresentStorageSaveFailure();
+        else Dispatcher.BeginInvoke(() => PresentStorageSaveFailure());
+    }
+
+    void PresentStorageSaveFailure()
+    {
+        var now = Environment.TickCount64;
+        var last = Volatile.Read(ref _saveFailedNoticeAt);
+        if (last != 0 && now - last < SaveFailedNoticeThrottleMs) return;
+        Volatile.Write(ref _saveFailedNoticeAt, now);
+        ShowTrayWarning(Loc.Get("Shell.SaveFailedTitle"), Loc.Get("Shell.SaveFailedMsg"));
+    }
+
     // ---------- 键盘工作流（通过 Window_PreviewKeyDown 调用） ----------
 
     bool TryHandleTodoKey(KeyEventArgs e)
