@@ -527,7 +527,9 @@ public static class DataBackup
                 if (string.Equals(full, preserve, StringComparison.OrdinalIgnoreCase))
                     continue;
                 var rel = full[root.Length..].Replace('\\', '/');
-                if (IsProtectedCoreFile(rel, keepRelative))
+                // 只有「受保护且包里没有这个文件」才原地保留；包里有的、会被覆盖的文件一律先移入隔离，
+                // 这样回滚能放回（原地覆盖后回滚会把它当新写入删掉），成功时以包里的版本为准
+                if (IsProtectedCoreFile(rel, keepRelative) && !keepRelative.Contains(rel))
                     continue; // 包里缺这份核心文件：本地数据原地保留，绝不移动
 
                 // 多余文件与将被暂存文件覆盖的本地文件统一先移入隔离目录记录原路径，

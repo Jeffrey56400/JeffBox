@@ -177,6 +177,78 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R4：包里有的受保护附件也要先隔离 ----------
+
+    [Fact]
+    public void Restore_CommitFailure_BringsBackProtectedAttachmentThatExistsInArchive()
+    {
+        using var sb = new SandboxScope();
+        var pic = sb.PathInData("attachments/a/x.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(pic)!);
+        File.WriteAllText(pic, "本地附件");
+
+        var zipPath = TempZip("jb-protected-in-package");
+        DataBackup.OnMovingStagedFile = target =>
+        {
+            if (target.EndsWith("z.txt", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("injected");
+        };
+        try
+        {
+            // 包里没有 todos.json 却带了同路径的附件：本地附件受保护，但它会被包里的版本覆盖，
+            // 必须先移入隔离，回滚时才能放回（修复前原地覆盖后被当作新写入删掉，文件消失）
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+                WriteEntry(z, "attachments/a/x.png", "备份里的图");
+                WriteEntry(z, "attachments/a/z.txt", "同目录里排在 x.png 之后");
+            }
+
+            Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+
+            Assert.Equal("本地附件", File.ReadAllText(pic));
+            Assert.Empty(EmptyDirectories(sb.DataDir));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            DataBackup.OnMovingStagedFile = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_Success_ProtectedAttachmentInArchive_TakesPackageVersion()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var pic = sb.PathInData("attachments/a/x.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(pic)!);
+        File.WriteAllText(pic, "本地附件");
+
+        var zipPath = TempZip("jb-protected-success");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+                WriteEntry(z, "attachments/a/x.png", "备份里的图");
+            }
+
+            DataBackup.Restore(zipPath);
+
+            // 成功时以包里的版本为准；包里没有 todos.json，本地待办仍受保护
+            Assert.Equal("备份里的图", File.ReadAllText(pic));
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     static string TempZip(string prefix) =>
