@@ -590,4 +590,53 @@ public class Fix1130MdViewTests
             Assert.Equal(before, File.ReadAllText(DraftFile));
         });
     }
+
+    // ---------- 修复项 10：文件夹索引部分失败（有目录读不了）时状态栏没有任何提示 ----------
+
+    [Fact]
+    public void FolderIndex_PartialEnumerationFailure_ShowsHintInStatusBar()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("notes");
+        Directory.CreateDirectory(Path.Combine(root, "locked"));
+        File.WriteAllText(Path.Combine(root, "keep.md"), "keepme visible", MdFileIo.Utf8NoBom);
+
+        // 注入：locked 子目录的文件枚举抛错（用完在 finally 里复位，静态钩子不跨测试泄漏）
+        MdFolderIndex.EnumerateFilesOverride = dir =>
+        {
+            if (string.Equals(Path.GetFileName(dir), "locked", StringComparison.OrdinalIgnoreCase))
+                return ThrowOnRead();
+            return Directory.EnumerateFiles(dir);
+        };
+        try
+        {
+            WpfStaHost.Run(() =>
+            {
+                using var host = new MdViewHost();
+                var view = host.View;
+                var status = (TextBlock)view.FindName("FolderSearchStatusTb")!;
+                var indexTask = (Task)InvokeNonPublic(view, "IndexFolderAsync", root, false, false)!;
+                WaitFor(() => indexTask.IsCompleted);
+                indexTask.GetAwaiter().GetResult();
+
+                // 有文档索引成功（DocumentCount > 0）但也有目录读不了：状态栏要带上提示，不能显示成完全正常
+                var index = GetField<MdFolderIndex>(view, "_folderIndex");
+                Assert.Equal(1, index.DocumentCount);
+                Assert.True(index.HadEnumerationErrors);
+                Assert.StartsWith(Loc.F("Md.IndexStatsFmt", 1, 0), status.Text);
+                Assert.Contains(Loc.Get("Md.IndexPartialHint"), status.Text);
+            });
+        }
+        finally
+        {
+            MdFolderIndex.EnumerateFilesOverride = null;
+            MdFolderIndex.EnumerateDirectoriesOverride = null;
+        }
+
+        static IEnumerable<string> ThrowOnRead()
+        {
+            yield return "skipped.md";
+            throw new UnauthorizedAccessException("denied");
+        }
+    }
 }

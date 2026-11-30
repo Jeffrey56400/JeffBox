@@ -46,6 +46,7 @@ public sealed partial class Loc
         ["Md.IndexTruncatedTitle"] = ("索引已达上限", "Search Index Limit Reached"),
         ["Md.IndexTruncatedMsgFmt"] = ("目录内文档超出索引上限（最多 {0} 个文件 / {1} MB），已截断并仅索引前 {2} 个文件。", "Folder exceeds index limit (max {0} files / {1} MB). Truncated to first {2} file(s)."),
         ["Md.IndexTruncatedStatsFmt"] = ("已达上限 · {0} 篇 · {1} 条匹配", "Limit reached · {0} files · {1} match(es)"),
+        ["Md.IndexPartialHint"] = ("部分目录读取失败", "Some folders could not be read"),
         ["Md.CleanOrphanImages"] = ("清理图片", "Clean Images"),
         ["Md.CleanOrphanImagesTip"] = ("扫描同目录全部 .md 文档，将未引用的 assets 图片移入回收站", "Scan all .md files in this folder and move unreferenced assets images to the Recycle Bin"),
         ["Md.CleanOrphanNoDoc"] = ("请先打开或保存一个 Markdown 文档，再清理同级 assets 中的未引用图片。", "Open or save a Markdown document first to clean unreferenced images in its sibling assets folder."),

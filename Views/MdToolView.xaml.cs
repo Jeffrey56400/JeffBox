@@ -2088,11 +2088,17 @@ public partial class MdToolView : UserControl
     void UpdateFolderSearchStatus(int hitCount)
     {
         if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
+        {
             FolderSearchStatusTb.Text = Loc.Get("Md.NoFolderPicked");
-        else if (_folderIndex.IsTruncated)
-            FolderSearchStatusTb.Text = Loc.F("Md.IndexTruncatedStatsFmt", _folderIndex.DocumentCount, hitCount);
-        else
-            FolderSearchStatusTb.Text = Loc.F("Md.IndexStatsFmt", _folderIndex.DocumentCount, hitCount);
+            return;
+        }
+        var stats = _folderIndex.IsTruncated
+            ? Loc.F("Md.IndexTruncatedStatsFmt", _folderIndex.DocumentCount, hitCount)
+            : Loc.F("Md.IndexStatsFmt", _folderIndex.DocumentCount, hitCount);
+        // 部分目录读不了、已被跳过：追加提示，别让用户以为检索结果是完整的
+        FolderSearchStatusTb.Text = _folderIndex.HadEnumerationErrors
+            ? stats + " · " + Loc.Get("Md.IndexPartialHint")
+            : stats;
     }
 
     void FolderSearchResults_Open(object sender, MouseButtonEventArgs e) => _ = OpenSelectedSearchHitAsync();
