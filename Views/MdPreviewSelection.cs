@@ -41,15 +41,22 @@ public sealed class MdPreviewSelection
     TextPointer? _anchorPtr;
     int _activeIdx = -1;
     TextPointer? _activePtr;
+    // 选区除快照索引外，还记录所在的 TextBlock 与其 DataContext（MdBlock）：
+    // 虚拟化滚动会回收/复用容器并重建可见块快照，使用前必须校验，绝不把旧索引套到新快照上
+    TextBlock? _anchorTb;
+    MdBlock? _anchorBlock;
+    TextBlock? _activeTb;
+    MdBlock? _activeBlock;
 
     TextBlock? _findTb;
+    MdBlock? _findBlock;
     int _findStart;
     int _findLength;
 
     public bool HasSelection =>
         _allDocumentSelected ||
-        (_anchorIdx >= 0 && _activeIdx >= 0 && _anchorPtr != null && _activePtr != null &&
-         (_anchorIdx != _activeIdx || _anchorPtr.CompareTo(_activePtr) != 0));
+        (IsRangeSelectionValid() && _anchorIdx >= 0 && _activeIdx >= 0 && _anchorPtr != null && _activePtr != null &&
+         (!ReferenceEquals(_anchorTb, _activeTb) || _anchorPtr.CompareTo(_activePtr) != 0));
 
     public MdPreviewSelection(FrameworkElement host, Func<string>? fullTextProvider = null)
     {
@@ -121,19 +128,54 @@ public sealed class MdPreviewSelection
 
     public void ClearSelection()
     {
-        if (!HasSelection) return;
+        bool had = HasSelection;
+        ResetSelectionState();
+        if (had) _adorner?.InvalidateVisual();
+    }
+
+    void ResetSelectionState()
+    {
         _allDocumentSelected = false;
         _anchorIdx = -1;
         _activeIdx = -1;
         _anchorPtr = null;
         _activePtr = null;
-        _adorner?.InvalidateVisual();
+        _anchorTb = null;
+        _anchorBlock = null;
+        _activeTb = null;
+        _activeBlock = null;
+    }
+
+    /// <summary>
+    /// 选区有效性校验：锚点/终点记录的 TextBlock 仍挂在预览面板下、DataContext 仍是同一个 MdBlock、
+    /// 指针仍落在各自 TextBlock 的内容范围内。虚拟化滚动回收/复用容器后旧快照即告失效，
+    /// 校验不过的选区一律清空，绝不复制无关文本。
+    /// </summary>
+    bool IsRangeSelectionValid()
+    {
+        if (_anchorTb == null || _activeTb == null || _anchorPtr == null || _activePtr == null) return false;
+        if (_panel == null || !_panel.IsAncestorOf(_anchorTb) || !_panel.IsAncestorOf(_activeTb)) return false;
+        if (!ReferenceEquals(_anchorTb.DataContext, _anchorBlock) ||
+            !ReferenceEquals(_activeTb.DataContext, _activeBlock)) return false;
+        try
+        {
+            if (_anchorPtr.CompareTo(_anchorTb.ContentStart) < 0 || _anchorPtr.CompareTo(_anchorTb.ContentEnd) > 0)
+                return false;
+            if (_activePtr.CompareTo(_activeTb.ContentStart) < 0 || _activePtr.CompareTo(_activeTb.ContentEnd) > 0)
+                return false;
+        }
+        catch
+        {
+            return false;
+        }
+        return true;
     }
 
     public void ClearFindHighlight()
     {
         if (_findTb == null) return;
         _findTb = null;
+        _findBlock = null;
         _findStart = 0;
         _findLength = 0;
         _adorner?.InvalidateVisual();
@@ -152,6 +194,7 @@ public sealed class MdPreviewSelection
             if (remaining < plainLen)
             {
                 _findTb = tb;
+                _findBlock = tb.DataContext as MdBlock;
                 _findStart = remaining;
                 _findLength = Math.Min(length, plainLen - remaining);
                 EnsureAdornerAttached();
@@ -186,8 +229,12 @@ public sealed class MdPreviewSelection
         if (_textBlocks.Count > 0)
         {
             _anchorIdx = 0;
+            _anchorTb = _textBlocks[0];
+            _anchorBlock = _textBlocks[0].DataContext as MdBlock;
             _anchorPtr = _textBlocks[0].ContentStart;
             _activeIdx = _textBlocks.Count - 1;
+            _activeTb = _textBlocks[^1];
+            _activeBlock = _textBlocks[^1].DataContext as MdBlock;
             _activePtr = _textBlocks[^1].ContentEnd;
         }
         EnsureAdornerAttached();
@@ -256,12 +303,14 @@ public sealed class MdPreviewSelection
         _dragging = false;
         _downPoint = e.GetPosition(_panel);
 
-        if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift && _anchorIdx >= 0)
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift && _anchorTb != null)
         {
             _allDocumentSelected = false;
             if (HitText(_downPoint, out var idx, out var ptr))
             {
                 _activeIdx = idx;
+                _activeTb = _textBlocks[idx];
+                _activeBlock = _activeTb.DataContext as MdBlock;
                 _activePtr = ptr;
                 EnsureAdornerAttached();
                 _adorner?.InvalidateVisual();
@@ -287,8 +336,12 @@ public sealed class MdPreviewSelection
             }
             _allDocumentSelected = false;
             _anchorIdx = aIdx;
+            _anchorTb = _textBlocks[aIdx];
+            _anchorBlock = _anchorTb.DataContext as MdBlock;
             _anchorPtr = aPtr;
             _activeIdx = aIdx;
+            _activeTb = _anchorTb;
+            _activeBlock = _anchorBlock;
             _activePtr = aPtr;
             _dragging = true;
             _panel.CaptureMouse();
@@ -297,6 +350,8 @@ public sealed class MdPreviewSelection
         if (HitText(pt, out var idx, out var ptr))
         {
             _activeIdx = idx;
+            _activeTb = _textBlocks[idx];
+            _activeBlock = _activeTb.DataContext as MdBlock;
             _activePtr = ptr;
             EnsureAdornerAttached();
             _adorner?.InvalidateVisual();
@@ -379,14 +434,33 @@ public sealed class MdPreviewSelection
         return true;
     }
 
+    /// <summary>
+    /// 取当前快照内的规范化选区范围。先校验选区仍然有效（同一块、指针仍属于记录的 TextBlock），
+    /// 再按 RefreshVisualTree 后的快照重定位索引——旧索引指向新快照会复制/绘制到无关块上，
+    /// 校验失败或重定位不到时视为选区失效并清空。
+    /// </summary>
     bool TryGetNormalizedRange(out int startIdx, out TextPointer startPtr, out int endIdx, out TextPointer endPtr)
     {
-        startIdx = _anchorIdx;
-        startPtr = _anchorPtr!;
-        endIdx = _activeIdx;
-        endPtr = _activePtr!;
-        if (startIdx < 0 || endIdx < 0 || startPtr == null || endPtr == null) return false;
+        startIdx = -1;
+        startPtr = null!;
+        endIdx = -1;
+        endPtr = null!;
+        if (!IsRangeSelectionValid())
+        {
+            ResetSelectionState();
+            return false;
+        }
 
+        startIdx = _textBlocks.IndexOf(_anchorTb!);
+        endIdx = _textBlocks.IndexOf(_activeTb!);
+        if (startIdx < 0 || endIdx < 0)
+        {
+            ResetSelectionState();
+            return false;
+        }
+
+        startPtr = _anchorPtr!;
+        endPtr = _activePtr!;
         if (startIdx > endIdx || (startIdx == endIdx && startPtr.CompareTo(endPtr) > 0))
         {
             (startIdx, endIdx) = (endIdx, startIdx);
@@ -484,7 +558,10 @@ public sealed class MdPreviewSelection
                 }
             }
 
-            if (_owner._findTb is { IsVisible: true } ftb && _owner._findLength > 0 && _panel.IsAncestorOf(ftb))
+            // 查找高亮同样要校验：容器被虚拟化复用后 DataContext 会换成别的块，
+            // 校验不过就不画，避免把旧偏移画在新块文本上
+            if (_owner._findTb is { IsVisible: true } ftb && _owner._findLength > 0 &&
+                _panel.IsAncestorOf(ftb) && ReferenceEquals(ftb.DataContext, _owner._findBlock))
             {
                 var (p0, p1) = GetPointersByOffset(ftb, _owner._findStart, _owner._findLength);
                 if (p0 != null && p1 != null)

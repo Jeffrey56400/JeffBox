@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -150,5 +152,79 @@ public class Fix1130MdEngineTests
         Assert.Contains("<a href=\"https://example.com\"", html);
         Assert.Contains("java\tscript:alert(1)", html);
         Assert.Contains("java\rscript:x", html);
+    }
+
+    // ---------- 修复项 2：虚拟化滚动后选区失效，绝不复制无关块 ----------
+
+    [Fact]
+    public void Preview_Selection_StaleAfterVirtualizedScroll_IsClearedNotCopied()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("long.md");
+        var text = new StringBuilder();
+        for (int i = 0; i < 4000; i++)
+            text.AppendLine($"段落{i:D4}唯一内容词填充");
+        File.WriteAllText(path, text.ToString(), MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window { Width = 900, Height = 650, Content = view, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Opacity = 0 };
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                InvokeNonPublic(view, "LoadFile", path, null);
+                InvokeNonPublic(view, "EnterPreviewMode");
+                WpfStaHost.Pump();
+
+                var sel = GetField<MdPreviewSelection>(view, "_selection");
+                InvokeNonPublic(sel, "RefreshVisualTree");
+                var snapshot = GetField<List<TextBlock>>(sel, "_textBlocks");
+                Assert.True(snapshot.Count >= 6, $"realized text blocks: {snapshot.Count}");
+
+                // 在当前快照内记录块 2..5 的选区（含修复版使用的 TextBlock/DataContext 字段，旧版字段忽略缺失）
+                var anchorTb = snapshot[2];
+                var activeTb = snapshot[5];
+                Assert.Contains("段落0002", GetText(anchorTb));
+                Assert.Contains("段落0005", GetText(activeTb));
+                TrySetField(sel, "_anchorIdx", 2);
+                TrySetField(sel, "_anchorPtr", anchorTb.ContentStart);
+                TrySetField(sel, "_activeIdx", 5);
+                TrySetField(sel, "_activePtr", activeTb.ContentEnd);
+                TrySetField(sel, "_anchorTb", anchorTb);
+                TrySetField(sel, "_anchorBlock", anchorTb.DataContext);
+                TrySetField(sel, "_activeTb", activeTb);
+                TrySetField(sel, "_activeBlock", activeTb.DataContext);
+
+                // 滚动前：复制结果就是所选块
+                var before = sel.GetSelectedText();
+                Assert.Contains("段落0002", before);
+                Assert.Contains("段落0005", before);
+                Assert.DoesNotContain("段落0010", before);
+
+                // 分步滚动（模拟真实滚轮），每步泵一次消息让虚拟化面板回收/重建容器
+                var previewHost = GetField<ScrollViewer>(view, "_previewHost");
+                Assert.NotNull(previewHost);
+                double target = 0;
+                for (int step = 0; step < 12; step++)
+                {
+                    target = Math.Min(target + 7000, previewHost!.ExtentHeight);
+                    previewHost.ScrollToVerticalOffset(target);
+                    WpfStaHost.Pump();
+                    InvokeNonPublic(sel, "RefreshVisualTree");
+                }
+                WpfStaHost.Pump();
+
+                // 修复后：失效选区必须被清空，不能把旧索引/旧指针套到新快照上复制无关文本
+                Assert.False(sel.HasSelection, "stale selection must be invalidated after virtualized scroll");
+                Assert.Equal("", sel.GetSelectedText());
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
     }
 }
