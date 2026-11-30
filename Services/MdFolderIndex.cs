@@ -369,6 +369,14 @@ public sealed class MdFolderIndex
         return tokens.ToList();
     }
 
+    /// <summary>搜索索引不进入的目录名（点开头、assets、node_modules、bin、obj）；MdAssetCleaner 的引用扫描复用同一规则。</summary>
+    internal static bool IsSkippedSearchDirName(string name) =>
+        name.StartsWith('.') ||
+        name.Equals("assets", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("obj", StringComparison.OrdinalIgnoreCase);
+
     static List<string> EnumerateSearchableFiles(string root, out bool hadErrors)
     {
         hadErrors = false;
@@ -392,24 +400,12 @@ public sealed class MdFolderIndex
 
             foreach (var sub in subs)
             {
-                var name = Path.GetFileName(sub);
-                if (name.StartsWith('.') ||
-                    name.Equals("assets", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("obj", StringComparison.OrdinalIgnoreCase))
+                if (IsSkippedSearchDirName(Path.GetFileName(sub)))
                     continue;
-                // 跳过 junction/symlink 等重解析点：环状链接若被入栈会让枚举永不终止
-                try
-                {
-                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
-                        continue;
-                }
-                catch (Exception ex)
-                {
-                    // 取不到属性时保持原有行为，交由后续目录枚举的错误处理兜底
-                    AppLog.Warn("MdFolderIndexReparse", $"Failed to get attributes for {sub}", ex);
-                }
+                // 跳过 junction/symlink（FsWalk 只对名字代理重解析点判为链接，云同步占位目录照常索引）：
+                // 环状链接若被入栈会让枚举永不终止
+                if (FsWalk.IsLink(sub))
+                    continue;
                 stack.Push(sub);
             }
 

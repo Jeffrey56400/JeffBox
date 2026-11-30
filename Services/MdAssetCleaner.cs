@@ -54,7 +54,8 @@ public static partial class MdAssetCleaner
         List<string> assetFiles;
         try
         {
-            assetFiles = Directory.EnumerateFiles(assetsDir, "*", SearchOption.AllDirectories)
+            // 不跟随链接（FsWalk 只对 junction/symlink 判为链接，云同步占位目录照常扫描）
+            assetFiles = FsWalk.EnumerateFiles(assetsDir)
                 .Where(IsImageFile)
                 .Select(Path.GetFullPath)
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
@@ -73,8 +74,11 @@ public static partial class MdAssetCleaner
         try
         {
             // 引用来源扩大到文档目录下递归的全部 .md / .markdown / .txt：
-            // 子目录文档（可经 ../assets/ 引用上级 assets）与 .txt 文档同样受保护
-            foreach (var f in Directory.EnumerateFiles(fullDocDir, "*", SearchOption.AllDirectories))
+            // 子目录文档（可经 ../assets/ 引用上级 assets）与 .txt 文档同样受保护。
+            // 不跟随链接，并沿用搜索索引的目录排除规则（node_modules、.git、bin、obj、点开头目录等），
+            // 含代码工程的笔记目录不会把 node_modules 下的 README 逐个读入；保持同步执行（后台扫描会把刚粘贴的图片当成孤儿）
+            foreach (var f in FsWalk.EnumerateFiles(fullDocDir,
+                         descendInto: sub => !MdFolderIndex.IsSkippedSearchDirName(Path.GetFileName(sub))))
             {
                 var ext = Path.GetExtension(f);
                 if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||

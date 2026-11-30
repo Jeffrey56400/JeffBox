@@ -47,16 +47,9 @@ public static class DataBackup
     const long MaxEntryBytes = 512L * 1024 * 1024;
     const long MaxTotalBytes = 2L * 1024 * 1024 * 1024;
 
-    /// <summary>
-    /// 数据目录枚举一律跳过 ReparsePoint：junction/symlink 指向数据目录之外的真实文件，
-    /// 跟随枚举会把外面的文件误打包进备份、或在导入时误移走甚至永久删除。
-    /// 目录与文件都不跟随、不移动、不删除其内容。
-    /// </summary>
-    static readonly EnumerationOptions DataDirEnumerationOptions = new()
-    {
-        RecurseSubdirectories = true,
-        AttributesToSkip = FileAttributes.ReparsePoint,
-    };
+    // 数据目录与暂存目录的枚举一律走 FsWalk（不跟随 junction/symlink；云同步占位符照常处理）：
+    // 链接指向数据目录之外的真实文件，跟随枚举会把外面的文件误打包进备份、或在导入时误移走甚至永久删除。
+    // 隐藏/系统文件照常导出、照常隔离；不可访问的子目录让枚举抛异常（与 SearchOption 重载的旧行为一致）。
 
     /// <summary>测试用：在移走一个多余文件之前调用。抛错时已移走的文件会放回，数据目录保持导入前原样（不会提交解压结果）。</summary>
     internal static Action<string>? OnRemovingExtra;
@@ -223,7 +216,7 @@ public static class DataBackup
             {
                 if (Directory.Exists(dir))
                 {
-                    foreach (var file in Directory.EnumerateFiles(dir, "*", DataDirEnumerationOptions))
+                    foreach (var file in FsWalk.EnumerateFiles(dir))
                     {
                         if (ShouldExcludeFromExport(file))
                             continue;
@@ -661,7 +654,7 @@ public static class DataBackup
         var committed = false;
         try
         {
-            var files = Directory.EnumerateFiles(dataDir, "*", DataDirEnumerationOptions).ToList();
+            var files = FsWalk.EnumerateFiles(dataDir).ToList();
             foreach (var file in files)
             {
                 var full = Path.GetFullPath(file);
@@ -685,7 +678,7 @@ public static class DataBackup
                 moved.Add((full, quarantined));
             }
 
-            var dirs = Directory.EnumerateDirectories(dataDir, "*", DataDirEnumerationOptions)
+            var dirs = FsWalk.EnumerateDirectories(dataDir)
                 .OrderByDescending(d => d.Length)
                 .ToList();
             foreach (var sub in dirs)
@@ -769,7 +762,7 @@ public static class DataBackup
     static void MoveStagingIntoDataDir(string stagingRoot, string dataDir, List<string> written, List<string> createdDirs)
     {
         // 先按暂存里的目录结构建好目标目录（含 zip 里的空目录），再逐个移入文件
-        var stagingDirs = Directory.EnumerateDirectories(stagingRoot, "*", DataDirEnumerationOptions).ToList();
+        var stagingDirs = FsWalk.EnumerateDirectories(stagingRoot).ToList();
         foreach (var dir in stagingDirs)
         {
             var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, dir));
@@ -777,7 +770,7 @@ public static class DataBackup
             Directory.CreateDirectory(target);
         }
 
-        var stagingFiles = Directory.EnumerateFiles(stagingRoot, "*", DataDirEnumerationOptions).ToList();
+        var stagingFiles = FsWalk.EnumerateFiles(stagingRoot).ToList();
         foreach (var file in stagingFiles)
         {
             var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, file));

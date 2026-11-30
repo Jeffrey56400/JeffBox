@@ -33,15 +33,10 @@ public static class AtomicFile
 
         try
         {
-            var opts = new EnumerationOptions
-            {
-                RecurseSubdirectories = true,
-                IgnoreInaccessible = true,
-                // 在默认跳过隐藏/系统项的基础上额外跳过 reparse point：
-                // 数据目录内的 junction/symlink 不得跟随，清理范围必须留在数据目录内
-                AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
-            };
-            foreach (var file in Directory.EnumerateFiles(rootDir, ".*.tmp", opts))
+            // 不跟随链接（FsWalk 只对 junction/symlink 判为链接，云同步占位目录照常清理）：清理范围必须留在数据目录内；
+            // 沿用原有语义：跳过隐藏/系统项，不可访问的子目录静默跳过
+            var opts = new FsWalkOptions { SkipHiddenAndSystem = true, IgnoreInaccessible = true };
+            foreach (var file in FsWalk.EnumerateFiles(rootDir, opts))
             {
                 var name = Path.GetFileName(file);
                 if (!name.StartsWith(".", StringComparison.Ordinal) ||

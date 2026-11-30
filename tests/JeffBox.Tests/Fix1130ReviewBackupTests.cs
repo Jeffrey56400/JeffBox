@@ -397,6 +397,266 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R1：链接判定收紧为 junction / 符号链接（云同步占位符照常处理） ----------
+
+    /// <summary>把一组普通目录/文件标记成「带 ReparsePoint 位但不是链接」（false）或「是链接」（true）：测试里造不出真实的云占位符</summary>
+    static void MarkLinks(params (string Path, bool IsLink)[] marks)
+    {
+        var map = marks.ToDictionary(m => Path.GetFullPath(m.Path), m => m.IsLink, StringComparer.OrdinalIgnoreCase);
+        FsWalk.IsLinkOverride = path => map.TryGetValue(Path.GetFullPath(path), out var forced) ? forced : null;
+    }
+
+    [Fact]
+    public async Task FolderIndex_IndexesDocsUnderNonLinkReparseDir_SkipsDirMarkedAsLink()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("notes");
+        var cloud = Path.Combine(root, "cloud");
+        Directory.CreateDirectory(cloud);
+        File.WriteAllText(Path.Combine(root, "a.md"), "root doc visible", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(cloud, "b.md"), "cloud doc visible", MdFileIo.Utf8NoBom);
+        try
+        {
+            // 云同步占位目录：带 ReparsePoint 位但不是链接，其下的文档必须照常索引
+            MarkLinks((cloud, false));
+            var index = new MdFolderIndex();
+            Assert.Equal(2, await index.BuildOrRefreshAsync(root));
+            Assert.Single(index.Search("cloud doc"));
+
+            // 标记成链接的普通目录：不跟随
+            MarkLinks((cloud, true));
+            index = new MdFolderIndex();
+            Assert.Equal(1, await index.BuildOrRefreshAsync(root));
+            Assert.Empty(index.Search("cloud doc"));
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+        }
+    }
+
+    [Fact]
+    public void BatchExport_EnumeratesDocsUnderNonLinkReparseDir_SkipsDirMarkedAsLink()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("jroot");
+        var cloud = Path.Combine(root, "cloud");
+        Directory.CreateDirectory(cloud);
+        File.WriteAllText(Path.Combine(root, "a.md"), "# A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(cloud, "b.md"), "# B", MdFileIo.Utf8NoBom);
+        var method = typeof(MdExport).GetMethod("EnumerateMarkdownFiles",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(method);
+        try
+        {
+            MarkLinks((cloud, false));
+            var files = ((IEnumerable<string>)method!.Invoke(null, new object?[] { root, sb.PathInData("out") })!).ToList();
+            Assert.Equal(2, files.Count);
+            Assert.Contains(files, f => f.EndsWith("b.md", StringComparison.OrdinalIgnoreCase));
+
+            MarkLinks((cloud, true));
+            files = ((IEnumerable<string>)method!.Invoke(null, new object?[] { root, sb.PathInData("out") })!).ToList();
+            Assert.EndsWith("a.md", Assert.Single(files), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+        }
+    }
+
+    [Fact]
+    public void Export_PacksNonLinkReparseItems_SkipsItemsMarkedAsLink()
+    {
+        using var sb = new SandboxScope();
+        var cloud = sb.PathInData("cloud");
+        Directory.CreateDirectory(cloud);
+        File.WriteAllText(sb.PathInData("plain.txt"), "plain");
+        File.WriteAllText(Path.Combine(cloud, "a.txt"), "cloud file");
+        var pic = Path.Combine(cloud, "pic.png");
+        File.WriteAllText(pic, "cloud pic");
+        var zipPath = TempZip("jb-cloud-export");
+        try
+        {
+            // 云占位符目录与文件：照常打包
+            MarkLinks((cloud, false), (pic, false));
+            DataBackup.Export(zipPath);
+            using (var zr = ZipFile.OpenRead(zipPath))
+            {
+                var entries = zr.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+                Assert.Contains("plain.txt", entries);
+                Assert.Contains("cloud/a.txt", entries);
+                Assert.Contains("cloud/pic.png", entries);
+            }
+
+            // 目录是链接：整棵不打包
+            MarkLinks((cloud, true));
+            DataBackup.Export(zipPath);
+            using (var zr = ZipFile.OpenRead(zipPath))
+            {
+                Assert.Contains(zr.Entries, e => e.FullName == "plain.txt");
+                Assert.DoesNotContain(zr.Entries, e => e.FullName.StartsWith("cloud/", StringComparison.Ordinal));
+            }
+
+            // 目录不是链接但文件是：只跳过那个文件
+            MarkLinks((cloud, false), (pic, true));
+            DataBackup.Export(zipPath);
+            using (var zr = ZipFile.OpenRead(zipPath))
+            {
+                Assert.Contains(zr.Entries, e => e.FullName == "cloud/a.txt");
+                Assert.DoesNotContain(zr.Entries, e => e.FullName == "cloud/pic.png");
+            }
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_QuarantinesNonLinkReparseItems_AndRestoresThemOnRollback_NeverTouchesMarkedLink()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var cloud = sb.PathInData("cloud");
+        var linked = sb.PathInData("linked");
+        Directory.CreateDirectory(cloud);
+        Directory.CreateDirectory(linked);
+        var cloudExtra = Path.Combine(cloud, "extra.txt");
+        var linkedExtra = Path.Combine(linked, "extra.txt");
+        File.WriteAllText(cloudExtra, "云里的多余文件");
+        File.WriteAllText(linkedExtra, "链接里的文件，不能动");
+        var before = Snapshot(sb.DataDir);
+
+        var zipPath = TempZip("jb-cloud-restore");
+        MarkLinks((cloud, false), (linked, true));
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+
+            // 提交阶段第一个文件就失败：此前所有多余文件都已进入隔离目录，回滚时逐项放回
+            DataBackup.OnMovingStagedFile = _ => throw new IOException("injected commit failure");
+            DataBackup.OnRestoringQuarantined = original =>
+            {
+                if (string.Equals(original, cloudExtra, StringComparison.OrdinalIgnoreCase))
+                {
+                    // 放回时原位置已空、文件确实躺在隔离目录里：它被当作普通文件隔离了
+                    var quarantine = Assert.Single(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+                    Assert.False(File.Exists(original));
+                    Assert.True(File.Exists(Path.Combine(quarantine, "cloud", "extra.txt")));
+                }
+                if (string.Equals(original, linkedExtra, StringComparison.OrdinalIgnoreCase))
+                    Assert.Fail("链接里的文件绝不该被隔离");
+            };
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnMovingStagedFile = null;
+                DataBackup.OnRestoringQuarantined = null;
+            }
+
+            Assert.Equal(before, Snapshot(sb.DataDir));
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void OrphanScan_ReadsRefsUnderNonLinkReparseDir_IgnoresRefsUnderMarkedLink()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var cloud = Path.Combine(docDir, "cloud");
+        var assets = Path.Combine(docDir, "assets");
+        Directory.CreateDirectory(cloud);
+        Directory.CreateDirectory(assets);
+        File.WriteAllText(Path.Combine(docDir, "a.md"), "# top\n\n无引用\n", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(cloud, "old.md"), "![i](../assets/keep.png)\n", MdFileIo.Utf8NoBom);
+        var keep = Path.Combine(assets, "keep.png");
+        File.WriteAllBytes(keep, [1, 2, 3, 4]);
+        try
+        {
+            // 云占位符目录里的子目录文档引用照常读到：图片不是孤儿
+            MarkLinks((cloud, false));
+            var scan = MdAssetCleaner.FindOrphanImages(docDir);
+            Assert.False(scan.HadReadErrors);
+            Assert.Empty(scan.OrphanFiles);
+
+            // 链接目录不跟随：里面的引用不算数
+            MarkLinks((cloud, true));
+            scan = MdAssetCleaner.FindOrphanImages(docDir);
+            Assert.False(scan.HadReadErrors);
+            Assert.Equal(keep, Assert.Single(scan.OrphanFiles));
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+        }
+    }
+
+    [Fact]
+    public void OrphanScan_SkipsNodeModulesAndDotDirs_LikeFolderIndex()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var nodeModules = Path.Combine(docDir, "node_modules");
+        var gitDir = Path.Combine(docDir, ".git");
+        var assets = Path.Combine(docDir, "assets");
+        Directory.CreateDirectory(nodeModules);
+        Directory.CreateDirectory(gitDir);
+        Directory.CreateDirectory(assets);
+        File.WriteAllText(Path.Combine(docDir, "a.md"), "# top\n\n无引用\n", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(nodeModules, "README.md"), "![n](../assets/keep.png)\n", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(gitDir, "notes.txt"), "![g](../assets/keep.png)\n", MdFileIo.Utf8NoBom);
+        var keep = Path.Combine(assets, "keep.png");
+        File.WriteAllBytes(keep, [1, 2, 3, 4]);
+
+        // 与搜索索引同一套目录排除规则：代码工程与 .git 里的引用不算数
+        var scan = MdAssetCleaner.FindOrphanImages(docDir);
+        Assert.False(scan.HadReadErrors);
+        Assert.Equal(keep, Assert.Single(scan.OrphanFiles));
+    }
+
+    [Fact]
+    public void CleanupStaleTempFiles_CleansUnderNonLinkReparseDir_SkipsDirMarkedAsLink()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("data");
+        var cloud = Path.Combine(root, "cloud");
+        var linked = Path.Combine(root, "linked");
+        Directory.CreateDirectory(cloud);
+        Directory.CreateDirectory(linked);
+        var cloudTmp = Path.Combine(cloud, ".abc.tmp");
+        var linkedTmp = Path.Combine(linked, ".def.tmp");
+        File.WriteAllText(cloudTmp, "stale");
+        File.WriteAllText(linkedTmp, "stale");
+        var old = DateTime.UtcNow.AddHours(-1);
+        File.SetLastWriteTimeUtc(cloudTmp, old);
+        File.SetLastWriteTimeUtc(linkedTmp, old);
+        try
+        {
+            MarkLinks((cloud, false), (linked, true));
+            var removed = AtomicFile.CleanupStaleTempFiles(root, TimeSpan.Zero);
+            Assert.Equal(1, removed);
+            Assert.False(File.Exists(cloudTmp));
+            Assert.True(File.Exists(linkedTmp));
+        }
+        finally
+        {
+            FsWalk.IsLinkOverride = null;
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     static string TempZip(string prefix) =>

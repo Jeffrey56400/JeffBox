@@ -707,16 +707,10 @@ public static partial class MdExport
                 var full = Path.GetFullPath(sub).TrimEnd('\\', '/');
                 if (full.Equals(excludeDir, StringComparison.OrdinalIgnoreCase))
                     continue;
-                // 跳过 junction/symlink 等 ReparsePoint 目录：指向自身祖先的环状链接会让手工栈无限枚举
-                try
-                {
-                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
-                        continue;
-                }
-                catch
-                {
-                    continue; // 属性读取失败（竞态/权限）时保守跳过
-                }
+                // 跳过 junction/symlink（FsWalk 只对名字代理重解析点判为链接，云同步占位目录照常导出）：
+                // 指向自身祖先的环状链接会让手工栈无限枚举；属性读取失败时 FsWalk 同样保守跳过
+                if (FsWalk.IsLink(sub))
+                    continue;
                 stack.Push(sub);
             }
 
