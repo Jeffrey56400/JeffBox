@@ -436,4 +436,102 @@ public class Fix1130LauncherTests
         Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify(@"\\no-such-host-jeffbox\share\tool.exe", out _, out _));
         Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify("file://no-such-host-jeffbox/share/tool.exe", out _, out _));
     }
+
+    // ---------- 修复项 6：手动添加/编辑不去重目标 ----------
+
+    [Fact]
+    public async Task LaunchToolView_SaveEdit_DedupesTargetWithinCategory()
+    {
+        using var scope = new LauncherUiScope();
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items =
+                    [
+                        new LaunchItem { Name = "记事本", Path = "notepad" },
+                        new LaunchItem { Name = "NpFile", Path = @"C:\Windows\notepad.exe" },
+                    ],
+                },
+                new LaunchCategory { Id = "c2", Name = "开发", Items = [] },
+            ],
+        });
+
+        await RunOnWpfStaAsync(async () =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var addBtn = FindControl<Button>(view, "AddBtn");
+                var editBtn = FindControl<Button>(view, "EditBtn");
+                var pathBox = FindControl<TextBox>(view, "PathBox");
+                var nameBox = FindControl<TextBox>(view, "NameBox");
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var cats = FindControl<System.Windows.Controls.ListBox>(view, "Cats");
+
+                // 1) 新增与已有目标同路径（忽略大小写）→ 弹重复提示，拒绝保存
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = "NOTEPAD";
+                var dupTask = view.SaveEditAsync();
+                Assert.True(TryPumpDialog(), "同分类重复目标应弹出重复提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+                Assert.False(await dupTask);
+                Assert.Equal(2, tiles.Items.Count);
+
+                // 2) 与拖入风格的原样路径重复（尾部反斜杠差异）→ 同样查重
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = @"C:\Windows\notepad.exe\";
+                var dupTask2 = view.SaveEditAsync();
+                Assert.True(TryPumpDialog(), "尾部分隔符差异的同目标也应弹出重复提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+                Assert.False(await dupTask2);
+                Assert.Equal(2, tiles.Items.Count);
+
+                // 3) 编辑改为同分类另一项的路径 → 拒绝
+                tiles.SelectedIndex = 0;
+                WpfStaHost.Pump();
+                editBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = @"C:\Windows\notepad.exe";
+                var dupTask3 = view.SaveEditAsync();
+                Assert.True(TryPumpDialog(), "编辑为同分类他人路径应弹出重复提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+                Assert.False(await dupTask3);
+
+                // 4) 编辑保持自身路径不变（只改名）→ 允许
+                pathBox.Text = "notepad";
+                nameBox.Text = "记事本改名";
+                var keepTask = view.SaveEditAsync();
+                Assert.False(TryPumpDialog(), "保留自身路径的编辑不应弹重复提示");
+                Assert.True(await keepTask);
+                WpfStaHost.Pump();
+
+                // 5) 跨分类同路径允许保存（查重仅限同分类）
+                cats.SelectedIndex = 1;
+                WpfStaHost.Pump();
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = "notepad";
+                var otherCatTask = view.SaveEditAsync();
+                Assert.False(TryPumpDialog(), "不同分类的同路径不应弹重复提示");
+                Assert.True(await otherCatTask);
+                WpfStaHost.Pump();
+                Assert.Single(tiles.Items);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+        });
+    }
 }

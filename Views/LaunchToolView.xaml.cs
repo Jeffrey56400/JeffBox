@@ -899,6 +899,10 @@ public partial class LaunchToolView : UserControl
         }
     }
 
+    /// <summary>同分类内目标查重：忽略大小写与尾部分隔符差异（拖入与手动输入的写法可能不同）</summary>
+    static bool SameLaunchPath(string a, string b) =>
+        string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
     internal async Task<bool> SaveEditAsync()
     {
         if (_savingEdit) return false;
@@ -949,6 +953,14 @@ public partial class LaunchToolView : UserControl
 
             if (_editItem != null)
             {
+                // 编辑也查重：同分类内排除自身，避免把磁贴改成与他人重复的目标
+                var owner = FindOwnerCategory(_editItem);
+                if (owner != null && owner.Items.Any(i => !ReferenceEquals(i, _editItem) && SameLaunchPath(i.Path, normalizedPath)))
+                {
+                    await WarnAsync(Loc.F("Launcher.DuplicateTarget", normalizedPath));
+                    if (sessionId == _editSessionId) PathBox.Focus();
+                    return false;
+                }
                 _editItem.Name = name;
                 _editItem.Path = normalizedPath;
                 _editItem.Arguments = args;
@@ -958,6 +970,13 @@ public partial class LaunchToolView : UserControl
             }
             else
             {
+                // 手动添加与拖入一样按同分类路径去重，避免出现两个重复磁贴
+                if (_curCat.Items.Any(i => SameLaunchPath(i.Path, normalizedPath)))
+                {
+                    await WarnAsync(Loc.F("Launcher.DuplicateTarget", normalizedPath));
+                    if (sessionId == _editSessionId) PathBox.Focus();
+                    return false;
+                }
                 var item = new LaunchItem
                 {
                     Name = name,

@@ -15,6 +15,7 @@ public sealed partial class Loc
         new("Launcher.WorkDirLabel", ("工作目录", "Work dir")),
         new("Launcher.WorkDirPlaceholder", ("工作目录（可选）", "Working directory (optional)")),
         new("Launcher.InvalidTarget", ("目标无效或不存在：{0}", "Invalid or missing target: {0}")),
+        new("Launcher.DuplicateTarget", ("该目标已在当前分类中存在：{0}", "This target already exists in this category: {0}")),
         new("Launcher.InvalidWorkDir", ("工作目录不存在：{0}", "Working directory not found: {0}")),
         new("Launcher.LaunchFailedTitle", ("启动失败", "Launch failed")),
         new("Launcher.LaunchFailedBody", ("无法启动目标：{0}", "Could not launch target: {0}")),
