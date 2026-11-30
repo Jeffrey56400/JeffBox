@@ -184,8 +184,12 @@ public sealed class MdPreviewSelection
     public Rect? HighlightBlockRange(FrameworkElement blockElement, int charOffset, int length)
     {
         // Image 块的纯文本口径（图片名）与渲染内容（成品图无文本 / 缺图占位文案）完全对不上，
-        // 任何偏移定位都必然错位：直接返回 null，调用方降级为整块滚入视图
-        if (blockElement.DataContext is MdBlock { Kind: MdBlockKind.Image }) return null;
+        // 任何偏移定位都必然错位：直接返回 null，调用方降级为整块滚入视图；先清掉上一个命中的高亮
+        if (blockElement.DataContext is MdBlock { Kind: MdBlockKind.Image })
+        {
+            ClearFindHighlight();
+            return null;
+        }
 
         RefreshVisualTree();
         if (_panel == null) return null;

@@ -491,6 +491,45 @@ public class Fix1130MdEngineTests
     }
 
     [Fact]
+    public void Preview_Highlight_ImageBlockHit_ClearsPreviousHighlight()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("task.md");
+        File.WriteAllText(path, "- [x] 完成接口文档\n- [ ] 待办事项\n![截图](missing123.png)", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window { Width = 900, Height = 650, Content = view, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Opacity = 0 };
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                InvokeNonPublic(view, "LoadFile", path, null);
+                InvokeNonPublic(view, "EnterPreviewMode");
+                WpfStaHost.Pump();
+
+                var sel = GetField<MdPreviewSelection>(view, "_selection");
+                var previewList = (ItemsControl)view.FindName("PreviewList")!;
+
+                // 先高亮一个文本命中，再跳到 Image 块的命中：Image 块降级为整块滚入视图，旧高亮不能留在上一个命中上
+                var container0 = (FrameworkElement)previewList.ItemContainerGenerator.ContainerFromIndex(0)!;
+                Assert.NotNull(sel.HighlightBlockRange(container0, 2, 2));
+                Assert.NotNull(GetField<TextBlock?>(sel, "_findTb"));
+
+                var container2 = (FrameworkElement)previewList.ItemContainerGenerator.ContainerFromIndex(2)!;
+                Assert.Null(sel.HighlightBlockRange(container2, 9, 1));
+                Assert.Null(GetField<TextBlock?>(sel, "_findTb"));
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
     public void RenderedTextBlocks_Match_GetBlockPlainText_AcrossBlockKinds()
     {
         var md = "- [x] 已完成任务\n- [ ] 未完成任务\n| 列A | 列B |\n| --- | --- |\n| a1 | b1 |\n> 引用内容\n- 列表项\n1. 有序列表\n[^1]: 脚注正文\n普通段落";
