@@ -24,6 +24,9 @@ public partial class MainWindow
     DispatcherTimer? _trayClickTimer;
     Action? _trayBalloonClick;
     bool _trayBalloonIsReminder; // 当前托盘气泡是否为提醒气泡（只有它的关闭/超时才推进提醒队列）
+    long _trayBalloonShownAt;    // 当前托盘气泡的显示时刻（TickCount64）：Windows 的关闭消息不带气泡身份，只能靠时间归属
+    /// <summary>气泡刚被新气泡替换的时间窗：这期间到达的关闭属于被替换的旧气泡（当前这枚最短 1 秒后才可能超时）。</summary>
+    const int BalloonReplaceGraceMs = 300;
     bool _forceExit;
     bool _trayTipShown;
     int _pendingCount;
@@ -98,6 +101,9 @@ public partial class MainWindow
             _ignoreNextBalloonClose = false;
             return;
         }
+        // 关闭消息不带气泡身份：新气泡刚替换旧气泡时紧接着到达的关闭，属于被替换的那一枚
+        //（警告正在显示时提醒到点把它顶掉，系统随后补发旧警告的关闭），不得动当前这枚提醒
+        if (Environment.TickCount64 - _trayBalloonShownAt < BalloonReplaceGraceMs) return;
         // 只有提醒气泡的关闭/超时才推进提醒队列；警告/信息气泡的关闭不得动它
         bool wasReminder = _trayBalloonIsReminder;
         _trayBalloonIsReminder = false;
@@ -400,6 +406,7 @@ public partial class MainWindow
     {
         _trayBalloonClick = null;
         _trayBalloonIsReminder = false; // 警告气泡替换当前气泡后，旧提醒不再随其关闭推进
+        _trayBalloonShownAt = Environment.TickCount64;
         _tray?.ShowBalloonTip(4000, title, msg, TrayBalloonIcon.Warning);
     }
 
@@ -407,6 +414,7 @@ public partial class MainWindow
     {
         _trayBalloonClick = onClick;
         _trayBalloonIsReminder = false;
+        _trayBalloonShownAt = Environment.TickCount64;
         _tray?.ShowBalloonTip(3000, title, msg, TrayBalloonIcon.Info);
     }
 }

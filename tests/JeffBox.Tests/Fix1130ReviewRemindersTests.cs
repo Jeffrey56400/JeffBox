@@ -300,4 +300,90 @@ public class Fix1130ReviewRemindersTests
             }
         });
     }
+
+    // ---------- Q7：托盘气泡关闭事件没有身份，替换后紧接着到达的旧关闭不得推进提醒队列 ----------
+
+    /// <summary>窗口最小化：提醒走托盘气泡。返回 Alpha / Beta 与队列。</summary>
+    static (TodoViewModel Alpha, TodoViewModel Beta, Queue<TodoViewModel> Queue) SetupMinimizedDueTasks(MainWindow win)
+    {
+        var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+        var alpha = DueTask("Alpha due", 3);
+        var beta = DueTask("Beta due", 1);
+        AddTask(win, all, alpha);
+        AddTask(win, all, beta);
+        win.WindowState = WindowState.Minimized;
+        WpfStaHost.Pump();
+        return (alpha, beta, GetField<Queue<TodoViewModel>>(win, "_pendingReminders"));
+    }
+
+    [Fact]
+    public void WarningReplacedByReminder_OldWarningClose_DoesNotAdvanceQueue()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var (alpha, beta, queue) = SetupMinimizedDueTasks(win);
+
+                // 热键冲突等警告气泡正在显示（此时还没有提醒在展示）
+                win.ShowTrayWarning("Hotkey conflict");
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+
+                // 任务到点：提醒气泡替换了警告
+                Invoke(win, "CheckReminders");
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+                Assert.Same(alpha, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.Single(queue);
+
+                // 系统补发旧警告气泡的关闭（紧接着替换之后到达）：不得推进，Alpha 仍在展示
+                // （修复前：关闭事件没有身份，按最新标志当作提醒气泡的关闭 → Alpha 立刻被 Beta 顶掉）
+                Invoke(win, "OnTrayBalloonClosed");
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+                Assert.Same(alpha, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.Single(queue);
+
+                // 当前提醒气泡自己的关闭（早已过了替换窗口）：照常推进到 Beta
+                SetField(win, "_trayBalloonShownAt", Environment.TickCount64 - 60_000);
+                Invoke(win, "OnTrayBalloonClosed");
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+                Assert.Same(beta, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.Empty(queue);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void ReminderReplacedByWarning_CloseAfterGrace_DoesNotAdvanceQueue()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var (alpha, _, queue) = SetupMinimizedDueTasks(win);
+                Invoke(win, "CheckReminders"); // Alpha 走托盘气泡，Beta 在队列等待
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+
+                // 警告气泡替换了提醒气泡，且替换窗口早已过去：之后到达的关闭属于警告气泡，不得推进提醒队列
+                win.ShowTrayWarning("Hotkey conflict");
+                SetField(win, "_trayBalloonShownAt", Environment.TickCount64 - 60_000);
+                Invoke(win, "OnTrayBalloonClosed");
+
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+                Assert.Same(alpha, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.Single(queue);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
 }
