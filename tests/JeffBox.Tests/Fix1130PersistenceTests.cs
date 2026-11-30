@@ -27,6 +27,46 @@ public class Fix1130PersistenceTests
         }
     }
 
+    // ---------- 修复项 2：CorruptBackups 剪枝顺序以文件名时间戳为主键 ----------
+
+    [Fact]
+    public void CorruptBackups_PruneKeepsNewestSampleEvenWhenItsMtimeIsStale()
+    {
+        using var scope = new PersistenceScope();
+        var src = scope.PathInData("data.json");
+        const int keep = 3;
+
+        File.WriteAllText(src, "v1");
+        var backupA = CorruptBackups.Backup(src, keep);
+        Assert.NotNull(backupA);
+        Thread.Sleep(25);
+
+        File.WriteAllText(src, "v2");
+        var backupB = CorruptBackups.Backup(src, keep);
+        Assert.NotNull(backupB);
+        Thread.Sleep(25);
+
+        // 模拟 File.SetLastWriteTimeUtc 失败：最新创建的备份 B 继承了源文件的旧修改时间
+        File.SetLastWriteTimeUtc(backupB, DateTime.UtcNow - TimeSpan.FromDays(2));
+
+        File.WriteAllText(src, "v3");
+        Assert.NotNull(CorruptBackups.Backup(src, keep));
+        Thread.Sleep(25);
+
+        File.WriteAllText(src, "v4");
+        var backupD = CorruptBackups.Backup(src, keep);
+        Assert.NotNull(backupD);
+
+        // 剪枝后应保留 keep 份：被删的必须是文件名时间戳最旧的 backupA，
+        // 而不是 mtime 垫底但实际更新的损坏样本 backupB（含 v2 内容）
+        var remaining = Directory.GetFiles(scope.DataDir, "data.json.corrupt-*");
+        Assert.Equal(keep, remaining.Length);
+        Assert.True(File.Exists(backupB));
+        Assert.Equal("v2", File.ReadAllText(backupB));
+        Assert.True(File.Exists(backupD));
+        Assert.False(File.Exists(backupA));
+    }
+
     // ---------- 修复项 1：LauncherJsonContext 缺 PropertyNameCaseInsensitive ----------
 
     [Fact]

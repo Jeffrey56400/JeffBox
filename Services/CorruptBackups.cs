@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 
 namespace TodoApp.Services;
@@ -86,12 +87,18 @@ public static class CorruptBackups
                 })
                 .Select(p =>
                 {
-                    DateTime mtime;
-                    try { mtime = File.GetLastWriteTimeUtc(p); }
-                    catch { mtime = DateTime.MinValue; }
-                    return (Path: p, LastWriteUtc: mtime, Name: Path.GetFileName(p));
+                    var name = Path.GetFileName(p);
+                    // 主键用文件名里的创建时间戳（写入备份名时即固定）：
+                    // File.Copy 会继承源文件的旧 mtime，SetLastWriteTimeUtc 一旦失败，
+                    // 按 mtime 排序会把最新的损坏现场误判为最旧而被剪掉
+                    if (!TryGetNameTimestamp(name, prefix, out var orderKey))
+                    {
+                        try { orderKey = File.GetLastWriteTimeUtc(p); }
+                        catch { orderKey = DateTime.MinValue; }
+                    }
+                    return (Path: p, OrderKey: orderKey, Name: name);
                 })
-                .OrderByDescending(x => x.LastWriteUtc)
+                .OrderByDescending(x => x.OrderKey)
                 .ThenByDescending(x => x.Name, StringComparer.Ordinal)
                 .ToList();
 
@@ -112,5 +119,23 @@ public static class CorruptBackups
         {
             AppLog.Warn("CorruptBackups.Prune", $"Failed pruning corrupt backups for {fullSourcePath}", ex);
         }
+    }
+
+    /// <summary>
+    /// 从备份文件名解析创建时间戳：备份名固定为 &lt;源名&gt;.corrupt-&lt;yyyyMMdd-HHmmss-fff&gt;-&lt;4 位序号&gt;。
+    /// 解析失败（手工改名的异常文件）返回 false，由调用方退回文件 mtime。
+    /// </summary>
+    static bool TryGetNameTimestamp(string name, string prefix, out DateTime value)
+    {
+        value = default;
+        var rest = name.Substring(prefix.Length);
+        var seqStart = rest.LastIndexOf('-');
+        if (seqStart <= 0) return false;
+        return DateTime.TryParseExact(
+            rest.Substring(0, seqStart),
+            "yyyyMMdd-HHmmss-fff",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out value);
     }
 }
