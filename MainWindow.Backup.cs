@@ -24,15 +24,24 @@ public partial class MainWindow
             Title = Loc.Get("BackupExport"),
         };
         if (dlg.ShowDialog(this) != true) return;
+        ExportBackup(dlg.FileName);
+    }
+
+    /// <summary>把数据目录导出到 zipPath（选择对话框之后的全部逻辑）</summary>
+    internal void ExportBackup(string zipPath)
+    {
         try
         {
-            DataBackup.Export(dlg.FileName);
-            ShowTrayInfo(Loc.Get("BackupLabel"), Loc.F("BackupDoneFmt", dlg.FileName));
+            // 待办与启动器都是 300ms 防抖写盘：先把最近修改落盘，否则备份里缺防抖窗口内的这一笔
+            TodoStorage.Flush();
+            LauncherStorage.Flush();
+            DataBackup.Export(zipPath);
+            ShowTrayInfo(Loc.Get("BackupLabel"), Loc.F("BackupDoneFmt", zipPath));
         }
         catch (Exception ex)
         {
-            AppLog.Error("BackupExport", ex, dlg.FileName);
-            _ = Views.ThemeDialog.AlertAsync(Loc.Get("BackupExport"), Loc.Get("ImportFailed") + " · " + dlg.FileName);
+            AppLog.Error("BackupExport", ex, zipPath);
+            _ = Views.ThemeDialog.AlertAsync(Loc.Get("BackupExport"), Loc.Get("ImportFailed") + " · " + zipPath);
         }
     }
 

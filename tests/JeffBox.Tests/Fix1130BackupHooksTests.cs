@@ -433,4 +433,55 @@ public class Fix1130BackupHooksTests
             if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
         }
     }
+
+    // ---------- 修复项 3：导出前先把防抖中的修改落盘 ----------
+
+    [Fact]
+    public void ExportBackup_FlushesPendingDebouncedSavesBeforePacking()
+    {
+        using var sb = new SandboxScope();
+        WriteSettings(sb);
+        TodoStorage.Save([new TodoItem { Text = "磁盘上的待办" }]);
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories = { new LaunchCategory { Name = "", Items = { new LaunchItem { Name = "已落盘的启动项", Path = "a.exe" } } } },
+        });
+        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var zipPath = Path.Combine(workDir, "export.zip");
+
+            WpfStaHost.Run(() =>
+            {
+                var win = CreateShownWindow();
+                try
+                {
+                    // 模拟用户勾选待办 / 编辑启动器后处于 300ms 防抖窗口内：内存已变、磁盘未变
+                    GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all")[0].IsDone = true;
+                    LauncherStorage.ScheduleSave(new LauncherData
+                    {
+                        Categories = { new LaunchCategory { Name = "", Items = { new LaunchItem { Name = "防抖中的启动项", Path = "b.exe" } } } },
+                    });
+                    Assert.False(Assert.Single(TodoStorage.Load()).IsDone);
+
+                    win.ExportBackup(zipPath);
+
+                    // 备份里必须带上防抖尚未落盘的最近修改，否则日后用它恢复会丢这一笔
+                    using var zip = ZipFile.OpenRead(zipPath);
+                    var todos = JsonSerializer.Deserialize(ReadEntry(zip, "todos.json"), TodoJsonContext.Default.ListTodoItem)!;
+                    Assert.True(Assert.Single(todos).IsDone);
+                    var tools = JsonSerializer.Deserialize(ReadEntry(zip, "tools.json"), LauncherJsonContext.Default.LauncherData)!;
+                    Assert.Contains(tools.Categories.SelectMany(c => c.Items), item => item.Name == "防抖中的启动项");
+                }
+                finally
+                {
+                    CleanupWindow(win);
+                }
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+        }
+    }
 }
