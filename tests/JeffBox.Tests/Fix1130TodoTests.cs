@@ -167,4 +167,38 @@ public class Fix1130TodoTests
             }
         });
     }
+
+    // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
+
+    [Fact]
+    public void PriorityChange_ReordersView_WhenSortedByDueDate()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var sortCombo = (ComboBox)win.FindName("SortCombo");
+                sortCombo.SelectedIndex = 2; // 按截止时间
+                WpfStaHost.Pump();
+                Assert.Equal(TodoSortMode.DueAt, GetField<TodoSortMode>(win, "_sortMode"));
+
+                // 两条都没有截止时间：先后顺序完全由次键「优先级」决定
+                var low = new TodoViewModel(new TodoItem { Text = "Low", Priority = 0 });
+                var high = new TodoViewModel(new TodoItem { Text = "High", Priority = 3 });
+                AddTask(win, low);
+                AddTask(win, high);
+                Invoke(win, "ApplyFilter");
+                Assert.Equal(new[] { high, low }, ViewOf(win));
+
+                low.Priority = 3; // 追平后同优先级、同截止：回到手动序
+                Assert.Equal(new[] { low, high }, ViewOf(win));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
 }

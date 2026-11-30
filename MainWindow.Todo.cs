@@ -624,7 +624,8 @@ public partial class MainWindow
                 break;
             case nameof(TodoViewModel.Priority):
                 ScheduleTodoSave(refreshCalendar: false);
-                if (_sortMode == TodoSortMode.Priority)
+                // 截止时间排序下优先级是次键（TodoQuery.CompareItems），变化后同样要重算
+                if (_sortMode is TodoSortMode.Priority or TodoSortMode.DueAt)
                     ApplyFilter();
                 break;
             case nameof(TodoViewModel.Recurrence):
