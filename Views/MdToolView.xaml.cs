@@ -400,13 +400,14 @@ public partial class MdToolView : UserControl
             {
                 var fileBefore = _file;
                 var textLenBefore = Editor.Text.Length;
-                var docName = string.IsNullOrEmpty(draft.FilePath)
-                    ? Loc.Get("MdUntitled")
-                    : Path.GetFileName(draft.FilePath);
+                // 恢复后将被重新关联的文件（与 RestoreDraft 同一校验）：正文里显示完整路径，让用户知情
+                var linkFile = IsAcceptableDraftFilePath(draft.FilePath) ? draft.FilePath : null;
+                var docName = linkFile != null ? Path.GetFileName(linkFile) : Loc.Get("MdUntitled");
                 var savedAt = new DateTime(draft.SavedAtUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-                var recover = await ThemeDialog.ConfirmAsync(
-                    Loc.F("Md.RecoverPromptFmt", docName, savedAt),
-                    okText: Loc.Get("Md.RecoverBtn"));
+                var prompt = Loc.F("Md.RecoverPromptFmt", docName, savedAt);
+                if (linkFile != null)
+                    prompt += "\n\n" + Loc.F("Md.RecoverLinkFileFmt", linkFile);
+                var recover = await ThemeDialog.ConfirmAsync(prompt, okText: Loc.Get("Md.RecoverBtn"));
                 if (_openingExternal) return false;
                 if (!recover)
                 {
@@ -512,9 +513,12 @@ public partial class MdToolView : UserControl
         _loading = false;
 
         _encoding = MdFileIo.ResolveEncoding(draft.EncodingWebName, draft.HasBom);
-        if (!string.IsNullOrEmpty(draft.FilePath) && File.Exists(draft.FilePath))
+        // 草稿里的 FilePath 来自磁盘文件 / 备份包，不可信：只接受绝对路径的 .md / .markdown / .txt，
+        // 否则按未命名文档恢复（内容不丢，但 Ctrl+S 不会把内容写进任意文件）
+        var linkFile = IsAcceptableDraftFilePath(draft.FilePath) ? draft.FilePath : null;
+        if (linkFile != null)
         {
-            _file = draft.FilePath;
+            _file = linkFile;
             RecordDiskStamp(_file);
             StartWatcher(_file);
         }
@@ -528,6 +532,16 @@ public partial class MdToolView : UserControl
         UpdatePathLabel();
         UpdateWindowTitle();
         EnterEditModeCore(persist: false);
+    }
+
+    static readonly string[] DraftLinkExts = [".md", ".markdown", ".txt"];
+
+    /// <summary>草稿可重新关联的文件：绝对路径、笔记类扩展名、且当前存在。相对路径会按进程 CWD 解析，一律拒绝。</summary>
+    static bool IsAcceptableDraftFilePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return false;
+        var ext = Path.GetExtension(path);
+        return DraftLinkExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
     }
 
     // ---------- 状态 ----------

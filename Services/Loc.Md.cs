@@ -40,6 +40,7 @@ public sealed partial class Loc
         ["Md.RecoverTitle"] = ("发现未保存的笔记草稿", "Recover Unsaved Draft"),
         ["Md.RecoverPromptFmt"] = ("上次异常退出前有未保存草稿（{0}，保存于 {1}），是否恢复？", "Found an unsaved draft from an unexpected exit ({0}, saved at {1}). Recover it?"),
         ["Md.RecoverBtn"] = ("恢复草稿", "Recover"),
+        ["Md.RecoverLinkFileFmt"] = ("将关联文件：{0}", "Linked file: {0}"),
         ["Md.DraftRecovered"] = ("已恢复草稿", "Draft recovered"),
         ["Md.Close"] = ("关闭", "Close"),
         ["Md.IndexFailed"] = ("无法读取该文件夹里的文档，索引没有完成。", "Could not read documents in that folder. Indexing did not finish."),

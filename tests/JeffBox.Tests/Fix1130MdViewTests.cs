@@ -728,6 +728,51 @@ public class Fix1130MdViewTests
         });
     }
 
+    // ---------- 修复项 12：draft.json 的 FilePath 零校验可绑到任意已存在文件，恢复确认框不显示将关联的文件 ----------
+
+    [Fact]
+    public void RestoreDraft_RejectsNonNoteFilePath_AndPromptShowsLinkedFile()
+    {
+        using var sb = new SandboxScope();
+        var docxPath = sb.PathInData("important.docx");
+        File.WriteAllText(docxPath, "original docx bytes");
+        // 恶意备份里的草稿：FilePath 指向一个已存在、但不是笔记的文件
+        MdDraftStore.Save(docxPath, MdFileIo.Utf8NoBom, "attacker content");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var editor = host.Editor;
+
+            // 启动提示「恢复」路径（promptConfirm: false）：内容照常恢复，但不绑到 .docx
+            Assert.True(view.RecoverPendingDraftAsync(promptConfirm: false).GetAwaiter().GetResult());
+            Assert.Equal("attacker content", editor.Text);
+            Assert.Null(GetField<string?>(view, "_file"));
+            Assert.True(view.IsDirty);
+        });
+        Assert.Equal("original docx bytes", File.ReadAllText(docxPath));
+
+        // 合法的 .md 路径：恢复确认框正文显示将关联的文件路径，恢复后重新关联到它
+        var mdPath = sb.PathInData("note.md");
+        File.WriteAllText(mdPath, "disk text", MdFileIo.Utf8NoBom);
+        MdDraftStore.Save(mdPath, MdFileIo.Utf8NoBom, "unsaved edits");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var task = view.RecoverPendingDraftAsync(promptConfirm: true);
+            WaitFor(() => ThemeDialog.IsOpen);
+            Assert.True(ThemeDialog.IsOpen);
+            Assert.Contains(Loc.F("Md.RecoverLinkFileFmt", mdPath), GetDialogMessage(host.Root));
+            ClickDialogButton(host.Root, Loc.Get("Md.RecoverBtn"));
+            WaitFor(() => task.IsCompleted);
+            Assert.True(task.GetAwaiter().GetResult());
+            Assert.Equal(mdPath, GetField<string?>(view, "_file"));
+        });
+    }
+
     static string InlineText(TextBlock tb) => string.Concat(tb.Inlines.Select(InlineTextOf));
 
     static string InlineTextOf(Inline inline) => inline switch
