@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using TodoApp.Models;
 using TodoApp.Services;
 
 namespace JeffBox.Tests;
@@ -28,6 +29,97 @@ public class Fix1130PersistenceTests
         }
     }
 
+    // ---------- 修复项 5：三存储写盘失败发出节流的 SaveFailed 通知 ----------
+
+    [Fact]
+    public void TodoStorage_SaveFailed_IsThrottledAndIsolatesSubscriberErrors()
+    {
+        using var scope = new PersistenceScope();
+        // 用同名目录占位模拟持久性写盘失败（磁盘满/权限问题），写入会一直失败
+        var placeholder = scope.PathInData("todos.json");
+        Directory.CreateDirectory(placeholder);
+
+        var fired = 0;
+        void Handler(Exception _)
+        {
+            Interlocked.Increment(ref fired);
+            throw new InvalidOperationException("订阅者故意抛出");
+        }
+        TodoStorage.SaveFailed += Handler;
+        try
+        {
+            // 订阅者抛出的异常必须被隔离，不得打断写盘调用方
+            TodoStorage.Save([new TodoItem { Text = "x" }]);
+            // 同一次故障期间节流：30 秒内同一存储只通知一次
+            TodoStorage.Save([new TodoItem { Text = "y" }]);
+            Assert.Equal(1, Volatile.Read(ref fired));
+        }
+        finally
+        {
+            TodoStorage.SaveFailed -= Handler;
+        }
+        Assert.True(File.Exists(AppLog.LogPath));
+
+        // 解除占位目录后保存能力恢复
+        Directory.Delete(placeholder);
+        TodoStorage.Save([new TodoItem { Text = "Recovered" }]);
+        var loaded = TodoStorage.Load();
+        Assert.Single(loaded);
+        Assert.Equal("Recovered", loaded[0].Text);
+    }
+
+    [Fact]
+    public void LauncherStorage_SaveFailed_IsThrottledOnWriteFailure()
+    {
+        using var scope = new PersistenceScope();
+        Directory.CreateDirectory(scope.PathInData("tools.json"));
+
+        var data = new LauncherData();
+        data.Categories.Add(new LaunchCategory
+        {
+            Name = "分类",
+            Items = { new LaunchItem { Name = "条目", Path = "notepad" } },
+        });
+
+        var fired = 0;
+        void Handler(Exception _) => Interlocked.Increment(ref fired);
+        LauncherStorage.SaveFailed += Handler;
+        try
+        {
+            LauncherStorage.Save(data);
+            LauncherStorage.Save(data);
+            Assert.Equal(1, Volatile.Read(ref fired));
+        }
+        finally
+        {
+            LauncherStorage.SaveFailed -= Handler;
+        }
+        Assert.True(File.Exists(AppLog.LogPath));
+    }
+
+    [Fact]
+    public void AppSettings_SaveFailed_IsThrottledOnWriteFailure()
+    {
+        using var sb = new SandboxScope();
+        Directory.CreateDirectory(sb.PathInData("settings.json"));
+
+        var fired = 0;
+        void Handler(Exception _) => Interlocked.Increment(ref fired);
+        AppSettings.SaveFailed += Handler;
+        try
+        {
+            var s = new AppSettings();
+            s.Save();
+            s.Save();
+            Assert.Equal(1, Volatile.Read(ref fired));
+        }
+        finally
+        {
+            AppSettings.SaveFailed -= Handler;
+        }
+        Assert.True(File.Exists(AppLog.LogPath));
+    }
+
     // ---------- 修复项 4：CleanupStaleTempFiles 递归跳过 junction/symlink ----------
 
     [Fact]
@@ -46,6 +138,7 @@ public class Fix1130PersistenceTests
             UseShellExecute = false,
         }))
         {
+            Assert.NotNull(mklink);
             mklink.WaitForExit();
             Assert.Equal(0, mklink.ExitCode);
         }

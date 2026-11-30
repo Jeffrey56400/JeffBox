@@ -57,12 +57,37 @@ internal partial class LauncherJsonContext : JsonSerializerContext { }
 public static class LauncherStorage
 {
     const int DebounceMs = 300;
+    const int SaveFailedNotifyThrottleMs = 30_000;
 
     static string FilePath =>
         System.IO.Path.Combine(AppPaths.DataDir, "tools.json");
 
     /// <summary>是否处于「上次加载失败」状态：为 true 时进入只读保护，绝不覆盖磁盘损坏文件</summary>
     public static bool LastLoadFailed { get; private set; }
+
+    static long _lastSaveFailedNotifyTickMs;
+
+    /// <summary>
+    /// tools.json 写盘失败通知：同一次故障期间 30 秒内最多触发一次。
+    /// 可能在防抖定时器线程触发，订阅者须自行调度回 UI 线程；订阅者自身的异常会被捕获记录，不影响写盘流程。
+    /// </summary>
+    public static event Action<Exception>? SaveFailed;
+
+    static void RaiseSaveFailed(Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastSaveFailedNotifyTickMs);
+        if (last != 0 && now - last < SaveFailedNotifyThrottleMs) return;
+        Interlocked.Exchange(ref _lastSaveFailedNotifyTickMs, now);
+
+        var handler = SaveFailed;
+        if (handler == null) return;
+        foreach (Delegate d in handler.GetInvocationList())
+        {
+            try { ((Action<Exception>)d)(ex); }
+            catch (Exception hookEx) { AppLog.Warn("LauncherStorage.SaveFailed", "SaveFailed 订阅者抛出异常", hookEx); }
+        }
+    }
 
     static readonly object PendingLock = new();
     static readonly object WriteLock = new();
@@ -318,6 +343,7 @@ public static class LauncherStorage
         catch (Exception ex)
         {
             AppLog.Error("LauncherStorage.Save", ex);
+            RaiseSaveFailed(ex);
         }
     }
 
@@ -326,6 +352,7 @@ public static class LauncherStorage
         CancelPendingSave();
         DetachExitHook();
         LastLoadFailed = false;
+        Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 
     static LauncherData CloneData(LauncherData src)

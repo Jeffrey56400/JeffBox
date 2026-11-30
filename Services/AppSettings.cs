@@ -7,6 +7,8 @@ namespace TodoApp.Services;
 /// <summary>应用设置，保存在 %APPDATA%\JeffBox\settings.json</summary>
 public class AppSettings
 {
+    const int SaveFailedNotifyThrottleMs = 30_000;
+
     /// <summary>点关闭时是最小化到托盘（true）还是直接退出（false）</summary>
     public bool MinimizeToTray { get; set; } = true;
 
@@ -93,6 +95,30 @@ public class AppSettings
 
     /// <summary>最近一次因 JSON 损坏产生的 .corrupt 备份路径</summary>
     public static string? LastLoadBackupPath { get; private set; }
+
+    static long _lastSaveFailedNotifyTickMs;
+
+    /// <summary>
+    /// settings.json 写盘失败通知：同一次故障期间 30 秒内最多触发一次。
+    /// 可能在任意调用线程触发，订阅者须自行调度回 UI 线程；订阅者自身的异常会被捕获记录，不影响写盘流程。
+    /// </summary>
+    public static event Action<Exception>? SaveFailed;
+
+    static void RaiseSaveFailed(Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastSaveFailedNotifyTickMs);
+        if (last != 0 && now - last < SaveFailedNotifyThrottleMs) return;
+        Interlocked.Exchange(ref _lastSaveFailedNotifyTickMs, now);
+
+        var handler = SaveFailed;
+        if (handler == null) return;
+        foreach (Delegate d in handler.GetInvocationList())
+        {
+            try { ((Action<Exception>)d)(ex); }
+            catch (Exception hookEx) { AppLog.Warn("AppSettings.SaveFailed", "SaveFailed 订阅者抛出异常", hookEx); }
+        }
+    }
 
     /// <summary>进程内共享设置实例（首次访问按当前 DataDir 加载一次，之后返回同一实例）</summary>
     public static AppSettings Current
@@ -201,6 +227,7 @@ public class AppSettings
     public void Save()
     {
         if (LastLoadFailed) return;
+        Exception? saveFailure = null;
         lock (SyncLock)
         {
             if (LastLoadFailed) return;
@@ -213,16 +240,21 @@ public class AppSettings
             catch (Exception ex)
             {
                 AppLog.Error("AppSettings.Save", ex, $"Failed to save {FilePath}");
+                saveFailure = ex;
             }
         }
+        // 锁外触发，避免订阅者回调再入 AppSettings 的锁导致死锁
+        if (saveFailure != null) RaiseSaveFailed(saveFailure);
     }
 
     /// <summary>用户确认后重置损坏的设置：解除只读保护、写入全新安装缺省设置并刷新 Current 实例</summary>
     public static AppSettings ResetAfterCorruption()
     {
+        Exception? resetFailure = null;
+        AppSettings fresh;
         lock (SyncLock)
         {
-            var fresh = CreateFreshInstallDefaults();
+            fresh = CreateFreshInstallDefaults();
             var dir = Dir;
             try
             {
@@ -235,11 +267,15 @@ public class AppSettings
             catch (Exception ex)
             {
                 AppLog.Error("AppSettings.ResetAfterCorruption", ex, $"Failed to reset {FilePath}");
+                resetFailure = ex;
             }
 
             _currentDir = dir;
-            return _current = fresh;
+            _current = fresh;
         }
+        // 锁外触发，避免订阅者回调再入 AppSettings 的锁导致死锁
+        if (resetFailure != null) RaiseSaveFailed(resetFailure);
+        return fresh;
     }
 
     internal static void ResetCurrentForTests()
@@ -251,5 +287,6 @@ public class AppSettings
             LastLoadFailed = false;
             LastLoadBackupPath = null;
         }
+        Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 }

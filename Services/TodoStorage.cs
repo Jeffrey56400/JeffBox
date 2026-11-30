@@ -10,6 +10,7 @@ public static class TodoStorage
 {
     const int DefaultDebounceMs = 300;
     const int DefaultIdleExitMs = 5000;
+    const int SaveFailedNotifyThrottleMs = 30_000;
     internal static int DebounceMs = DefaultDebounceMs;
     internal static int IdleExitMs = DefaultIdleExitMs;
 
@@ -27,6 +28,30 @@ public static class TodoStorage
 
     /// <summary>最近一次因 JSON 损坏产生的 .corrupt 备份路径</summary>
     public static string? LastLoadBackupPath { get; private set; }
+
+    static long _lastSaveFailedNotifyTickMs;
+
+    /// <summary>
+    /// todos.json 写盘失败通知：同一次故障期间 30 秒内最多触发一次。
+    /// 可能在后台写线程触发，订阅者须自行调度回 UI 线程；订阅者自身的异常会被捕获记录，不影响写盘流程。
+    /// </summary>
+    public static event Action<Exception>? SaveFailed;
+
+    static void RaiseSaveFailed(Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastSaveFailedNotifyTickMs);
+        if (last != 0 && now - last < SaveFailedNotifyThrottleMs) return;
+        Interlocked.Exchange(ref _lastSaveFailedNotifyTickMs, now);
+
+        var handler = SaveFailed;
+        if (handler == null) return;
+        foreach (Delegate d in handler.GetInvocationList())
+        {
+            try { ((Action<Exception>)d)(ex); }
+            catch (Exception hookEx) { AppLog.Warn("TodoStorage.SaveFailed", "SaveFailed 订阅者抛出异常", hookEx); }
+        }
+    }
 
     static readonly object QueueLock = new();
     static Thread? _writerThread;
@@ -530,6 +555,7 @@ public static class TodoStorage
         catch (Exception ex)
         {
             AppLog.Error("TodoStorage.Save", ex, $"Failed to write todos.json in {dir}");
+            RaiseSaveFailed(ex);
         }
     }
 
@@ -544,5 +570,6 @@ public static class TodoStorage
         }
         LastLoadFailed = false;
         LastLoadBackupPath = null;
+        Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 }
