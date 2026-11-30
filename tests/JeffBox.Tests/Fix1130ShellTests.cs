@@ -43,8 +43,17 @@ public class Fix1130ShellTests
         Assert.False(delivered, "无换行的超长行应导致整条连接被丢弃，而不是照常唤醒主实例");
     }
 
+    /// <summary>轮询等待条件成立（上限 timeoutMs，返回是否等到）：用服务端的计数做握手，不靠固定 sleep。</summary>
+    static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && sw.ElapsedMilliseconds < timeoutMs)
+            await Task.Delay(20);
+        return condition();
+    }
+
     [Fact]
-    public async Task SingleInstanceIpc_LimitsCommandLinesPerConnection()
+    public async Task SingleInstanceIpc_DeliversAllSeventyFilesInOneBatch()
     {
         using var sb = new SandboxScope();
         var suffix = ".lines." + Guid.NewGuid().ToString("N")[..8];
@@ -57,29 +66,122 @@ public class Fix1130ShellTests
             done.TrySetResult();
         });
 
-        // 超过单连接指令行数上限：多余文件必须被丢弃
+        // 一次投递 70 个文件：全部送达、顺序不变、没有重复（修复前 SHOW 也计入 64 行上限，只投递前 63 个）
         using (var client = new NamedPipeClientStream(".", SingleInstanceIpc.GetPipeName(suffix), PipeDirection.Out))
         {
             await client.ConnectAsync(2000);
-            try
+            using (var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true })
             {
-                using (var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true })
-                {
-                    for (int i = 0; i < 70; i++)
-                        writer.WriteLine("OPEN\tline-limit-" + i + ".md");
-                } // writer/client 依次 Dispose 即向服务端发送 EOF
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-            {
-                // 服务端达到行数上限后主动断开属合理路径；断言以实际投递内容为准
-            }
+                writer.WriteLine("SHOW");
+                for (int i = 0; i < 70; i++)
+                    writer.WriteLine("OPEN\tbatch-" + i + ".md");
+            } // writer/client 依次 Dispose 即向服务端发送 EOF
         }
 
         Assert.True(await Task.WhenAny(done.Task, Task.Delay(3000)) == done.Task, "Timed out waiting for IPC delivery");
         lock (received)
         {
-            Assert.Equal(64, received.Count);
-            Assert.DoesNotContain("line-limit-64.md", received);
+            Assert.Equal(Enumerable.Range(0, 70).Select(i => "batch-" + i + ".md"), received);
+        }
+    }
+
+    [Fact]
+    public async Task SingleInstanceIpc_OverCapBatch_FailsExplicitly_WithoutDuplicates()
+    {
+        using var sb = new SandboxScope();
+        var suffix = ".cap." + Guid.NewGuid().ToString("N")[..8];
+        var received = new List<string>();
+        int wakes = 0;
+        using var server = SingleInstanceIpc.StartServer(suffix, files =>
+        {
+            Interlocked.Increment(ref wakes);
+            lock (received)
+                received.AddRange(files);
+        });
+        int cap = SingleInstanceIpc.MaxOpenFilesPerClient;
+        Assert.True(cap >= 1024, "单连接文件数上限应与命令行长度相称（≥1024）");
+        var tooMany = Enumerable.Range(0, cap + 1).Select(i => $"overflow-{i}.md").ToArray();
+
+        // 客户端一侧：超过上限必须是明确的失败，而不是「成功返回但少开了文件」，也不得投递任何文件
+        var result = SingleInstanceIpc.TrySendToRunningInstance(suffix, tooMany, timeoutMs: 1500);
+        Assert.Equal(IpcSendResult.TooManyFiles, result);
+        Assert.Equal(0, Volatile.Read(ref wakes));
+        Assert.Empty(received);
+
+        // 服务端一侧：别的（旧版/手工）客户端直接发超限批次时，整包作废而不是截断后部分投递
+        using (var client = new NamedPipeClientStream(".", SingleInstanceIpc.GetPipeName(suffix), PipeDirection.Out))
+        {
+            await client.ConnectAsync(2000);
+            using (var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true })
+            {
+                writer.WriteLine("SHOW");
+                foreach (var f in tooMany)
+                    writer.WriteLine("OPEN\t" + f);
+            }
+        }
+        // 等服务端处理完这条连接：要么按整包作废计入 dropped，要么（修复前）部分投递触发了 wake
+        Assert.True(await WaitUntilAsync(() => Volatile.Read(ref wakes) > 0 || server.DroppedClientsForTests > 0),
+            "Timed out waiting for the server to handle the over-cap batch");
+        Assert.Equal(0, Volatile.Read(ref wakes));
+        Assert.Empty(received);
+        Assert.Equal(1, server.DroppedClientsForTests);
+    }
+
+    [Fact]
+    public async Task SingleInstanceIpc_WriteFailureAfterShow_DoesNotResendWholePayload()
+    {
+        using var sb = new SandboxScope();
+        var suffix = ".resend." + Guid.NewGuid().ToString("N")[..8];
+        int connections = 0;
+        using var stop = new CancellationTokenSource();
+
+        // 假服务端：每条连接读到第一段数据（SHOW）后立刻断开，模拟服务端在 SHOW 之后丢弃连接；
+        // 之后继续接受重连，用来观察客户端有没有把整包重发（修复前每 40ms 重发一次直到超时）
+        async Task AcceptLoop()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                NamedPipeServerStream? server = null;
+                try
+                {
+                    server = new NamedPipeServerStream(SingleInstanceIpc.GetPipeName(suffix), PipeDirection.In,
+                        NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync(stop.Token);
+                    Interlocked.Increment(ref connections);
+                    _ = Task.Run(async () =>
+                    {
+                        using var s = server;
+                        try
+                        {
+                            // 客户端先单独写出 SHOW\n：精确读走这 6 字节后断开，客户端后续的 OPEN 写入失败
+                            await s.ReadExactlyAsync(new byte[6].AsMemory(), stop.Token);
+                        }
+                        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or EndOfStreamException) { }
+                        // 离开 using 即断开：客户端后续的 OPEN 写入失败
+                    });
+                }
+                catch (OperationCanceledException) { server?.Dispose(); break; }
+                catch (IOException) { server?.Dispose(); await Task.Delay(10); }
+            }
+        }
+
+        var accept = Task.Run(AcceptLoop);
+        try
+        {
+            // 载荷远超管道缓冲：SHOW 写出后的后续写入必然撞上服务端断开
+            var files = Enumerable.Range(0, SingleInstanceIpc.MaxOpenFilesPerClient)
+                .Select(i => $"C:\\notes\\{i}-{new string('x', 1000)}.md").ToArray();
+            var result = SingleInstanceIpc.TrySendToRunningInstance(suffix, files, timeoutMs: 1500);
+
+            Assert.Equal(IpcSendResult.Unreachable, result); // 写入阶段失败：明确失败
+            // 修复前：客户端每 40ms 重发整包直到超时，这里会等到第二条连接
+            await WaitUntilAsync(() => Volatile.Read(ref connections) > 1, timeoutMs: 500);
+            Assert.Equal(1, Volatile.Read(ref connections));  // 没有重发整包
+        }
+        finally
+        {
+            stop.Cancel();
+            await accept;
         }
     }
 
@@ -162,6 +264,41 @@ public class Fix1130ShellTests
             var log = File.ReadAllText(AppLog.LogPath);
             Assert.Contains("[WARN]", log);
             Assert.Contains("App.SingleInstance", log);
+        }
+        finally
+        {
+            App.ShowSystemMessageBoxForTests = null;
+            Loc.Init(prevLang);
+        }
+    }
+
+    [Fact]
+    public void OpenFilesOverflow_ShowsFittingPrompt_WithLimitIncluded()
+    {
+        using var sb = new SandboxScope();
+        var prevLang = Loc.Lang;
+        Loc.Init("zh");
+        string? shownMessage = null;
+        string? shownTitle = null;
+        App.ShowSystemMessageBoxForTests = (msg, title) => { shownMessage = msg; shownTitle = title; };
+        try
+        {
+            // 超过单连接上限是另一种失败：文案要说明上限且中英占位符一致，不能复用「无法连接实例」
+            var notify = typeof(App).GetMethod("NotifyOpenFilesOverflow",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.NotNull(notify);
+            notify!.Invoke(null, [SingleInstanceIpc.MaxOpenFilesPerClient]);
+
+            Assert.Equal(Loc.F("Shell.IpcTooManyFilesFmt", SingleInstanceIpc.MaxOpenFilesPerClient), shownMessage);
+            Assert.Contains(((int)SingleInstanceIpc.MaxOpenFilesPerClient).ToString(), shownMessage);
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailedTitle"), shownTitle);
+
+            Loc.Init("en");
+            shownMessage = null;
+            notify.Invoke(null, [SingleInstanceIpc.MaxOpenFilesPerClient]);
+            Assert.Equal(Loc.F("Shell.IpcTooManyFilesFmt", SingleInstanceIpc.MaxOpenFilesPerClient), shownMessage);
+            Assert.Contains(((int)SingleInstanceIpc.MaxOpenFilesPerClient).ToString(), shownMessage);
+            Assert.DoesNotContain("{0}", shownMessage);
         }
         finally
         {

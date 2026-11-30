@@ -202,8 +202,15 @@ public partial class App : System.Windows.Application
 
         if (!createdNew)
         {
-            if (!Services.SingleInstanceIpc.SendToRunningInstance(SandboxSuffix, PendingOpenFiles))
-                NotifySendToRunningInstanceFailed();
+            switch (Services.SingleInstanceIpc.TrySendToRunningInstance(SandboxSuffix, PendingOpenFiles))
+            {
+                case Services.IpcSendResult.TooManyFiles:
+                    NotifyOpenFilesOverflow(Services.SingleInstanceIpc.MaxOpenFilesPerClient);
+                    break;
+                case Services.IpcSendResult.Unreachable:
+                    NotifySendToRunningInstanceFailed();
+                    break;
+            }
             _mutex?.Dispose();
             _mutex = null;
             Shutdown();
@@ -253,8 +260,23 @@ public partial class App : System.Windows.Application
     {
         Services.AppLog.Warn("App.SingleInstance",
             "Failed to send open request to the running instance; this instance will exit without opening files");
-        var message = Services.Loc.Get("Shell.IpcWakeFailed");
-        var title = Services.Loc.Get("Shell.IpcWakeFailedTitle");
+        ShowWakeFailurePrompt(Services.Loc.Get("Shell.IpcWakeFailed"), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
+    }
+
+    /// <summary>
+    /// 本次要打开的文件超过单连接投递上限：整个批次没有投递（不是截断后少开），
+    /// 单实例落败方在退出前明确告知，而不是静默丢掉多出来的文件。
+    /// </summary>
+    internal static void NotifyOpenFilesOverflow(int maxFiles)
+    {
+        Services.AppLog.Warn("App.SingleInstance",
+            $"Open request carries more than {maxFiles} files; nothing was sent to the running instance");
+        ShowWakeFailurePrompt(Services.Loc.F("Shell.IpcTooManyFilesFmt", maxFiles), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
+    }
+
+    /// <summary>唤不醒主实例时在退出前给出的可见提示：此时尚无窗口，用系统消息框（测试注入点生效时走回调）。</summary>
+    static void ShowWakeFailurePrompt(string message, string title)
+    {
         // 测试注入点生效时直接走回调（自动化环境非交互会话，也不该弹真实对话框）
         if (ShowSystemMessageBoxForTests is { } shower)
         {
@@ -264,7 +286,7 @@ public partial class App : System.Windows.Application
         if (!Environment.UserInteractive) return;
         try
         {
-            // 此时尚无窗口，用系统消息框给出可见提示
+            // 同步模态框：用户点掉之后才返回，调用方随后才 Dispose 互斥体并 Shutdown，提示一定在退出之前显示完毕
             System.Windows.MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch { /* 提示失败不阻塞退出 */ }
