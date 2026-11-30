@@ -41,6 +41,27 @@ public static partial class MdExport
     [GeneratedRegex(@"^\[([^\]]+)\]\(([^)]+)\)$")]
     private static partial Regex LinkToken();
 
+    // 导出/打印只内嵌图片扩展名白名单内的文件，且单文件不超过上限；超限或类型不符降级为缺图占位。
+    // 防止 resolver 命中的任意本机文件（如 zip）被全量 Base64 写进导出 HTML，也避免超大文件内存暴涨。预览侧保持宽松。
+    internal static readonly HashSet<string> EmbeddableImageExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg",
+    };
+    internal const long MaxEmbeddedImageBytes = 8 * 1024 * 1024;
+
+    static bool IsEmbeddableImageFile(string path)
+    {
+        try
+        {
+            if (!EmbeddableImageExts.Contains(Path.GetExtension(path))) return false;
+            return new FileInfo(path).Length <= MaxEmbeddedImageBytes;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static string ToHtml(string markdown, Func<string, string?> imageResolver, string title, bool darkTheme)
     {
         var doc = MarkdownLite.Parse(markdown);
@@ -143,7 +164,7 @@ public static partial class MdExport
     static void AppendHtmlImage(StringBuilder sb, string alt, string rawPath, Func<string, string?> imageResolver)
     {
         var resolved = imageResolver(rawPath);
-        if (resolved != null && File.Exists(resolved))
+        if (resolved != null && File.Exists(resolved) && IsEmbeddableImageFile(resolved))
         {
             try
             {
@@ -501,7 +522,7 @@ public static partial class MdExport
                 case MdBlockKind.Image:
                 {
                     var resolved = imageResolver(b.Text);
-                    if (resolved != null && File.Exists(resolved))
+                    if (resolved != null && File.Exists(resolved) && IsEmbeddableImageFile(resolved))
                     {
                         try
                         {

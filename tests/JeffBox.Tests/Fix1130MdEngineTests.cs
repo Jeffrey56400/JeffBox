@@ -262,4 +262,62 @@ public class Fix1130MdEngineTests
         Assert.Equal("会员 $5，运费 $2 与 a * b * c 与 x  y  z", MarkdownLite.GetBlockPlainText(doc.Blocks[0]));
         Assert.Equal("重点 与 a+b", MarkdownLite.GetBlockPlainText(doc.Blocks[^1]));
     }
+
+    // ---------- 修复项 4：导出/打印仅内嵌图片白名单内的文件且有大小上限 ----------
+
+    [Fact]
+    public void Export_Print_EmbedOnlyWhitelistedImagesWithinSizeCap()
+    {
+        using var sb = new SandboxScope();
+        var dir = sb.PathInData("imgs");
+        Directory.CreateDirectory(dir);
+        var okPng = Path.Combine(dir, "ok.png");
+        var bigPng = Path.Combine(dir, "big.png");
+        var zip = Path.Combine(dir, "secret.zip");
+        var txt = Path.Combine(dir, "doc.txt");
+        File.WriteAllBytes(okPng, CreatePngBytes(8, 8));
+        File.WriteAllBytes(bigPng, new byte[8 * 1024 * 1024 + 1]); // 超出 8MB 上限 1 字节
+        File.WriteAllBytes(zip, [1, 2, 3, 4]);
+        File.WriteAllBytes(txt, "plain"u8.ToArray());
+
+        string? Resolver(string name) => Path.Combine(dir, name);
+
+        var md = $"![a]({okPng})\n\n![b]({bigPng})\n\n![c]({zip})\n\n![d]({txt})";
+        var html = MdExport.ToHtml(md, Resolver, "t", darkTheme: false);
+        // 仅白名单内且不超上限的图片内嵌
+        Assert.Contains("data:image/png;base64,", html);
+        // 超限/类型不符一律降级为缺图占位，绝不整文件 Base64 内嵌
+        Assert.Equal(3, html.Split(Loc.Get("ImageMissing")).Length - 1);
+        Assert.DoesNotContain("application/octet-stream", html);
+        Assert.DoesNotContain("secret.zip", html);
+
+        // 打印路径同样受限：仅 1 张真图，其余为缺图占位段落
+        WpfStaHost.Run(() =>
+        {
+            var flow = MdExport.BuildFlowDocument(md, Resolver);
+            int images = 0, placeholders = 0;
+            foreach (var blk in flow.Blocks)
+            {
+                if (blk is BlockUIContainer bic && bic.Child is System.Windows.Controls.Image) images++;
+                if (blk is Paragraph p)
+                {
+                    var text = new TextRange(p.ContentStart, p.ContentEnd).Text;
+                    if (text.Contains(Loc.Get("ImageMissing"))) placeholders++;
+                }
+            }
+            Assert.Equal(1, images);
+            Assert.Equal(3, placeholders);
+        });
+    }
+
+    static byte[] CreatePngBytes(int w, int h)
+    {
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+            w, h, 96, 96, System.Windows.Media.PixelFormats.Bgr24, null, new byte[w * h * 3], w * 3);
+        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+        return ms.ToArray();
+    }
 }
