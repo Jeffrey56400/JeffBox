@@ -792,7 +792,9 @@ public partial class LaunchToolView : UserControl
         {
             e.Handled = true;
             AddDroppedFiles(files, target);
-            if (target == _curCat && !IsSearching) RenderTiles();
+            // 搜索态下与拖到磁贴区同口径：清空搜索让新磁贴立即可见，避免界面零反馈
+            if (IsSearching) ClearSearch(focus: false);
+            else if (target == _curCat) RenderTiles();
             SaveData();
         }
     }

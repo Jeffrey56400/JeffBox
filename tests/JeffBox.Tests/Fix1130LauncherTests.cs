@@ -601,4 +601,80 @@ public class Fix1130LauncherTests
             return Task.CompletedTask;
         });
     }
+
+    // ---------- 修复项 8：搜索态下把文件拖到分类页签后界面零反馈 ----------
+
+    [Fact]
+    public async Task LaunchToolView_DropFileOnCatTabWhileSearching_ClearsSearchForFeedback()
+    {
+        using var scope = new LauncherUiScope();
+        var exePath = scope.PathInData("notes-app.exe");
+        await System.IO.File.WriteAllTextAsync(exePath, "placeholder");
+
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "记事本", Path = "notepad" }],
+                },
+                new LaunchCategory
+                {
+                    Id = "c2",
+                    Name = "开发",
+                    Items = [new LaunchItem { Name = "VS Code", Path = "cmd.exe", Arguments = "/c exit 0" }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(() =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var cats = FindControl<System.Windows.Controls.ListBox>(view, "Cats");
+                var searchBox = FindControl<TextBox>(view, "SearchBox");
+                var scopeTb = FindControl<TextBlock>(view, "SearchScopeTb");
+
+                // 进入跨分类搜索态
+                searchBox.Text = "note";
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, scopeTb.Visibility);
+
+                // 把文件拖到第二个分类页签上（target != _curCat）
+                var tab2 = (System.Windows.Controls.ListBoxItem)cats.ItemContainerGenerator.ContainerFromIndex(1);
+                Assert.NotNull(tab2);
+                var data = new DataObject();
+                data.SetData(DataFormats.FileDrop, new[] { exePath });
+                // .NET 9 起 DragEventArgs 的构造函数为 internal，测试经反射构造
+                var args = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs),
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+                    [data, DragDropKeyStates.LeftMouseButton, DragDropEffects.Copy | DragDropEffects.Move, cats, new Point(20, 20)],
+                    null)!;
+                args.RoutedEvent = UIElement.DropEvent;
+                SetArgProp(args, "OriginalSource", tab2);
+                SetArgProp(args, "OriginalSource", tab2);
+                cats.RaiseEvent(args);
+                WpfStaHost.Pump();
+
+                // 与拖到磁贴区同口径：清空搜索给出可见反馈
+                Assert.Equal("", searchBox.Text);
+                Assert.Equal(Visibility.Collapsed, scopeTb.Visibility);
+
+                // 文件已写入目标分类并落盘
+                LauncherStorage.Flush();
+                var reloaded = LauncherStorage.Load();
+                Assert.Contains(reloaded.Categories.First(c => c.Id == "c2").Items, i => i.Path == exePath);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+            return Task.CompletedTask;
+        });
+    }
 }
