@@ -210,4 +210,127 @@ public class Fix1130MdViewTests
             Assert.Equal(5, editor.SelectionStart);
         });
     }
+
+    // ---------- 修复项 3：程序化打开（文件关联 / IPC / 拖拽）绕过崩溃草稿的恢复提示并静默清除草稿 ----------
+
+    [Fact]
+    public void OpenExternal_WithPendingCrashDraft_PromptsRecoveryAfterLoad_InsteadOfSilentlyClearing()
+    {
+        using var sb = new SandboxScope();
+        var aPath = sb.PathInData("a.md");
+        var bPath = sb.PathInData("b.md");
+        File.WriteAllText(aPath, "disk A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(bPath, "disk B", MdFileIo.Utf8NoBom);
+        // note-a.md 异常退出前留下的未保存草稿
+        MdDraftStore.Save(aPath, MdFileIo.Utf8NoBom, "unsaved A edits");
+        Assert.True(MdDraftStore.HasPendingDraft());
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var editor = host.Editor;
+
+            // 第二实例 IPC / 文件关联：非脏视图同步完成打开
+            var openTask = view.OpenExternalAsync(bPath);
+            WaitFor(() => openTask.IsCompleted);
+            Assert.True(openTask.GetAwaiter().GetResult());
+            Assert.Equal("disk B", editor.Text);
+            // 草稿没有随加载被静默清除
+            Assert.True(File.Exists(DraftFile));
+
+            // 稍后一个 UI tick 补弹恢复确认，正文带草稿对应的文件名
+            WaitFor(() => ThemeDialog.IsOpen);
+            Assert.True(ThemeDialog.IsOpen);
+            Assert.Contains(Path.GetFileName(aPath), GetDialogMessage(host.Root));
+            Assert.True(File.Exists(DraftFile));
+
+            // 用户选择恢复：草稿内容回到编辑器并重新关联 a.md
+            ClickDialogButton(host.Root, Loc.Get("Md.RecoverBtn"));
+            WaitFor(() => editor.Text == "unsaved A edits");
+            Assert.Equal("unsaved A edits", editor.Text);
+            Assert.Equal(aPath, GetField<string?>(view, "_file"));
+            Assert.True(view.IsDirty);
+        });
+    }
+
+    [Fact]
+    public void OpenExternal_WithPendingCrashDraft_DeclineClearsDraft_AndKeepsOpenedFile()
+    {
+        using var sb = new SandboxScope();
+        var aPath = sb.PathInData("a.md");
+        var bPath = sb.PathInData("b.md");
+        File.WriteAllText(aPath, "disk A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(bPath, "disk B", MdFileIo.Utf8NoBom);
+        MdDraftStore.Save(aPath, MdFileIo.Utf8NoBom, "unsaved A edits");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var editor = host.Editor;
+
+            var openTask = view.OpenExternalAsync(bPath);
+            WaitFor(() => openTask.IsCompleted);
+            Assert.True(openTask.GetAwaiter().GetResult());
+
+            WaitFor(() => ThemeDialog.IsOpen);
+            Assert.True(ThemeDialog.IsOpen);
+            ClickDialogButton(host.Root, Loc.Get("Cancel"));
+            WaitFor(() => !File.Exists(DraftFile));
+            Assert.False(File.Exists(DraftFile));
+            Assert.Equal("disk B", editor.Text);
+            Assert.Equal(bPath, GetField<string?>(view, "_file"));
+            Assert.False(view.IsDirty);
+        });
+    }
+
+    [Fact]
+    public void OnShown_WithPendingCrashDraft_PromptsRecovery()
+    {
+        using var sb = new SandboxScope();
+        var aPath = sb.PathInData("a.md");
+        File.WriteAllText(aPath, "disk A", MdFileIo.Utf8NoBom);
+        MdDraftStore.Save(aPath, MdFileIo.Utf8NoBom, "unsaved A edits");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            host.View.OnShown();
+            WaitFor(() => ThemeDialog.IsOpen);
+            Assert.True(ThemeDialog.IsOpen);
+            Assert.Contains(Path.GetFileName(aPath), GetDialogMessage(host.Root));
+        });
+    }
+
+    [Fact]
+    public void OnShown_AfterStartupDraftPromptDeclined_DoesNotAskAgain_AndKeepsDraftFile()
+    {
+        using var sb = new SandboxScope();
+        var aPath = sb.PathInData("a.md");
+        File.WriteAllText(aPath, "disk A", MdFileIo.Utf8NoBom);
+        MdDraftStore.Save(aPath, MdFileIo.Utf8NoBom, "unsaved A edits");
+        // 主窗口启动提示（MainWindow.ShowStartupPromptsAsync）被用户拒绝后的接线：之后创建的视图不再问第二次
+        MdToolView.NoteStartupDraftPromptDeclined();
+        try
+        {
+            WpfStaHost.Run(() =>
+            {
+                using var host = new MdViewHost(needDialog: true);
+                var editor = host.Editor;
+                host.View.OnShown();
+                WpfStaHost.Pump();
+                WpfStaHost.Pump();
+                Assert.False(ThemeDialog.IsOpen);
+                Assert.Equal("", editor.Text);
+                // 草稿文件不因拒绝而立即删除（留给过期清理或下一次加载）
+                Assert.True(File.Exists(DraftFile));
+            });
+        }
+        finally
+        {
+            typeof(MdToolView).GetField("_startupDraftPromptDeclined", BindingFlags.Static | BindingFlags.NonPublic)!
+                .SetValue(null, false);
+        }
+    }
 }

@@ -145,6 +145,13 @@ public partial class MdToolView : UserControl
         if (!string.IsNullOrWhiteSpace(st.MdSearchFolder))
             SearchFolderPathTb.Text = st.MdSearchFolder;
 
+        // 启动提示里已拒绝过草稿恢复：本视图不再自动弹第二次恢复确认（一次性消费）
+        if (_startupDraftPromptDeclined)
+        {
+            _startupDraftPromptDeclined = false;
+            _recoveryChecked = true;
+        }
+
         ApplyPaneLayout();
         if (_previewMode)
             RenderPreviewFull();
@@ -332,11 +339,9 @@ public partial class MdToolView : UserControl
         try
         {
             if (!await ConfirmDiscardAsync()) return false;
+            // 是否算「已检查过草稿恢复」交给 LoadFile 按磁盘上有无未提示的草稿裁决；OnShown 靠 _file != null 自行避让
             if (LoadFile(path))
-            {
-                _recoveryChecked = true;
                 EnterPreviewModeCore(persist: false);
-            }
             return true;
         }
         catch (Exception ex)
@@ -437,6 +442,38 @@ public partial class MdToolView : UserControl
             if (!string.IsNullOrEmpty(last) && File.Exists(last))
                 LoadFile(last);
         }
+    }
+
+    // 启动提示（MainWindow.ShowStartupPromptsAsync）里用户已拒绝恢复草稿：之后创建的视图不再自动弹第二次恢复确认。
+    // 视图自己无从得知启动提示已经问过，需要主窗口在拒绝分支调用 NoteStartupDraftPromptDeclined 接线。
+    static bool _startupDraftPromptDeclined;
+
+    /// <summary>主窗口的启动草稿提示被用户拒绝后调用：之后创建的笔记视图不再自动弹草稿恢复确认（草稿文件留给过期清理或下一次加载）。</summary>
+    public static void NoteStartupDraftPromptDeclined() => _startupDraftPromptDeclined = true;
+
+    bool _draftPromptQueued;
+
+    /// <summary>
+    /// LoadFile 发现尚未提示过的崩溃草稿时调用（见 LoadFile）：延迟一个 UI tick，等打开流程把 _openingExternal / _fileActionBusy
+    /// 复位后再走常规的恢复确认（RecoverPendingDraftCoreAsync 自带互斥与脏确认），不让程序化打开把提示整个绕过。
+    /// </summary>
+    void QueuePendingDraftPrompt()
+    {
+        if (_draftPromptQueued) return;
+        _draftPromptQueued = true;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            _draftPromptQueued = false;
+            try
+            {
+                if (_recoveryChecked) return;
+                await RecoverPendingDraftCoreAsync(promptConfirm: true);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MdPendingDraftPrompt", ex);
+            }
+        }, DispatcherPriority.Background);
     }
 
     void RestoreDraft(MdDraftData draft)
@@ -691,8 +728,18 @@ public partial class MdToolView : UserControl
 
             SetDirty(false);
             _userNew = false;
-            _recoveryChecked = true;
-            MdDraftStore.Clear();
+            if (!_recoveryChecked && MdDraftStore.HasPendingDraft())
+            {
+                // 本会话还没处理过草稿恢复，磁盘上恰有一份未保存草稿（通常是别的文档崩溃留下的）：
+                // 程序化打开（文件关联 / IPC / 拖拽）不经过 OnShown 的提示入口，这里若直接 Clear 就把提示整个绕过并静默销毁了草稿。
+                // 不清草稿、也不算已检查，改为稍后补弹一次恢复确认
+                QueuePendingDraftPrompt();
+            }
+            else
+            {
+                _recoveryChecked = true;
+                MdDraftStore.Clear();
+            }
             HideExternalBanner();
             RecordDiskStamp(path);
             StartWatcher(path);
