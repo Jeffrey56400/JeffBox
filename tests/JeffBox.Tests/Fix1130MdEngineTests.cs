@@ -563,4 +563,43 @@ public class Fix1130MdEngineTests
             () => MdExport.BatchExportFolderAsync(root, outDir, darkTheme: false, cts.Token));
         Assert.False(Directory.Exists(Path.Combine(outDir, "real")));
     }
+
+    // ---------- 修复项 9：表格单元格支持 \| 转义（归一为字面竖线） ----------
+
+    [Fact]
+    public void Parse_Table_SupportsEscapedPipe()
+    {
+        // 含 \| 的单元格不再被拆列（CommonMark 表格转义语义）
+        var doc = MarkdownLite.Parse("| 正则 a\\|b | 说明 |\n| --- | --- |\n| x\\|y | z |");
+        var table = Assert.Single(doc.Blocks);
+        Assert.Equal(MdBlockKind.Table, table.Kind);
+        Assert.Equal(2, table.IntParam);
+        Assert.NotNull(table.TableRows);
+        Assert.Equal(2, table.TableRows!.Count);
+        Assert.True(table.TableRows[0].IsHeader);
+        Assert.Equal("正则 a|b", table.TableRows[0].Cells[0]);
+        Assert.Equal("说明", table.TableRows[0].Cells[1]);
+        Assert.False(table.TableRows[1].IsHeader);
+        Assert.Equal("x|y", table.TableRows[1].Cells[0]);
+        Assert.Equal("z", table.TableRows[1].Cells[1]);
+
+        // 行末 \|：与外层分隔竖线区分，归一为字面竖线
+        var edge = MarkdownLite.Parse("| a \\| | b |\n| --- | --- |\n| c | d |");
+        var edgeTable = Assert.Single(edge.Blocks);
+        Assert.Equal(2, edgeTable.IntParam);
+        Assert.Equal("a |", edgeTable.TableRows![0].Cells[0]);
+        Assert.Equal("b", edgeTable.TableRows[0].Cells[1]);
+
+        // 非转义语义的反斜杠保持原样；普通表格结构不受影响
+        var plain = MarkdownLite.Parse("| a\\ b | c |\n| --- | --- |\n| d | e |");
+        var plainTable = Assert.Single(plain.Blocks);
+        Assert.Equal(2, plainTable.IntParam);
+        Assert.Equal("a\\ b", plainTable.TableRows![0].Cells[0]);
+
+        // 消费方口径一致：预览纯文本与导出 HTML 都呈现归一后的字面竖线
+        Assert.Contains("正则 a|b", MarkdownLite.GetBlockPlainText(table));
+        var html = MdExport.ToHtml("| 正则 a\\|b | 说明 |\n| --- | --- |\n| x\\|y | z |", _ => null, "t", darkTheme: false);
+        Assert.Contains("<th>正则 a|b</th>", html);
+        Assert.Contains("<td>x|y</td>", html);
+    }
 }

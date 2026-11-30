@@ -576,17 +576,38 @@ public static partial class MarkdownLite
         if (span.Length > 0 && span[0] == '|') span = span[1..];
         if (span.Length > 0 && span[^1] == '|') span = span[..^1];
         var cells = new List<string>();
-        while (true)
+        // 先扫转义再切列：'\|' 是字面竖线（CommonMark 表格转义），不拆列，归一为 '|'；
+        // 其余转义序列原样保留反斜杠，与既有行为一致
+        var cur = new StringBuilder();
+        var escaped = false;
+        foreach (var ch in span)
         {
-            int pipe = span.IndexOf('|');
-            if (pipe < 0)
+            if (escaped)
             {
-                cells.Add(span.Trim().ToString());
-                break;
+                if (ch == '|') cur.Append('|');
+                else
+                {
+                    cur.Append('\\');
+                    cur.Append(ch);
+                }
+                escaped = false;
             }
-            cells.Add(span[..pipe].Trim().ToString());
-            span = span[(pipe + 1)..];
+            else if (ch == '\\')
+            {
+                escaped = true;
+            }
+            else if (ch == '|')
+            {
+                cells.Add(cur.ToString().Trim());
+                cur.Clear();
+            }
+            else
+            {
+                cur.Append(ch);
+            }
         }
+        if (escaped) cur.Append('\\'); // 尾部孤立反斜杠保持原样
+        cells.Add(cur.ToString().Trim());
         return cells;
     }
 
