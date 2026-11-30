@@ -275,4 +275,86 @@ public class Fix1130LauncherTests
             }
         });
     }
+
+    // ---------- 修复项 3：磁贴无连击/连按防护 ----------
+
+    /// <summary>让启动尝试后弹窗出现（若本次尝试真的发生），返回是否出现</summary>
+    static bool TryPumpDialog(int rounds = 14)
+    {
+        for (var i = 0; i < rounds && !ThemeDialog.IsOpen; i++)
+        {
+            WpfStaHost.Pump();
+            Thread.Sleep(15);
+        }
+        return ThemeDialog.IsOpen;
+    }
+
+    [Fact]
+    public async Task LaunchToolView_DoubleClickUp_AndEnterRepeat_LaunchOnlyOnce()
+    {
+        using var scope = new LauncherUiScope();
+        const string missingPath = @"C:\__missing_jeffbox_test_9__.exe";
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "Missing", Path = missingPath }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(() =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var lbi = (System.Windows.Controls.ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(0);
+                var searchBox = FindControl<TextBox>(view, "SearchBox");
+
+                // 1) 双击磁贴：第二次抬起（ClickCount=2）不再发起启动
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi, 1);
+                Assert.True(TryPumpDialog(), "第一次单击应尝试启动并弹出失败提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi, 2);
+                Assert.False(TryPumpDialog(), "双击的第二次抬起不应再次启动");
+                WpfStaHost.Pump();
+
+                // 2) 磁贴上按住 Enter（IsRepeat）：重复按键不再启动
+                RaiseKey(lbi, UIElement.KeyDownEvent, Key.Enter);
+                Assert.True(TryPumpDialog(), "首次 Enter 应尝试启动并弹出失败提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+
+                RaiseKey(lbi, UIElement.KeyDownEvent, Key.Enter, isRepeat: true);
+                Assert.False(TryPumpDialog(), "Enter 自动重复不应再次启动");
+                WpfStaHost.Pump();
+
+                // 3) 搜索框按住 Enter（IsRepeat）：重复按键不再启动
+                searchBox.Focus();
+                WpfStaHost.Pump();
+                RaiseKey(searchBox, UIElement.PreviewKeyDownEvent, Key.Enter);
+                Assert.True(TryPumpDialog(), "搜索框首次 Enter 应尝试启动并弹出失败提示");
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+
+                RaiseKey(searchBox, UIElement.PreviewKeyDownEvent, Key.Enter, isRepeat: true);
+                Assert.False(TryPumpDialog(), "搜索框 Enter 自动重复不应再次启动");
+
+                Assert.Equal(0, ((LaunchToolView.TileVm)tiles.Items[0]).Item.LaunchCount);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+            return Task.CompletedTask;
+        });
+    }
 }

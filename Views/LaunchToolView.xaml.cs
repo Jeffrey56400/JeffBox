@@ -472,7 +472,7 @@ public partial class LaunchToolView : UserControl
             MoveTileSelection(-1);
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter)
+        else if (e.Key == Key.Enter && !e.IsRepeat) // 过滤按住 Enter 的自动重复，避免连续启动
         {
             var target = Selected ?? _tiles.FirstOrDefault();
             if (target != null)
@@ -1280,6 +1280,7 @@ public partial class LaunchToolView : UserControl
         // 任何抬起路径都先复位按下状态（磁贴间隙、点别处后扫过磁贴区都不再残留拖拽状态）
         ResetTilePressState();
         if (_wasDragging) { _wasDragging = false; return; } // 刚完成拖动，不当作单击
+        if (e.ClickCount > 1) return; // 双击只算一次启动，避免同一目标被拉起两次
         var vm = HitTile(e.OriginalSource, out var lbi);
         if (vm == null) return;
         if (lbi != null) lbi.IsSelected = true;
@@ -1391,7 +1392,7 @@ public partial class LaunchToolView : UserControl
 
     void Tiles_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
+        if (e.Key == Key.Enter && !e.IsRepeat) // 过滤按住 Enter 的自动重复，避免连续启动
         {
             e.Handled = true;
             var target = Selected ?? (Keyboard.FocusedElement as ListBoxItem)?.DataContext as TileVm;
