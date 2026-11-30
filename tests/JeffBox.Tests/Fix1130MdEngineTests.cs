@@ -142,6 +142,41 @@ public class Fix1130MdEngineTests
     }
 
     [Fact]
+    public void Preview_LinkBaseDir_RejectsRootedUncAndParentEscape_OnlyInBaseDirClickable()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var sibling = sb.PathInData("notes2"); // 与基目录同前缀的兄弟目录：前缀比较必须带分隔符
+        Directory.CreateDirectory(docDir);
+        Directory.CreateDirectory(sibling);
+        File.WriteAllText(Path.Combine(docDir, "note.txt"), "hello");
+        File.WriteAllText(Path.Combine(sibling, "secret.txt"), "sibling");
+
+        WpfStaHost.Run(() =>
+        {
+            Theme.EnsureRegistered();
+            var host = new StackPanel();
+            // 根相对路径（Path.Combine 会丢弃基目录）、.. 越界、无协议 UNC、同名前缀兄弟目录：都越出笔记目录
+            var md = "[a](/Windows/System32/calc.exe)\n\n[b](../../../../../../../../Windows/System32/calc.exe)\n\n" +
+                     @"[c](\\127.0.0.1\nonexistent-share\a.md)" + "\n\n[d](../notes2/secret.txt)\n\n[e](note.txt)";
+            foreach (var block in MarkdownLite.Parse(md).Blocks)
+                host.Children.Add(MarkdownLite.CreateElement(block, _ => null, docDir));
+
+            var links = FindVisualChildren<TextBlock>(host)
+                .SelectMany(tb => tb.Inlines.OfType<Hyperlink>()).ToList();
+            // 只有基目录内已存在的普通文件可点击
+            var link = Assert.Single(links);
+            Assert.Equal(new Uri(Path.Combine(docDir, "note.txt"), UriKind.Absolute), link.NavigateUri);
+
+            var allText = string.Join("\n", FindVisualChildren<TextBlock>(host).Select(GetText));
+            Assert.Contains("[a](/Windows/System32/calc.exe)", allText);
+            Assert.Contains("](../../../../../../../../Windows/System32/calc.exe)", allText);
+            Assert.Contains(@"[c](\\127.0.0.1\nonexistent-share\a.md)", allText);
+            Assert.Contains("[d](../notes2/secret.txt)", allText);
+        });
+    }
+
+    [Fact]
     public void Export_HtmlHref_RejectsControlCharObfuscatedSchemes()
     {
         var md = "[点此查看](java\tscript:alert(1))\n\n[cr](java\rscript:x)\n\n[ok](https://example.com)";

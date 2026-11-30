@@ -736,10 +736,10 @@ public static partial class MarkdownLite
     }
 
     /// <summary>
-    /// 预览链接安全白名单（供纯文本提取等无基目录场景使用的口径）：
-    /// 绝对 URI 仅放行 http / https / mailto；相对链接按不可点击处理。
+    /// 预览链接安全白名单（供纯文本提取等场景使用；传入与渲染相同的基目录以保证口径一致）：
+    /// 绝对 URI 仅放行 http / https / mailto；无基目录时相对链接按不可点击处理。
     /// </summary>
-    static bool IsSafeUri(string raw) => TryGetSafeNavigateUri(raw, null, out _);
+    static bool IsSafeUri(string raw, string? linkBaseDir = null) => TryGetSafeNavigateUri(raw, linkBaseDir, out _);
 
     /// <summary>
     /// 判定预览链接是否允许导航，并给出导航目标：
@@ -747,9 +747,9 @@ public static partial class MarkdownLite
     ///    借控制字符绕过 scheme 白名单（下游解析/浏览器会剥离这些字符还原出危险协议）；
     /// 2) 绝对 URI 仅放行 http / https / mailto，file 等字面量协议一律拒绝；
     /// 3) 相对链接不再交给 ShellExecute（其会按 App Paths/PATH/进程 CWD 解析目标，可被用来拉起任意程序）：
-    ///    仅当 linkBaseDir 非空且组合出的绝对路径是已存在的普通文件时，才生成 file 绝对 URI 允许导航，
-    ///    否则降级为纯文本。基目录由宿主视图经 LinkBaseDir 附加属性提供，调用方（如待办详情）不设置则为 null。
-    /// 注意：StripInlineSyntax/GetBlockPlainText 走基目录为 null 的口径，相对链接按原文保留。
+    ///    仅当 linkBaseDir 非空、目标是纯相对路径、规范化后仍位于基目录之下、且是已存在的普通文件时，
+    ///    才生成 file 绝对 URI 允许导航，否则降级为纯文本。基目录由宿主视图经 LinkBaseDir 附加属性提供，
+    ///    调用方（如待办详情）不设置则为 null。StripInlineSyntax/GetBlockPlainText 传入同一基目录即为同一口径。
     /// </summary>
     static bool TryGetSafeNavigateUri(string raw, string? linkBaseDir, out Uri uri)
     {
@@ -773,9 +773,18 @@ public static partial class MarkdownLite
                 return false;
             }
 
-            // 相对链接：相对基目录解析，且必须是已存在的普通文件才允许导航
+            // 相对链接：相对基目录解析，且必须落在基目录之内、是已存在的普通文件才允许导航
             if (string.IsNullOrWhiteSpace(linkBaseDir)) return false;
+            // 根相对（/Windows/...）、盘符 / UNC（\\host\share\...）路径会让 Path.Combine 丢弃基目录、越出笔记目录：
+            // 在任何 File.Exists（UNC 可能卡 UI 线程几十秒）之前直接拒绝
+            if (raw[0] == '/' || raw[0] == '\\' || Path.IsPathRooted(raw)) return false;
             var full = Path.GetFullPath(Path.Combine(linkBaseDir, raw));
+            var baseFull = Path.GetFullPath(linkBaseDir);
+            var basePrefix = baseFull.EndsWith(Path.DirectorySeparatorChar)
+                ? baseFull
+                : baseFull + Path.DirectorySeparatorChar;
+            // 规范化后必须位于基目录之下（带分隔符，兄弟目录 notes2 不算在 notes 之下）；.. 越界在此被挡住
+            if (!full.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase)) return false;
             if (!File.Exists(full)) return false;
             uri = new Uri(full, UriKind.Absolute);
             return true;
