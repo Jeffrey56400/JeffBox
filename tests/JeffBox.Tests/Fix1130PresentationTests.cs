@@ -306,9 +306,10 @@ public class Fix1130PresentationTests
             Assert.NotEqual(generic, badMeta);
             Assert.NotEqual(http, badMeta);
 
-            // 网络异常消息原文必须透传给用户
+            // 网络异常消息原文必须透传给用户（末尾句号由格式串自带的「。」承担，不再重复嵌入）
             var netErr = Assert.IsType<string>(method.Invoke(null, ["No such host is known."]));
-            Assert.Contains("No such host is known.", netErr);
+            Assert.Contains("No such host is known", netErr);
+            Assert.DoesNotContain("known.。", netErr);
             Assert.NotEqual(generic, netErr);
 
             // 无具体原因时退回通用文案
@@ -320,6 +321,43 @@ public class Fix1130PresentationTests
             var httpEn = Assert.IsType<string>(method.Invoke(null, ["HTTP 403"]));
             Assert.Contains("403", httpEn);
             Assert.NotEqual(Loc.Get("Shell.UpdateFailed"), httpEn);
+        }
+        finally
+        {
+            Loc.Init(prev);
+        }
+    }
+
+    [Fact]
+    public void UpdateFailureDescription_MessageEndingWithPeriod_HasNoDoublePunctuation()
+    {
+        var prev = Loc.Lang;
+        try
+        {
+            var method = typeof(TodoApp.MainWindow).GetMethod("DescribeUpdateFailure",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+
+            // .NET 异常消息几乎都以句号结尾：代入带句号的格式串后不得出现「.。」/「..」/「。。」
+            var endings = new[] { "A task was canceled.", "No such host is known.", "连接超时。", "Request timed out.. " };
+            foreach (var lang in new[] { "zh", "en" })
+            {
+                Loc.Init(lang);
+                var prefix = Loc.Get("Shell.UpdateFailedDetailFmt").Split("{0}")[0];
+                foreach (var msg in endings)
+                {
+                    var text = Assert.IsType<string>(method.Invoke(null, [msg]));
+                    Assert.StartsWith(prefix, text); // 仍是「检查更新失败：…」/「Update check failed: …」
+                    Assert.DoesNotContain(".。", text);
+                    Assert.DoesNotContain("。。", text);
+                    Assert.DoesNotContain("..", text);
+                    Assert.DoesNotContain("。.", text);
+                    Assert.Contains(msg.Trim().TrimEnd('.', '。'), text); // 异常原文（去掉末尾句号）仍然透传
+                }
+            }
+
+            // 只剩标点的异常消息没有信息量：退回通用文案
+            Loc.Init("zh");
+            Assert.Equal(Loc.Get("Shell.UpdateFailed"), Assert.IsType<string>(method.Invoke(null, [". 。"])));
         }
         finally
         {

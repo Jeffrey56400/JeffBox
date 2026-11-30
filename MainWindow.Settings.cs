@@ -339,7 +339,12 @@ public partial class MainWindow
             return Loc.F("Shell.UpdateHttpStatusFmt", errorMessage);
         if (errorMessage == "Invalid release metadata")
             return Loc.Get("Shell.UpdateBadMetadata");
-        return Loc.F("Shell.UpdateFailedDetailFmt", errorMessage);
+        // .NET 异常消息几乎都以句号结尾（"A task was canceled." / "连接超时。"）：
+        // 去掉末尾句号再代入自带句号的格式串，避免拼出「.。」/「..」；只剩标点时退回通用文案
+        var detail = errorMessage.TrimEnd('.', '。', ' ', '\t', '\r', '\n');
+        if (detail.Length == 0)
+            return Loc.Get("Shell.UpdateFailed");
+        return Loc.F("Shell.UpdateFailedDetailFmt", detail);
     }
 
     async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
