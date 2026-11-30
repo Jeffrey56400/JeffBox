@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using TodoApp.Services;
 using TodoApp.Views;
@@ -154,6 +155,20 @@ public class Fix1130LauncherTests
         target.RaiseEvent(args);
     }
 
+    static List<string> CollectTexts(DependencyObject root)
+    {
+        var result = new List<string>();
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is TextBlock tb && !string.IsNullOrEmpty(tb.Text))
+                result.Add(tb.Text);
+            result.AddRange(CollectTexts(child));
+        }
+        return result;
+    }
+
     // ---------- 修复项 1：磁贴拖拽状态机残留 _dragTile/_potentialDrag ----------
 
     [Fact]
@@ -211,6 +226,53 @@ public class Fix1130LauncherTests
                 CloseHostWindow(win);
             }
             return Task.CompletedTask;
+        });
+    }
+
+    // ---------- 修复项 2：启动失败弹窗正文错用「导入失败」文案 ----------
+
+    [Fact]
+    public async Task LaunchToolView_LaunchFailureDialog_UsesDedicatedBodyNotImportFailed()
+    {
+        using var scope = new LauncherUiScope();
+        const string missingPath = @"C:\__missing_jeffbox_test_9__.exe";
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "Missing", Path = missingPath }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(async () =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var vm = (LaunchToolView.TileVm)tiles.Items[0];
+
+                var task = view.LaunchCoreAsync(vm, keepOpen: false);
+                PumpUntil(() => ThemeDialog.IsOpen);
+
+                var texts = CollectTexts(win);
+                Assert.Contains(Loc.F("Launcher.LaunchFailedBody", missingPath), texts);
+                Assert.DoesNotContain(Loc.Get("ImportFailed"), texts);
+
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+                Assert.False(await task);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
         });
     }
 }

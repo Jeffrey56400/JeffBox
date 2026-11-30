@@ -1442,7 +1442,7 @@ public partial class LaunchToolView : UserControl
         catch (Exception ex)
         {
             AppLog.Error("LaunchToolView.Launch", ex);
-            await WarnAsync(Loc.Get("ImportFailed") + " · " + vm.Item.Path, Loc.Get("Launcher.LaunchFailedTitle"));
+            await WarnAsync(Loc.F("Launcher.LaunchFailedBody", vm.Item.Path), Loc.Get("Launcher.LaunchFailedTitle"));
             return false;
         }
     }

@@ -17,6 +17,7 @@ public sealed partial class Loc
         new("Launcher.InvalidTarget", ("目标无效或不存在：{0}", "Invalid or missing target: {0}")),
         new("Launcher.InvalidWorkDir", ("工作目录不存在：{0}", "Working directory not found: {0}")),
         new("Launcher.LaunchFailedTitle", ("启动失败", "Launch failed")),
+        new("Launcher.LaunchFailedBody", ("无法启动目标：{0}", "Could not launch target: {0}")),
         new("Launcher.DataCorruptTitle", ("快捷启动数据读取失败", "Failed to read launcher data")),
         new("Launcher.DataCorruptHint", ("tools.json 已损坏，原文件已备份为 .corrupt-*，本次改动不会写盘，避免覆盖你的数据", "tools.json is corrupt; a .corrupt-* backup was kept and writing is disabled this session to protect your data")),
         new("Launcher.ReadOnlyBanner", ("tools.json 已损坏并开启只读保护（已备份为 .corrupt-*），本次改动不会写盘", "tools.json is corrupt — read-only protection active (.corrupt-* backup kept)")),
