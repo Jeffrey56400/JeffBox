@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
 using TodoApp.Services;
 
 namespace JeffBox.Tests;
@@ -229,7 +230,7 @@ public class Fix1130MdServicesTests
     // ---------- 修复项 4：目录枚举跳过 ReparsePoint（junction/symlink） ----------
 
     [Fact]
-    public void FolderIndex_SkipsJunctionDirs_InsteadOfIndexingThroughThem()
+    public async Task FolderIndex_SkipsJunctionDirs_InsteadOfIndexingThroughThem()
     {
         using var sb = new SandboxScope();
         var root = sb.PathInData("notes");
@@ -244,13 +245,13 @@ public class Fix1130MdServicesTests
         CreateJunction(Path.Combine(sub, "linked"), elsewhere);
 
         var index = new MdFolderIndex();
-        Assert.Equal(1, index.BuildOrRefreshAsync(root).GetAwaiter().GetResult());
+        Assert.Equal(1, await index.BuildOrRefreshAsync(root));
         Assert.Single(index.Search("root doc visible"));
         Assert.Empty(index.Search("outside doc"));
     }
 
     [Fact]
-    public void FolderIndex_CyclicJunction_CannotLoopEnumerationForever()
+    public async Task FolderIndex_CyclicJunction_CannotLoopEnumerationForever()
     {
         using var sb = new SandboxScope();
         var root = sb.PathInData("notes");
@@ -263,7 +264,8 @@ public class Fix1130MdServicesTests
 
         var index = new MdFolderIndex();
         var task = index.BuildOrRefreshAsync(root);
-        Assert.True(task.Wait(TimeSpan.FromSeconds(30)), "目录枚举未能终止（环状 junction 被跟随）");
+        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(30)));
+        Assert.True(completed == task, "目录枚举未能终止（环状 junction 被跟随）");
         Assert.Equal(1, index.DocumentCount);
         Assert.Single(index.Search("cycle guard"));
     }
@@ -281,5 +283,56 @@ public class Fix1130MdServicesTests
         using var p = Process.Start(psi)!;
         p.WaitForExit(15000);
         Assert.True(Directory.Exists(linkPath), $"junction 创建失败: {linkPath} -> {targetPath}");
+    }
+
+    // ---------- 修复项 5：剪贴板声称有图但取不到位图时放行默认粘贴 ----------
+
+    [Fact]
+    public void Clipboard_ClaimsImageButUnobtainable_AllowsDefaultPaste()
+    {
+        using var sb = new SandboxScope();
+        var draftAssets = Path.Combine(sb.PathInData("md-drafts"), "assets");
+
+        var relPaths = new List<string>();
+        var blank = true;
+        WpfStaHost.Run(() =>
+        {
+            try
+            {
+                Clipboard.SetDataObject(new BrokenImageClipboardData());
+                WpfStaHost.Pump();
+                var result = MdClipboard.TryPasteImages(null, draftAssets, out var paths, out var blankDetected);
+                relPaths = paths;
+                blank = blankDetected;
+                Assert.False(result, "取不到位图时应放行默认粘贴而不是吞掉粘贴");
+            }
+            finally
+            {
+                try { Clipboard.Clear(); } catch { }
+            }
+        });
+        Assert.Empty(relPaths);
+        Assert.False(blank);
+        Assert.False(Directory.Exists(draftAssets) && Directory.EnumerateFiles(draftAssets).Any());
+    }
+
+    /// <summary>模拟某些应用向剪贴板注册了 image 格式但数据取不出来的剪贴板（GetImage 取不到位图）。</summary>
+    private sealed class BrokenImageClipboardData : System.Windows.IDataObject
+    {
+        public object? GetData(string format) => GetData(format, autoConvert: true);
+        public object? GetData(Type format) => null;
+        public object? GetData(string format, bool autoConvert) =>
+            format == DataFormats.Bitmap
+                ? throw new InvalidOperationException("模拟剪贴板位图数据取不出来")
+                : null;
+        public bool GetDataPresent(Type format) => false;
+        public bool GetDataPresent(string format) => GetDataPresent(format, autoConvert: true);
+        public bool GetDataPresent(string format, bool autoConvert) => format == DataFormats.Bitmap;
+        public string[] GetFormats() => GetFormats(autoConvert: false);
+        public string[] GetFormats(bool autoConvert) => [DataFormats.Bitmap];
+        public void SetData(object data) => throw new NotSupportedException();
+        public void SetData(string format, object data) => throw new NotSupportedException();
+        public void SetData(Type format, object data) => throw new NotSupportedException();
+        public void SetData(string format, object data, bool autoConvert) => throw new NotSupportedException();
     }
 }

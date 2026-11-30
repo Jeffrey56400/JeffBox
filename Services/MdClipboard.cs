@@ -89,7 +89,15 @@ public static class MdClipboard
         // 3) 位图（Win+Shift+S 等截图工具）：处理假透明 DIB 并合成白底
         if (Clipboard.ContainsImage())
         {
-            var bmp = Clipboard.GetImage();
+            BitmapSource? bmp = null;
+            try
+            {
+                bmp = Clipboard.GetImage();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MdClipboardImage", "Failed to get clipboard image", ex);
+            }
             if (bmp != null)
             {
                 var assetsDir = GetAssetsDir(docFilePath, draftAssetsDir);
@@ -98,7 +106,8 @@ public static class MdClipboard
                 if (rel != null) relativePaths.Add(rel);
                 return true;
             }
-            return true;
+            // 剪贴板声称有图片但取不到位图：放行默认粘贴，避免取消粘贴后无任何内容插入
+            return false;
         }
 
         return false;
