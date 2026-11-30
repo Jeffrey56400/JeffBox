@@ -1,0 +1,170 @@
+using System.Collections.ObjectModel;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using TodoApp;
+using TodoApp.Models;
+using TodoApp.Services;
+using TodoApp.Views;
+using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
+using ComboBox = System.Windows.Controls.ComboBox;
+using TextBox = System.Windows.Controls.TextBox;
+
+namespace JeffBox.Tests;
+
+/// <summary>
+/// 发布前审计（20261130）第三轮待办核心逻辑的回归测试。
+/// 沿用 TodoInteractionTests 的写法：WpfStaHost.Run + Pump、SandboxScope 隔离、反射调用私有成员。
+/// </summary>
+public class Fix1130TodoTests
+{
+    static readonly byte[] MinimalPng = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+    static MainWindow CreateShownTodoWindow()
+    {
+        var win = new MainWindow
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000,
+            Top = -20000,
+        };
+        Application.Current.MainWindow = win;
+        win.Show();
+        WpfStaHost.Pump();
+        return win;
+    }
+
+    static void CleanupWindow(MainWindow win)
+    {
+        while (ThemeDialog.TryHandleEscape()) { }
+        SetField(win, "_suppressSaveOnClose", true);
+        SetField(win, "_forceExit", true);
+        SetField(win, "_mdCloseConfirmed", true);
+        win.StopTodoTimers();
+        if (win.IsLoaded)
+            win.Close();
+        TodoStorage.ResetForTests();
+        AppSettings.ResetCurrentForTests();
+        WpfStaHost.Pump();
+    }
+
+    static T GetField<T>(object target, string name)
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return (T)f.GetValue(target)!;
+    }
+
+    static T? GetFieldOrNull<T>(object target, string name) where T : class
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return f.GetValue(target) as T;
+    }
+
+    static void SetField(object target, string name, object? value)
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        f.SetValue(target, value);
+    }
+
+    static object? Invoke(object target, string method, params object?[] args)
+    {
+        var m = target.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return m.Invoke(target, args);
+    }
+
+    static ObservableCollection<TodoViewModel> AllOf(MainWindow win) =>
+        GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+
+    static ObservableCollection<TodoViewModel> ViewOf(MainWindow win) =>
+        GetField<ObservableCollection<TodoViewModel>>(win, "_view");
+
+    static void AddTask(MainWindow win, TodoViewModel vm)
+    {
+        Invoke(win, "Attach", vm);
+        AllOf(win).Add(vm);
+    }
+
+    static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T typed) yield return typed;
+            foreach (var nested in FindVisualChildren<T>(child))
+                yield return nested;
+        }
+    }
+
+    // ---------- 修复项 1：创建卡时/分下拉的数据源 ----------
+
+    [Fact]
+    public void NewCard_TimeCombos_ArePopulatedAndDefaultToNineOClock()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var hourCombo = (ComboBox)win.FindName("NewHourCombo");
+                var minCombo = (ComboBox)win.FindName("NewMinCombo");
+
+                Assert.Equal(24, hourCombo.Items.Count);
+                Assert.Equal(12, minCombo.Items.Count);
+                Assert.Equal(9, hourCombo.SelectedIndex);
+                Assert.Equal("09", hourCombo.SelectedItem);
+                Assert.Equal(0, minCombo.SelectedIndex);
+                Assert.Equal("00", minCombo.SelectedItem);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void AddTodo_UsesTimeChosenInNewCardCombos_AndResetsToNineOClock()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var hourCombo = (ComboBox)win.FindName("NewHourCombo");
+                var minCombo = (ComboBox)win.FindName("NewMinCombo");
+                var newDatePicker = (DateField)win.FindName("NewDatePicker");
+                var inputBox = (TextBox)win.FindName("InputBox");
+                var addBtn = (Button)win.FindName("AddBtn");
+
+                newDatePicker.SelectedDate = new DateTime(2026, 12, 24);
+                hourCombo.SelectedIndex = 14; // 14
+                minCombo.SelectedIndex = 7;    // 35
+                inputBox.Text = "Dentist appointment";
+
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var created = Assert.Single(AllOf(win));
+                Assert.Equal(new DateTime(2026, 12, 24, 14, 35, 0), created.DueAt);
+
+                // 创建卡复位后仍默认 09:00，而不是空选中
+                Assert.Equal(9, hourCombo.SelectedIndex);
+                Assert.Equal(0, minCombo.SelectedIndex);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+}

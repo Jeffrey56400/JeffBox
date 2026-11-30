@@ -89,8 +89,10 @@ public partial class MainWindow
 
     void InitTodoInputsAndTimers()
     {
-        NewHourCombo.ItemsSource = HourCombo.ItemsSource;
-        NewMinCombo.ItemsSource = MinCombo.ItemsSource;
+        // 直接赋数据源，不从 HourCombo/MinCombo 拷贝：它们的数据源在 InitDetail 里才赋值（此处还是 null），
+        // 且 MinCombo 的数据源会被 SetMinuteCombo 整体替换
+        NewHourCombo.ItemsSource = Enumerable.Range(0, 24).Select(i => $"{i:00}").ToList();
+        NewMinCombo.ItemsSource = Enumerable.Range(0, 12).Select(i => $"{i * 5:00}").ToList();
         NewHourCombo.SelectedIndex = 9;
         NewMinCombo.SelectedIndex = 0;
         NewSubList.ItemsSource = _newSubs;
