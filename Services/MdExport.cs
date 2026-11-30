@@ -224,6 +224,12 @@ public static partial class MdExport
         try
         {
             if (raw.StartsWith('#')) return true;
+            // 解析前先拒绝含控制字符（< 0x20，含 tab/CR/LF）的目标：
+            // 浏览器解析 href 前会剥离这些字符，"java\tscript:" 之类可借此还原成危险协议绕过白名单
+            foreach (var ch in raw)
+            {
+                if (ch < ' ') return false;
+            }
             var uri = new Uri(raw, UriKind.RelativeOrAbsolute);
             return !uri.IsAbsoluteUri || uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
         }

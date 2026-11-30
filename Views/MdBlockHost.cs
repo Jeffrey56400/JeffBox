@@ -44,7 +44,24 @@ public sealed class MdBlockHost : ContentControl
         if (resolver == null) return;
 
         _renderedBlock = block;
-        Content = MarkdownLite.CreateElement(block, resolver);
+        // 链接基目录每次渲染都重新读取：宿主视图切换文档时会更新该附加属性
+        Content = MarkdownLite.CreateElement(block, resolver, FindLinkBaseDir());
+    }
+
+    /// <summary>
+    /// 读取宿主 ItemsControl（即持有 image resolver 的那个）上的 MarkdownLite.LinkBaseDir 附加属性
+    /// （当前文档所在目录）。未设置时返回 null，相对链接随之降级为纯文本。
+    /// </summary>
+    string? FindLinkBaseDir()
+    {
+        DependencyObject? cur = this;
+        while (cur != null)
+        {
+            if (cur is ItemsControl ic && ic.Tag is Func<string, string?>)
+                return ic.GetValue(MarkdownLite.LinkBaseDirProperty) as string;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
     }
 
     Func<string, string?>? ResolveHostResolver()

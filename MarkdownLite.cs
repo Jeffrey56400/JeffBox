@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -116,6 +117,15 @@ public static partial class MarkdownLite
     static readonly CornerRadius RadiusQuote = new(0, 6, 6, 0);
 
     static ControlTemplate? _codeScrollTemplate;
+
+    /// <summary>
+    /// 附加属性：预览宿主列表设置的链接基目录（当前文档所在目录，如 MdToolView 在 PreviewList 上设置）。
+    /// 相对链接仅在该目录下组合出的绝对路径是已存在的普通文件时才会成为可点击链接；
+    /// 未设置时相对链接一律降级为纯文本（不交给 ShellExecute 按 PATH/进程 CWD 解析）。
+    /// 待办详情等其它 MarkdownLite.Render 调用方不设置该属性，基目录为 null。
+    /// </summary>
+    public static readonly DependencyProperty LinkBaseDirProperty = DependencyProperty.RegisterAttached(
+        "LinkBaseDir", typeof(string), typeof(MarkdownLite), new PropertyMetadata(null));
 
     [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\*[^*\s][^*\n]*\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
     private static partial Regex InlineToken();
@@ -577,7 +587,7 @@ public static partial class MarkdownLite
             yield return CreateElement(block, imageResolver);
     }
 
-    public static FrameworkElement CreateElement(MdBlock block, Func<string, string?> imageResolver)
+    public static FrameworkElement CreateElement(MdBlock block, Func<string, string?> imageResolver, string? linkBaseDir = null)
     {
         switch (block.Kind)
         {
@@ -593,14 +603,14 @@ public static partial class MarkdownLite
             case MdBlockKind.Heading:
             {
                 var size = block.IntParam switch { 4 => 13.0, 3 => 13.5, 2 => 14.5, _ => 16.5 };
-                return MakeHeading(block.Text, size, block.IntParam);
+                return MakeHeading(block.Text, size, block.IntParam, linkBaseDir);
             }
 
             case MdBlockKind.Quote:
-                return MakeQuote(block.Text);
+                return MakeQuote(block.Text, linkBaseDir);
 
             case MdBlockKind.Footnote:
-                return MakeFootnote(block.Extra, block.Text);
+                return MakeFootnote(block.Extra, block.Text, linkBaseDir);
 
             case MdBlockKind.MathBlock:
                 return MakeMathBlock(block.Text);
@@ -609,21 +619,21 @@ public static partial class MarkdownLite
                 return MakeImage(block.Extra, block.Text, imageResolver);
 
             case MdBlockKind.Task:
-                return MakeTask(block.Text, block.IntParam != 0);
+                return MakeTask(block.Text, block.IntParam != 0, linkBaseDir);
 
             case MdBlockKind.UnorderedList:
             {
                 int depth = block.IntParam;
                 var glyph = depth % 3 == 0 ? "\u2022" : depth % 3 == 1 ? "\u25E6" : "\u25AA";
                 var tb = MakeText(glyph + "  " + block.Text, depth == 0 ? 12.5 : 12,
-                    FontWeights.Normal, "TextBody");
+                    FontWeights.Normal, "TextBody", linkBaseDir);
                 tb.Margin = new Thickness(2 + depth * 16, 1, 0, 1);
                 return tb;
             }
 
             case MdBlockKind.OrderedList:
             {
-                var tb = MakeText(block.Extra + ".  " + block.Text, 12.5, FontWeights.Normal, "TextBody");
+                var tb = MakeText(block.Extra + ".  " + block.Text, 12.5, FontWeights.Normal, "TextBody", linkBaseDir);
                 tb.Margin = MarginOrdered;
                 return tb;
             }
@@ -632,10 +642,10 @@ public static partial class MarkdownLite
                 return MakeCode(block.Text);
 
             case MdBlockKind.Table:
-                return MakeTable(block);
+                return MakeTable(block, linkBaseDir);
 
             default:
-                return MakeText(block.Text, 12.5, FontWeights.Normal, "TextBody");
+                return MakeText(block.Text, 12.5, FontWeights.Normal, "TextBody", linkBaseDir);
         }
     }
 
@@ -693,22 +703,58 @@ public static partial class MarkdownLite
         return sb.ToString();
     }
 
-    static bool IsSafeUri(string raw)
+    /// <summary>
+    /// 预览链接安全白名单（供纯文本提取等无基目录场景使用的口径）：
+    /// 绝对 URI 仅放行 http / https / mailto；相对链接按不可点击处理。
+    /// </summary>
+    static bool IsSafeUri(string raw) => TryGetSafeNavigateUri(raw, null, out _);
+
+    /// <summary>
+    /// 判定预览链接是否允许导航，并给出导航目标：
+    /// 1) 解析前先拒绝含控制字符（&lt; 0x20，含 tab/CR/LF）的目标，防止 "java\tscript:" 之类
+    ///    借控制字符绕过 scheme 白名单（下游解析/浏览器会剥离这些字符还原出危险协议）；
+    /// 2) 绝对 URI 仅放行 http / https / mailto，file 等字面量协议一律拒绝；
+    /// 3) 相对链接不再交给 ShellExecute（其会按 App Paths/PATH/进程 CWD 解析目标，可被用来拉起任意程序）：
+    ///    仅当 linkBaseDir 非空且组合出的绝对路径是已存在的普通文件时，才生成 file 绝对 URI 允许导航，
+    ///    否则降级为纯文本。基目录由宿主视图经 LinkBaseDir 附加属性提供，调用方（如待办详情）不设置则为 null。
+    /// 注意：StripInlineSyntax/GetBlockPlainText 走基目录为 null 的口径，相对链接按原文保留。
+    /// </summary>
+    static bool TryGetSafeNavigateUri(string raw, string? linkBaseDir, out Uri uri)
     {
+        uri = null!;
+        if (string.IsNullOrEmpty(raw)) return false;
+        foreach (var ch in raw)
+        {
+            if (ch < ' ') return false; // 控制字符（tab/CR/LF 及其它 <0x20）先拒绝再解析
+        }
         try
         {
-            var uri = new Uri(raw, UriKind.RelativeOrAbsolute);
-            return !uri.IsAbsoluteUri ||
-                   uri.Scheme == Uri.UriSchemeHttp ||
-                   uri.Scheme == Uri.UriSchemeHttps;
+            var parsed = new Uri(raw, UriKind.RelativeOrAbsolute);
+            if (parsed.IsAbsoluteUri)
+            {
+                if (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps ||
+                    parsed.Scheme == Uri.UriSchemeMailto)
+                {
+                    uri = parsed;
+                    return true;
+                }
+                return false;
+            }
+
+            // 相对链接：相对基目录解析，且必须是已存在的普通文件才允许导航
+            if (string.IsNullOrWhiteSpace(linkBaseDir)) return false;
+            var full = Path.GetFullPath(Path.Combine(linkBaseDir, raw));
+            if (!File.Exists(full)) return false;
+            uri = new Uri(full, UriKind.Absolute);
+            return true;
         }
-        catch (UriFormatException)
+        catch (Exception ex) when (ex is UriFormatException or ArgumentException or NotSupportedException)
         {
             return false;
         }
     }
 
-    static Grid MakeTable(MdBlock block)
+    static Grid MakeTable(MdBlock block, string? linkBaseDir = null)
     {
         var rows = block.TableRows ?? Array.Empty<MdTableRow>();
         var cols = Math.Max(1, block.IntParam);
@@ -726,7 +772,7 @@ public static partial class MarkdownLite
                     Padding = PaddingTableCell,
                     Child = MakeText(c < row.Cells.Count ? row.Cells[c] : "", 12,
                         row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal,
-                        row.IsHeader ? "TextMain" : "TextBody"),
+                        row.IsHeader ? "TextMain" : "TextBody", linkBaseDir),
                 };
                 cell.SetResourceReference(Border.BorderBrushProperty, "Line");
                 if (row.IsHeader)
@@ -739,7 +785,7 @@ public static partial class MarkdownLite
         return grid;
     }
 
-    static FrameworkElement MakeFootnote(string label, string text)
+    static FrameworkElement MakeFootnote(string label, string text, string? linkBaseDir = null)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = MarginFootnote };
         var fnLabel = new TextBlock
@@ -751,7 +797,7 @@ public static partial class MarkdownLite
         };
         fnLabel.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
         sp.Children.Add(fnLabel);
-        sp.Children.Add(MakeText(text, 11.5, FontWeights.Normal, "TextSub"));
+        sp.Children.Add(MakeText(text, 11.5, FontWeights.Normal, "TextSub", linkBaseDir));
         return sp;
     }
 
@@ -790,9 +836,9 @@ public static partial class MarkdownLite
         return bd;
     }
 
-    static FrameworkElement MakeQuote(string text)
+    static FrameworkElement MakeQuote(string text, string? linkBaseDir = null)
     {
-        var tb = MakeText(text.Length == 0 ? " " : text, 12.5, FontWeights.Normal, "TextSub");
+        var tb = MakeText(text.Length == 0 ? " " : text, 12.5, FontWeights.Normal, "TextSub", linkBaseDir);
         var bd = new Border
         {
             BorderThickness = QuoteBorderThickness,
@@ -806,7 +852,7 @@ public static partial class MarkdownLite
         return bd;
     }
 
-    static FrameworkElement MakeTask(string text, bool done)
+    static FrameworkElement MakeTask(string text, bool done, string? linkBaseDir = null)
     {
         var box = new Border
         {
@@ -831,7 +877,7 @@ public static partial class MarkdownLite
             check.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
             box.Child = check;
         }
-        var label = MakeText(text, 12.5, FontWeights.Normal, done ? "TextFaint" : "TextBody");
+        var label = MakeText(text, 12.5, FontWeights.Normal, done ? "TextFaint" : "TextBody", linkBaseDir);
         if (done)
             label.TextDecorations = TextDecorations.Strikethrough;
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = MarginTask };
@@ -841,14 +887,14 @@ public static partial class MarkdownLite
     }
 
     /// <summary>标题块：Tag 记层级（int），笔记工具的大纲侧栏靠它识别与跳转</summary>
-    static TextBlock MakeHeading(string text, double size, int level)
+    static TextBlock MakeHeading(string text, double size, int level, string? linkBaseDir = null)
     {
-        var tb = MakeText(text, size, FontWeights.SemiBold, "TextMain");
+        var tb = MakeText(text, size, FontWeights.SemiBold, "TextMain", linkBaseDir);
         tb.Tag = level;
         return tb;
     }
 
-    static TextBlock MakeText(string text, double size, FontWeight weight, string brushKey)
+    static TextBlock MakeText(string text, double size, FontWeight weight, string brushKey, string? linkBaseDir = null)
     {
         var tb = new TextBlock
         {
@@ -858,7 +904,7 @@ public static partial class MarkdownLite
             Margin = MarginText,
         };
         tb.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
-        FillInlines(tb, text);
+        FillInlines(tb, text, linkBaseDir);
         return tb;
     }
 
@@ -935,7 +981,7 @@ public static partial class MarkdownLite
             run.Background = Theme.Current == Theme.Dark ? HighlightDark : HighlightLight;
     }
 
-    static void FillInlines(TextBlock tb, string text)
+    static void FillInlines(TextBlock tb, string text, string? linkBaseDir = null)
     {
         var pos = 0;
         foreach (Match m in InlineToken().Matches(text))
@@ -990,26 +1036,18 @@ public static partial class MarkdownLite
             {
                 var inner = LinkToken().Match(tok);
                 Inline? linkInline = null;
-                if (inner.Success)
+                // 白名单见 TryGetSafeNavigateUri：仅绝对的 http/https/mailto，
+                // 或基目录下已存在的普通文件（生成 file 绝对 URI）；其余一律降级为纯文本
+                if (inner.Success && TryGetSafeNavigateUri(inner.Groups[2].Value, linkBaseDir, out var uri))
                 {
-                    try
+                    var link = new Hyperlink(new Run(inner.Groups[1].Value)) { NavigateUri = uri };
+                    link.SetResourceReference(TextElement.ForegroundProperty, "Accent");
+                    link.RequestNavigate += (_, e) =>
                     {
-                        var uri = new Uri(inner.Groups[2].Value, UriKind.RelativeOrAbsolute);
-                        // 只允许 http/https，防 file:/javascript: 等协议被拉起
-                        if (!uri.IsAbsoluteUri ||
-                            uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-                        {
-                            var link = new Hyperlink(new Run(inner.Groups[1].Value)) { NavigateUri = uri };
-                            link.SetResourceReference(TextElement.ForegroundProperty, "Accent");
-                            link.RequestNavigate += (_, e) =>
-                            {
-                                try { Process.Start(new ProcessStartInfo(e.Uri.ToString()) { UseShellExecute = true }); }
-                                catch (Exception ex) { AppLog.Warn("MarkdownOpenLink", $"Failed to open link {e.Uri}", ex); }
-                            };
-                            linkInline = link;
-                        }
-                    }
-                    catch (UriFormatException) { }
+                        try { Process.Start(new ProcessStartInfo(e.Uri.ToString()) { UseShellExecute = true }); }
+                        catch (Exception ex) { AppLog.Warn("MarkdownOpenLink", $"Failed to open link {e.Uri}", ex); }
+                    };
+                    linkInline = link;
                 }
 
                 if (linkInline != null)
