@@ -132,6 +132,10 @@ public partial class MainWindow
             var detail = Loc.Get("ImportFailed") + " · " + zipPath;
             if (!string.IsNullOrEmpty(preimportCopy))
                 detail += "\n" + Loc.F("Shell.BackupPreimportKeptFmt", preimportCopy);
+            // 回滚不完整：把隔离目录位置与滞留清单告诉用户（原文件还在那里，不要删）
+            if (ex is ImportRollbackIncompleteException incomplete)
+                detail += "\n" + Loc.F("Backup.RollbackIncompleteFmt", incomplete.QuarantineRoot,
+                    string.Join("\n", incomplete.Stranded.Select(s => s.Original)));
             await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), detail);
             return false;
         }

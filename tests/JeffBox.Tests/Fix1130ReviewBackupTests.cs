@@ -110,6 +110,73 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R2：回滚放回失败时不删隔离目录 ----------
+
+    [Fact]
+    public void Restore_RollbackWithUnrestorableFile_KeepsQuarantineDirectory_AndNamesItInException()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var keepPath = sb.PathInData("keep.txt");
+        File.WriteAllText(keepPath, "原文件");
+
+        var zipPath = TempZip("jb-stranded");
+        DataBackup.OnMovingStagedFile = target =>
+        {
+            if (target.EndsWith("last.txt", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("injected commit failure");
+        };
+        // 放回 keep.txt 前把它的原路径占成一个目录：File.Move 必然失败（模拟目标被占用）
+        DataBackup.OnRestoringQuarantined = original =>
+        {
+            if (string.Equals(original, keepPath, StringComparison.OrdinalIgnoreCase))
+                Directory.CreateDirectory(original);
+        };
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+                WriteEntry(z, "newdir/last.txt", "移到这个文件时注入失败");
+            }
+
+            var ex = Assert.Throws<ImportRollbackIncompleteException>(() => DataBackup.Restore(zipPath));
+
+            // 隔离目录保留，没放回的原文件仍在里面
+            Assert.StartsWith("jb-restore-", Path.GetFileName(ex.QuarantineRoot));
+            Assert.True(Directory.Exists(ex.QuarantineRoot));
+            var stranded = Assert.Single(ex.Stranded);
+            Assert.Equal(keepPath, stranded.Original);
+            Assert.Equal("原文件", File.ReadAllText(stranded.Quarantined));
+            Assert.True(File.Exists(Path.Combine(ex.QuarantineRoot, "keep.txt")));
+
+            // 异常消息带隔离目录路径与失败清单，原始异常保留为 InnerException
+            Assert.Contains(ex.QuarantineRoot, ex.Message);
+            Assert.Contains("keep.txt", ex.Message);
+            Assert.IsType<IOException>(ex.InnerException);
+
+            // 其余文件照常放回，新建的空目录清掉，暂存目录删掉
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.DoesNotContain(EmptyDirectories(sb.DataDir),
+                d => !string.Equals(d, keepPath, StringComparison.OrdinalIgnoreCase)); // keep.txt 的原路径被钩子占成了目录，不算
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+
+            // 留痕日志写在放回结束之后：被放回来的旧 crash.log 里能看到滞留记录（含隔离目录路径与清单）
+            var log = File.ReadAllText(AppLog.LogPath);
+            Assert.Contains(ex.QuarantineRoot, log);
+            Assert.Contains("keep.txt", log);
+            Assert.Contains("still in quarantine directory", log);
+        }
+        finally
+        {
+            DataBackup.OnMovingStagedFile = null;
+            DataBackup.OnRestoringQuarantined = null;
+            DeleteFileIfExists(zipPath);
+            foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"))
+                Directory.Delete(d, true);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     static string TempZip(string prefix) =>

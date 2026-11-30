@@ -9,6 +9,29 @@ namespace TodoApp.Services;
 public sealed record BackupValidationResult(bool IsValid, string? ErrorMessage = null, string? InvalidEntry = null);
 
 /// <summary>
+/// 导入失败且回滚不完整：部分原文件没能从隔离目录放回原位，隔离目录因此保留（删了它们就永久丢失）。
+/// 消息里带隔离目录路径与滞留清单，供导入失败的弹窗告诉用户文件在哪里。
+/// </summary>
+public sealed class ImportRollbackIncompleteException : InvalidOperationException
+{
+    public string QuarantineRoot { get; }
+    public IReadOnlyList<(string Original, string Quarantined)> Stranded { get; }
+
+    public ImportRollbackIncompleteException(string quarantineRoot,
+        IReadOnlyList<(string Original, string Quarantined)> stranded, Exception innerException)
+        : base(BuildMessage(quarantineRoot, stranded), innerException)
+    {
+        QuarantineRoot = quarantineRoot;
+        Stranded = stranded;
+    }
+
+    static string BuildMessage(string quarantineRoot, IReadOnlyList<(string Original, string Quarantined)> stranded) =>
+        $"Import failed and rollback was incomplete: {stranded.Count} original file(s) could not be restored " +
+        $"and are still kept in the quarantine directory {quarantineRoot}: " +
+        string.Join("; ", stranded.Select(s => $"{s.Quarantined} -> {s.Original}"));
+}
+
+/// <summary>
 /// 全量数据备份：把 %APPDATA%\JeffBox 打包成 zip（todos / tools / settings / attachments），
 /// 导入时整目录覆盖并以重启生效。zip 用系统内置 System.IO.Compression，零外部依赖。
 /// </summary>
@@ -39,6 +62,9 @@ public static class DataBackup
 
     /// <summary>测试用：在把一个暂存文件移入数据目录之前调用（参数为目标路径）。抛错时模拟提交阶段中途失败，已写入的文件会被回滚。</summary>
     internal static Action<string>? OnMovingStagedFile;
+
+    /// <summary>测试用：在把一个隔离文件放回原路径之前调用（参数为原路径）。可在这里占住目标位置制造放回失败。</summary>
+    internal static Action<string>? OnRestoringQuarantined;
 
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
     public static void Export(string zipPath)
@@ -536,15 +562,29 @@ public static class DataBackup
             MoveStagingIntoDataDir(stagingRoot, dataDir, written, createdDirs);
             committed = true;
         }
-        catch
+        catch (Exception ex)
         {
-            // 回滚：先删本次新写入的文件，再把隔离目录里的文件按原路径逐项放回（单项失败不阻断其余回滚）
-            RollbackWrittenFiles(written);
-            RestoreQuarantine(moved);
+            // 回滚：先删本次新写入的文件，再把隔离目录里的文件按原路径逐项放回（单项失败不阻断其余回滚）。
+            // 回滚期间的日志先攒着、放回全部结束后再写：crash.log 自己也在被隔离/放回之列，途中写的日志会被放回来的旧文件覆盖掉。
+            var deferredLogs = new List<Action>();
+            RollbackWrittenFiles(written, deferredLogs);
+            var stranded = RestoreQuarantine(moved, deferredLogs);
             // 提交阶段新建的目录在文件回滚后会留成空目录：按由深到浅的顺序删掉（放回后仍有内容的保留）
-            RemoveDirectoriesCreatedDuringCommit(createdDirs);
-            TryDeleteDirectory(quarantineRoot);
+            RemoveDirectoriesCreatedDuringCommit(createdDirs, deferredLogs);
             TryDeleteDirectory(stagingRoot);
+            foreach (var write in deferredLogs) write();
+
+            if (stranded.Count > 0)
+            {
+                // 有原文件没能放回：隔离目录绝不删（删了它们就永久丢失），记 Error 留痕，
+                // 并把隔离目录路径与滞留清单带进异常消息，由导入失败的弹窗告诉用户文件在哪里
+                AppLog.Error("DataBackup.Restore",
+                    $"Import rolled back with {stranded.Count} original file(s) still in quarantine directory {quarantineRoot}: " +
+                    string.Join("; ", stranded.Select(s => $"{s.Quarantined} -> {s.Original}")));
+                throw new ImportRollbackIncompleteException(quarantineRoot, stranded, ex);
+            }
+
+            TryDeleteDirectory(quarantineRoot);
             throw;
         }
 
@@ -603,8 +643,8 @@ public static class DataBackup
         }
     }
 
-    /// <summary>删掉提交阶段新建、回滚后已空的目录（由深到浅；放回后仍有内容的目录保留）。</summary>
-    static void RemoveDirectoriesCreatedDuringCommit(List<string> createdDirs)
+    /// <summary>删掉提交阶段新建、回滚后已空的目录（由深到浅；放回后仍有内容的目录保留）。日志延迟到放回结束后再写。</summary>
+    static void RemoveDirectoriesCreatedDuringCommit(List<string> createdDirs, List<Action> deferredLogs)
     {
         foreach (var dir in createdDirs.OrderByDescending(d => d.Length))
         {
@@ -615,31 +655,37 @@ public static class DataBackup
             }
             catch (Exception ex)
             {
-                AppLog.Warn("DataBackup.Restore", $"Failed removing directory created during import {dir}", ex);
+                deferredLogs.Add(() => AppLog.Warn("DataBackup.Restore", $"Failed removing directory created during import {dir}", ex));
             }
         }
     }
 
-    /// <summary>回滚本次导入新写入的文件（逐项容错：单项失败只记日志，不阻断其余回滚）。</summary>
-    static void RollbackWrittenFiles(List<string> written)
+    /// <summary>回滚本次导入新写入的文件（逐项容错：单项失败只记日志，不阻断其余回滚）。日志延迟到放回结束后再写。</summary>
+    static void RollbackWrittenFiles(List<string> written, List<Action> deferredLogs)
     {
         for (var i = written.Count - 1; i >= 0; i--)
         {
+            var path = written[i];
             try
             {
-                if (File.Exists(written[i]))
-                    File.Delete(written[i]);
+                if (File.Exists(path))
+                    File.Delete(path);
             }
             catch (Exception ex)
             {
-                AppLog.Warn("DataBackup.Restore", $"Failed to roll back newly written file {written[i]}", ex);
+                deferredLogs.Add(() => AppLog.Warn("DataBackup.Restore", $"Failed to roll back newly written file {path}", ex));
             }
         }
     }
 
-    static void RestoreQuarantine(List<(string Original, string Quarantined)> moved)
+    /// <summary>
+    /// 把隔离目录里的文件按原路径逐项放回（单项失败不阻断其余文件回滚）。
+    /// 返回放回失败的清单：它们仍留在隔离目录里，调用方据此决定是否保留隔离目录。
+    /// </summary>
+    static List<(string Original, string Quarantined)> RestoreQuarantine(
+        List<(string Original, string Quarantined)> moved, List<Action> deferredLogs)
     {
-        // 逐项容错：单项放回失败只记日志（滞留位置在隔离目录里），不阻断其余文件回滚
+        var stranded = new List<(string Original, string Quarantined)>();
         for (var i = moved.Count - 1; i >= 0; i--)
         {
             var (original, quarantined) = moved[i];
@@ -647,13 +693,16 @@ public static class DataBackup
             {
                 if (!File.Exists(quarantined)) continue;
                 Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+                OnRestoringQuarantined?.Invoke(original);
                 File.Move(quarantined, original, overwrite: true);
             }
             catch (Exception ex)
             {
-                AppLog.Warn("DataBackup.Restore", $"Failed to restore quarantined file {quarantined} -> {original}", ex);
+                stranded.Add((original, quarantined));
+                deferredLogs.Add(() => AppLog.Warn("DataBackup.Restore", $"Failed to restore quarantined file {quarantined} -> {original}", ex));
             }
         }
+        return stranded;
     }
 
     static void TryDeleteDirectory(string path)
