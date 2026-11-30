@@ -112,7 +112,7 @@ dotnet publish TodoApp.csproj -p:PublishProfile=SelfContainedFast -o out/sc-fast
 | 直达待办 / 笔记 / 启动器 | 未绑定 | 设置中绑定：未在最前时切页并置前；已在最前但在其他页时切页；已在最前且在当前页时隐藏到托盘（同时收起设置/详情浮层） |
 | 窗口内切换工具页 | `Ctrl+1 / Ctrl+2 / Ctrl+3` 或 `Ctrl+Tab` | 在待办 / 笔记 / 启动器之间快速切换 |
 | 待办：搜索 / 新建 / 导航 / 勾选 / 详情 / 删除 | `Ctrl+F / Ctrl+N / ↑↓ / Space / Enter / Del` | |
-| 笔记：新建 / 打开 / 保存 / 编辑⇄预览 / 搜索 / 跨文档搜索 | `Ctrl+N / O / S / E / F / Shift+F` | 预览模式同样支持 `Ctrl+F` |
+| 笔记：新建 / 打开 / 保存 / 编辑⇄预览 / 搜索 / 跨文档搜索 | `Ctrl+N / O / S / E / F / Ctrl+Shift+F` | 预览模式同样支持 `Ctrl+F` |
 | 启动器：搜索 / 选择 / 启动 / 保留窗口 / 编辑 / 删除磁贴 | 直接输入 / `↑↓` / `Enter` / `Ctrl+单击` 或 `Ctrl+Enter` / `F2` / `Del` | 默认启动后自动隐藏；按住 `Ctrl` 启动可保留窗口；`Esc` 清空搜索 |
 
 ## 数据、隐私与便携模式

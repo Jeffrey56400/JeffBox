@@ -110,7 +110,7 @@ Requires .NET SDK 9.0+, Windows 10 1809+.
 | Direct to Todo / Notes / Launcher | unbound | Set in Settings: brings window & tab to front if not in front; switches tab if on another tab; hides to tray if already in front on same tab |
 | Switch tool tabs (in window) | `Ctrl+1 / Ctrl+2 / Ctrl+3` or `Ctrl+Tab` | Switches between Todo / Notes / Launcher |
 | Todo: search / new / navigate / toggle / open / delete | `Ctrl+F / Ctrl+N / ↑↓ / Space / Enter / Del` | |
-| Notes: new / open / save / edit⇄preview / find / cross-doc search | `Ctrl+N / O / S / E / F / Shift+F` | `Ctrl+F` also works in preview mode |
+| Notes: new / open / save / edit⇄preview / find / cross-doc search | `Ctrl+N / O / S / E / F / Ctrl+Shift+F` | `Ctrl+F` also works in preview mode |
 | Launcher: search / select / launch / keep open / edit / delete | type to search / `↑↓` / `Enter` / `Ctrl+Click` or `Ctrl+Enter` / `F2` / `Del` | Single click launches & hides by default; hold `Ctrl` to keep window open; `Esc` clears search |
 
 ## Data, privacy & portable mode

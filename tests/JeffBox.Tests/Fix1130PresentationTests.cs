@@ -255,4 +255,26 @@ public class Fix1130PresentationTests
             TryDeleteTestKey(baseName);
         }
     }
+
+    // ---------- 修复项 5：README 快捷键表把跨文档搜索写成 Shift+F，实际实现是 Ctrl+Shift+F ----------
+
+    [Fact]
+    public void ReadmeShortcutTables_MatchImplementedCrossDocSearchHotkey()
+    {
+        // 实现（MdToolView.View_PreviewKeyDown）要求 Ctrl+Shift+F 才打开跨文档搜索面板
+        foreach (var file in new[] { "README.md", "README.zh-CN.md" })
+        {
+            var lines = File.ReadAllLines(Path.Combine(FindRepoRoot(), file));
+            var rows = lines
+                .Where(l => (l.Contains("cross-doc search") || l.Contains("跨文档搜索")) && l.Contains("Ctrl+N"))
+                .ToList();
+            Assert.True(rows.Count == 1, $"{file} 中应恰有一条笔记快捷键表行，实际 {rows.Count}");
+
+            var row = rows[0];
+            Assert.Contains("Ctrl+Shift+F", row);
+            // 去掉正确的 Ctrl+Shift+F 后不得再残留裸 Shift+F
+            var residual = row.Replace("Ctrl+Shift+F", "");
+            Assert.DoesNotContain("Shift+F", residual);
+        }
+    }
 }
