@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
@@ -275,6 +276,54 @@ public class Fix1130PresentationTests
             // 去掉正确的 Ctrl+Shift+F 后不得再残留裸 Shift+F
             var residual = row.Replace("Ctrl+Shift+F", "");
             Assert.DoesNotContain("Shift+F", residual);
+        }
+    }
+
+    // ---------- 修复项 6：检查更新失败的具体原因在 UI 被折叠成「无法连接 GitHub Releases」 ----------
+
+    [Fact]
+    public void UpdateFailureDescription_ShowsSpecificReason()
+    {
+        var prev = Loc.Lang;
+        try
+        {
+            // 修复前不存在该辅助方法（Failed 一律弹固定文案）
+            var method = typeof(TodoApp.MainWindow).GetMethod("DescribeUpdateFailure",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert.NotNull(method);
+
+            Loc.Init("zh");
+            var generic = Loc.Get("Shell.UpdateFailed");
+
+            // HTTP 状态码（如 GitHub API 未认证限流的 403）必须透传，而不是「无法连接」
+            var http = Assert.IsType<string>(method!.Invoke(null, ["HTTP 403"]));
+            Assert.Contains("403", http);
+            Assert.NotEqual(generic, http);
+
+            // 元数据无效要单列，不与网络问题混为一谈
+            var badMeta = Assert.IsType<string>(method.Invoke(null, ["Invalid release metadata"]));
+            Assert.False(string.IsNullOrWhiteSpace(badMeta));
+            Assert.NotEqual(generic, badMeta);
+            Assert.NotEqual(http, badMeta);
+
+            // 网络异常消息原文必须透传给用户
+            var netErr = Assert.IsType<string>(method.Invoke(null, ["No such host is known."]));
+            Assert.Contains("No such host is known.", netErr);
+            Assert.NotEqual(generic, netErr);
+
+            // 无具体原因时退回通用文案
+            Assert.Equal(generic, Assert.IsType<string>(method.Invoke(null, [null])));
+            Assert.Equal(generic, Assert.IsType<string>(method.Invoke(null, ["  "])));
+
+            // 英文下同样成立且含义对应
+            Loc.Init("en");
+            var httpEn = Assert.IsType<string>(method.Invoke(null, ["HTTP 403"]));
+            Assert.Contains("403", httpEn);
+            Assert.NotEqual(Loc.Get("Shell.UpdateFailed"), httpEn);
+        }
+        finally
+        {
+            Loc.Init(prev);
         }
     }
 }

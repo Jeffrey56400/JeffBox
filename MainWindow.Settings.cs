@@ -329,6 +329,19 @@ public partial class MainWindow
         }
     }
 
+    // UpdateChecker 失败时已给出具体原因（HTTP 状态码 / 元数据无效 / 网络异常消息），
+    // 全部折叠成「无法连接」会误导排障方向，这里按原因类型选择贴切的文案
+    internal static string DescribeUpdateFailure(string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage))
+            return Loc.Get("Shell.UpdateFailed");
+        if (errorMessage.StartsWith("HTTP ", StringComparison.Ordinal))
+            return Loc.F("Shell.UpdateHttpStatusFmt", errorMessage);
+        if (errorMessage == "Invalid release metadata")
+            return Loc.Get("Shell.UpdateBadMetadata");
+        return Loc.F("Shell.UpdateFailedDetailFmt", errorMessage);
+    }
+
     async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_checkingUpdates) return;
@@ -359,7 +372,7 @@ public partial class MainWindow
                 default:
                     await Views.ThemeDialog.AlertAsync(
                         Loc.Get("Shell.UpdateTitle"),
-                        Loc.Get("Shell.UpdateFailed"));
+                        DescribeUpdateFailure(result.ErrorMessage));
                     break;
             }
         }
@@ -371,7 +384,7 @@ public partial class MainWindow
             AppLog.Error("MainWindow.CheckUpdate", ex);
             await Views.ThemeDialog.AlertAsync(
                 Loc.Get("Shell.UpdateTitle"),
-                Loc.Get("Shell.UpdateFailed"));
+                DescribeUpdateFailure(ex.Message));
         }
         finally
         {
