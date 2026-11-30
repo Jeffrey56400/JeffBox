@@ -639,4 +639,57 @@ public class Fix1130MdViewTests
             throw new UnauthorizedAccessException("denied");
         }
     }
+
+    // ---------- 修复项 11：预览内相对链接的基目录没有接到当前文档所在目录 ----------
+
+    [Fact]
+    public void PreviewLinks_FollowDocumentDirectory_OnLoadSaveAsAndNew()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        var otherDir = sb.PathInData("other");
+        Directory.CreateDirectory(docDir);
+        Directory.CreateDirectory(otherDir);
+        File.WriteAllText(Path.Combine(docDir, "note.txt"), "hello", MdFileIo.Utf8NoBom);
+        Directory.CreateDirectory(MdDraftStore.DraftDir);
+        File.WriteAllText(Path.Combine(MdDraftStore.DraftDir, "linked.txt"), "draft sibling", MdFileIo.Utf8NoBom);
+        var docPath = Path.Combine(docDir, "doc.md");
+        File.WriteAllText(docPath, "[doc](note.txt)", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            var editor = host.Editor;
+            var previewList = (ItemsControl)view.FindName("PreviewList")!;
+            Hyperlink[] Links() =>
+                FindVisualChildren<TextBlock>(previewList).SelectMany(tb => tb.Inlines.OfType<Hyperlink>()).ToArray();
+            string PlainText() => string.Join("\n", FindVisualChildren<TextBlock>(previewList).Select(GetText));
+
+            // 加载：相对链接按文档所在目录解析，note.txt 存在 → 可点击
+            InvokeNonPublic(view, "LoadFile", docPath, null);
+            InvokeNonPublic(view, "EnterPreviewMode");
+            WpfStaHost.Pump();
+            var link = Assert.Single(Links());
+            Assert.Equal(new Uri(Path.Combine(docDir, "note.txt"), UriKind.Absolute), link.NavigateUri);
+
+            // 另存到别的目录：预览随即按新目录解析，那里没有 note.txt → 降级为纯文本
+            var newPath = Path.Combine(otherDir, "doc.md");
+            Assert.True((bool)InvokeNonPublic(view, "WriteTo", newPath)!);
+            WpfStaHost.Pump();
+            Assert.Empty(Links());
+            Assert.Contains("[doc](note.txt)", PlainText());
+
+            // 新建未命名文档：基目录改用草稿目录，与贴图 / 图片解析同口径
+            InvokeNonPublic(view, "NewBtn_Click", view.FindName("NewBtn"), new RoutedEventArgs());
+            Assert.Null(GetField<string?>(view, "_file"));
+            SetField(view, "_loading", true);
+            editor.Text = "[x](linked.txt)";
+            SetField(view, "_loading", false);
+            InvokeNonPublic(view, "EnterPreviewMode");
+            WpfStaHost.Pump();
+            link = Assert.Single(Links());
+            Assert.Equal(new Uri(Path.Combine(MdDraftStore.DraftDir, "linked.txt"), UriKind.Absolute), link.NavigateUri);
+        });
+    }
 }

@@ -109,6 +109,7 @@ public partial class MdToolView : UserControl
         _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
         PreviewList.Tag = (Func<string, string?>)ResolveImage;
         PreviewList.ItemsSource = _previewBlocks;
+        UpdateLinkBaseDir();
         RecentBtn.Click += RecentBtn_Click;
 
         DataObject.AddPastingHandler(Editor, OnEditorPaste);
@@ -518,6 +519,7 @@ public partial class MdToolView : UserControl
             _file = null;
             StopWatcher();
         }
+        UpdateLinkBaseDir();
         SetDirty(true);
         UpdatePathLabel();
         UpdateWindowTitle();
@@ -655,6 +657,7 @@ public partial class MdToolView : UserControl
             if (!await ConfirmDiscardAsync()) return;
             _loading = true;
             _file = null;
+            UpdateLinkBaseDir();
             _docText = "";
             _encoding = MdFileIo.Utf8NoBom;
             _readOnly = false;
@@ -725,6 +728,7 @@ public partial class MdToolView : UserControl
             _readOnly = isLargeReadOnly;
             _encoding = encoding;
             _file = path;
+            UpdateLinkBaseDir();
             try
             {
                 _fileLocked = _readOnly || (info.Attributes & FileAttributes.ReadOnly) != 0;
@@ -845,6 +849,7 @@ public partial class MdToolView : UserControl
             var text = CurrentText;
             var prevFile = _file;
             var wasReadOnly = _readOnly;
+            var linkDirBefore = (string?)PreviewList.GetValue(MarkdownLite.LinkBaseDirProperty);
             _suppressWatchUntil = Environment.TickCount64 + 1500;
             MdFileIo.WriteSmart(path, text, _encoding);
 
@@ -852,6 +857,7 @@ public partial class MdToolView : UserControl
                 MdClipboard.MigrateDraftAssets(text, MdDraftStore.DraftAssetsDir, path);
 
             _file = path;
+            var linkDir = UpdateLinkBaseDir();
             try
             {
                 var info = new FileInfo(path);
@@ -890,6 +896,11 @@ public partial class MdToolView : UserControl
             {
                 UpdateSplitState();
                 EnterPreviewModeCore(persist: false);
+            }
+            else if (!string.Equals(linkDirBefore, linkDir, StringComparison.OrdinalIgnoreCase) && (_previewMode || _splitActive))
+            {
+                // 另存到别的目录：预览内的相对链接改按新目录重新解析
+                RenderPreviewFull();
             }
             return true;
         }
@@ -2142,6 +2153,27 @@ public partial class MdToolView : UserControl
     }
 
     // ---------- 图片解析与剪贴板图片粘贴 ----------
+
+    /// <summary>
+    /// 预览内相对链接的基目录（MarkdownLite.LinkBaseDir）：跟随当前文档所在目录，未命名文档用草稿目录，与 ResolveImage 同口径。
+    /// 加载 / 另存 / 新建 / 恢复草稿改变 _file 时同步更新；预览项渲染时经 MdBlockHost 读取该附加属性。
+    /// </summary>
+    string? UpdateLinkBaseDir()
+    {
+        string? dir;
+        try
+        {
+            dir = _file != null ? Path.GetDirectoryName(_file) : MdDraftStore.DraftDir;
+            if (string.IsNullOrEmpty(dir)) dir = null;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdLinkBaseDir", $"Failed to resolve link base dir for {_file}", ex);
+            dir = null;
+        }
+        PreviewList.SetValue(MarkdownLite.LinkBaseDirProperty, dir);
+        return dir;
+    }
 
     string? ResolveImage(string name)
     {
