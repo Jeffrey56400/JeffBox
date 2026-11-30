@@ -502,6 +502,46 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 9：生成下一期时只改写 Markdown 图片语法里的附件引用 ----------
+
+    [Fact]
+    public void SpawnNextOccurrence_RewritesOnlyImageReferences_NotPlainParenthesizedText()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var item = new TodoItem
+                {
+                    Text = "Weekly report",
+                    DueAt = DateTime.Today.AddHours(9),
+                    Recurrence = TodoRecurrence.Daily,
+                };
+                var img = Attachments.AddCopyBytes(item.Id, MinimalPng, ".png")!;
+                // 既有图片语法，也有提到同一文件名的普通说明文字，还有一处指向不存在附件的图片语法
+                item.Details = $"![shot]({img})\n\n旧稿见 ({img})，另见 ![alt]({img}) 与 ![missing](nope.png)";
+
+                var vm = new TodoViewModel(item);
+                AddTask(win, vm);
+                vm.IsDone = true;
+                var next = AllOf(win).Single(v => v != vm);
+
+                var newImg = next.FirstImageName;
+                Assert.NotNull(newImg);
+                Assert.NotEqual(img, newImg);
+                Assert.Equal(
+                    $"![shot]({newImg})\n\n旧稿见 ({img})，另见 ![alt]({newImg}) 与 ![missing](nope.png)",
+                    next.Details);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

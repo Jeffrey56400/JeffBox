@@ -700,16 +700,18 @@ public partial class MainWindow
         ForgetReminders(new[] { spawned }); // 被撤回的下一期同步退出提醒队列/横幅
     }
 
+    // Markdown 图片语法：![替代文字](附件名)；第 2 组是附件名
+    const string MdImagePattern = @"!\[([^\]]*)\]\(([^)\s]+)\)";
+
     static void CopyTodoAttachments(TodoItem src, TodoItem dst)
     {
         if (!string.IsNullOrEmpty(src.Details))
         {
             var details = src.Details;
-            var matches = System.Text.RegularExpressions.Regex.Matches(details, @"!\[[^\]]*\]\(([^)\s]+)\)");
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (System.Text.RegularExpressions.Match m in matches)
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(details, MdImagePattern))
             {
-                var oldName = m.Groups[1].Value;
+                var oldName = m.Groups[2].Value;
                 if (map.ContainsKey(oldName)) continue;
                 var fullPath = Attachments.GetPath(src.Id, oldName);
                 if (fullPath != null)
@@ -718,8 +720,11 @@ public partial class MainWindow
                     if (copied != null) map[oldName] = copied;
                 }
             }
-            foreach (var kv in map)
-                details = details.Replace($"({kv.Key})", $"({kv.Value})");
+            // 只改写图片语法里的附件名，不做全文替换：详情里提到同一文件名的普通文字（如「旧稿见 (a.png)」）必须原样保留
+            details = System.Text.RegularExpressions.Regex.Replace(details, MdImagePattern, m =>
+                map.TryGetValue(m.Groups[2].Value, out var newName)
+                    ? $"![{m.Groups[1].Value}]({newName})"
+                    : m.Value);
             dst.Details = details;
         }
         for (int i = 0; i < src.Children.Count && i < dst.Children.Count; i++)
