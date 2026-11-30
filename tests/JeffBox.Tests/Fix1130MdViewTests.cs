@@ -506,4 +506,49 @@ public class Fix1130MdViewTests
             Assert.Equal(fileTitle, host.Win.Title);
         });
     }
+
+    // ---------- 修复项 8：贴图插入用整体 Editor.Text 赋值「会丢失撤销栈」——实测未复现，本用例固化现有行为 ----------
+    // .NET 9 WPF 的 TextBox 对程序化 Text 赋值同样记录撤销单元（清空撤销栈是 WinForms 的语义）：
+    // 现有实现贴图后 CanUndo 为 true、Ctrl+Z 回到插入前，滚动位置也保持。
+
+    [Fact]
+    public void PasteImage_InsertionKeepsUndoStack_AndReplacesSelection()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            var editor = host.Editor;
+            SetField(view, "_loading", true);
+            editor.Text = "before  after";
+            SetField(view, "_loading", false);
+            editor.Select(8, 5); // 选中 "after"
+
+            // 往剪贴板放一张非空白位图（模拟截图），走真实的贴图路径
+            var pixels = new byte[4 * 4 * 3];
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = (byte)(i % 200 + 1);
+            var bmp = BitmapSource.Create(4, 4, 96, 96, PixelFormats.Bgr24, null, pixels, 4 * 3);
+            try
+            {
+                Clipboard.SetImage(bmp);
+                Assert.True((bool)InvokeNonPublic(view, "TryHandleClipboardImagePaste")!);
+
+                // 选中的 "after" 被图片引用替换（"before" 后保留原来的两个空格）
+                Assert.StartsWith("before  ![", editor.Text);
+                Assert.Contains("](assets/", editor.Text);
+                Assert.EndsWith(".png)\n", editor.Text);
+                Assert.True(view.IsDirty);
+
+                // 与普通文本粘贴一样可撤销：Ctrl+Z 回到插入前
+                Assert.True(editor.CanUndo);
+                editor.Undo();
+                Assert.Equal("before  after", editor.Text);
+            }
+            finally
+            {
+                try { Clipboard.Clear(); } catch { }
+            }
+        });
+    }
 }
