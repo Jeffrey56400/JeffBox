@@ -150,12 +150,18 @@ public class Fix1130ReminderTests
             try
             {
                 Invoke(win, "SetCalendarMode", true, false);
+                // 显式把日历翻到上个月，两个键都直接取自 _calMonth：该月每一天都在过去，
+                // 用例不依赖今天几号、几点（原用例用「今天 +30 分钟」「昨天」做键，每月 1 号与月末 23:30 后会落到日历月之外抛 KeyNotFound）
+                var month = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1).AddMonths(-1);
+                SetField(win, "_calMonth", month);
+                var dayA = month.AddDays(9);
+                var dayB = month.AddDays(19);
                 var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
-                var initialDay = DateTime.Now.AddMinutes(30).Date; // 未来的到期日（当月内）
                 var task = new TodoViewModel(new TodoItem
                 {
                     Text = "CalDueTask",
-                    DueAt = DateTime.Now.AddMinutes(30),
+                    DueAt = dayA.AddHours(9),
+                    IsDone = true, // 已完成的任务不算逾期：作为「未逾期」的初始状态，同样不依赖真实时钟
                     Remind = false,
                 });
                 AddTask(win, all, task);
@@ -163,15 +169,17 @@ public class Fix1130ReminderTests
                 Invoke(win, "CheckReminders"); // 基线唤醒：记录当前日期与逾期状态
 
                 var calTasks = GetField<Dictionary<DateTime, List<TodoViewModel>>>(win, "_calMonthTasks");
-                var yesterday = DateTime.Today.AddDays(-1);
-                Assert.Contains(task, calTasks[initialDay]);
+                Assert.False(task.IsOverdue);
+                Assert.Contains(task, calTasks[dayA]);
 
-                // 任务变为昨天的逾期任务：唤醒后日历必须重建（任务格挪到昨天）
-                task.Item.DueAt = yesterday.AddHours(9);
+                // 任务变为逾期任务（取消完成并挪到另一天）：唤醒后日历必须重建（任务格挪到那一天）
+                task.Item.IsDone = false;
+                task.Item.DueAt = dayB.AddHours(9);
+                Assert.True(task.IsOverdue);
                 Invoke(win, "CheckReminders");
 
-                Assert.Contains(task, calTasks[yesterday]); // 修复前：仍留在原来的格子里
-                Assert.False(calTasks.TryGetValue(initialDay, out var old) && old.Contains(task));
+                Assert.Contains(task, calTasks[dayB]); // 修复前：仍留在原来的格子里
+                Assert.False(calTasks.TryGetValue(dayA, out var old) && old.Contains(task));
             }
             finally
             {
