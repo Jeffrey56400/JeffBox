@@ -42,6 +42,8 @@ public sealed partial class Loc
         new("Shell.UpdateHttpStatusFmt", ("检查更新失败：GitHub 返回 {0}（若为 403 可能是 API 限流，请稍后重试）。", "Update check failed: GitHub returned {0} (403 usually means API rate limiting — try again later).")),
         new("Shell.UpdateBadMetadata", ("检查更新失败：GitHub 返回的发布数据无效，请稍后重试。", "Update check failed: GitHub returned invalid release data. Try again later.")),
         new("Shell.UpdateFailedDetailFmt", ("检查更新失败：{0}。请检查网络连接后重试。", "Update check failed: {0}. Please check your network connection and try again.")),
+        new("Shell.IpcWakeFailedTitle", ("无法唤醒 JeffBox", "Could not wake JeffBox")),
+        new("Shell.IpcWakeFailed", ("无法连接已运行的 JeffBox 实例，本次要打开的文件未被打开。\n请检查系统托盘里的 JeffBox 是否仍在运行，或重新启动它。", "Could not reach the running JeffBox instance, so the files you opened were not opened.\nCheck whether JeffBox is still running in the system tray, or restart it.")),
         new("Shell.PendingDraftTitle", ("发现未恢复的笔记草稿", "Unsaved note draft found")),
         new("Shell.PendingDraftMsg", ("检测到上次异常退出前自动保存的笔记草稿，是否立即切换到笔记页查看并恢复？", "An auto-saved note draft from an unexpected exit was found. Switch to Notes to review and recover it?")),
         new("Shell.PendingDraftAction", ("前往笔记恢复", "Go to Notes")),

@@ -45,6 +45,9 @@ public partial class App : System.Windows.Application
 
     internal static bool SkipStartupForTests;
 
+    // 测试注入点：以回调替代真实系统消息框（自动化环境无法点掉系统对话框）；正常流程为 null
+    internal static Action<string, string>? ShowSystemMessageBoxForTests;
+
     internal sealed record StartupOptions(
         bool StartMinimized,
         bool Unregister,
@@ -199,7 +202,8 @@ public partial class App : System.Windows.Application
 
         if (!createdNew)
         {
-            Services.SingleInstanceIpc.SendToRunningInstance(SandboxSuffix, PendingOpenFiles);
+            if (!Services.SingleInstanceIpc.SendToRunningInstance(SandboxSuffix, PendingOpenFiles))
+                NotifySendToRunningInstanceFailed();
             _mutex?.Dispose();
             _mutex = null;
             Shutdown();
@@ -240,6 +244,31 @@ public partial class App : System.Windows.Application
 
     internal static void SetRegistryValueIfChanged(RegistryKey root, string subKeyPath, string? name, string value) =>
         Services.SystemIntegration.SetValueIfChanged(root, subKeyPath, name, value);
+
+    /// <summary>
+    /// 单实例落败方向主实例投递唤醒/打开请求失败：留痕并给用户可见提示后再退出。
+    /// 主实例可能已僵死（监听线程退出、管道耗尽），静默退出会让用户要打开的文件无声丢失。
+    /// </summary>
+    internal static void NotifySendToRunningInstanceFailed()
+    {
+        Services.AppLog.Warn("App.SingleInstance",
+            "Failed to send open request to the running instance; this instance will exit without opening files");
+        var message = Services.Loc.Get("Shell.IpcWakeFailed");
+        var title = Services.Loc.Get("Shell.IpcWakeFailedTitle");
+        // 测试注入点生效时直接走回调（自动化环境非交互会话，也不该弹真实对话框）
+        if (ShowSystemMessageBoxForTests is { } shower)
+        {
+            shower(message, title);
+            return;
+        }
+        if (!Environment.UserInteractive) return;
+        try
+        {
+            // 此时尚无窗口，用系统消息框给出可见提示
+            System.Windows.MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch { /* 提示失败不阻塞退出 */ }
+    }
 
     /// <summary>备份导入重启前主动停掉 IPC 与释放单实例互斥体，确保新实例立刻接管主实例身份</summary>
     public void ReleaseSingleInstanceForRestart()

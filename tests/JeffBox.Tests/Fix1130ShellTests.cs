@@ -1,6 +1,8 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Text;
+using TodoApp;
 using TodoApp.Services;
 
 namespace JeffBox.Tests;
@@ -126,6 +128,40 @@ public class Fix1130ShellTests
         {
             foreach (var c in idle)
                 c.Dispose();
+        }
+    }
+
+    // ---------- 修复项 2：单实例落败方唤醒失败要留痕并给用户可见提示 ----------
+
+    [Fact]
+    public void SingleInstanceSendFailure_LogsWarningAndShowsUserVisiblePrompt()
+    {
+        using var sb = new SandboxScope();
+        var prevLang = Loc.Lang;
+        Loc.Init("zh");
+        string? shownMessage = null;
+        string? shownTitle = null;
+        App.ShowSystemMessageBoxForTests = (msg, title) => { shownMessage = msg; shownTitle = title; };
+        try
+        {
+            // 修复前：发送失败被静默吞掉（不检查返回值、无日志、无提示）
+            var notify = typeof(App).GetMethod("NotifySendToRunningInstanceFailed",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.True(notify != null,
+                "单实例落败方发送失败应有统一处理（写警告日志 + 用户可见提示），而不是静默 Shutdown");
+
+            notify!.Invoke(null, null);
+
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailed"), shownMessage);
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailedTitle"), shownTitle);
+            var log = File.ReadAllText(AppLog.LogPath);
+            Assert.Contains("[WARN]", log);
+            Assert.Contains("App.SingleInstance", log);
+        }
+        finally
+        {
+            App.ShowSystemMessageBoxForTests = null;
+            Loc.Init(prevLang);
         }
     }
 }
