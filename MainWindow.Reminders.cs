@@ -393,7 +393,10 @@ public partial class MainWindow
         if (_pendingReminders.Count > 0)
         {
             PresentNextReminder();
-            return;
+            // 队列剩余项全被跳过（已完成 / 已删 / 已推迟）时没有新横幅：继续走淡出，
+            // 否则旧横幅会一直挂在屏幕上且没有任何自动关闭计时
+            if (_reminderShowing)
+                return;
         }
 
         var gen = _bannerGen;

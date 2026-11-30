@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using TodoApp;
 using TodoApp.Models;
 using TodoApp.Services;
@@ -191,6 +192,47 @@ public class Fix1130ReviewRemindersTests
                 var boxAfter = FindCalendarQuickBox(win);
                 Assert.Equal(Visibility.Collapsed, ((Grid)boxAfter.Parent).Visibility);
                 Assert.Equal("", boxAfter.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    // ---------- Q5：横幅队列剩余项全被跳过时，旧横幅要照常淡出收起 ----------
+
+    [Fact]
+    public void HideBanner_AllRemainingSkipped_StillFadesOutOldBanner()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var beta = DueTask("Beta due", 1);
+                AddTask(win, all, DueTask("Alpha due", 3));
+                AddTask(win, all, beta);
+                Invoke(win, "CheckReminders"); // Alpha 的横幅显示中，Beta 在队列里等待
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Alpha due", bannerMsg.Text);
+                Assert.Single(GetField<Queue<TodoViewModel>>(win, "_pendingReminders"));
+
+                // Alpha 展示期间勾掉 Beta（绕过 VM 通知，只改状态）：队列里的 Beta 不该再提醒
+                beta.Item.IsDone = true;
+
+                // Alpha 的 8 秒计时到 → HideBanner：Beta 被跳过，Alpha 的横幅必须照常淡出收起
+                // （修复前：队列非空就早退，旧横幅一直挂着且没有任何自动关闭计时）
+                Invoke(win, "HideBanner");
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+                Assert.Empty(GetField<Queue<TodoViewModel>>(win, "_pendingReminders"));
+                WaitFor(() => bannerHost.Visibility == Visibility.Collapsed);
+                Assert.Equal(Visibility.Collapsed, bannerHost.Visibility);
+                Assert.False(GetField<DispatcherTimer>(win, "_bannerTimer").IsEnabled);
             }
             finally
             {
