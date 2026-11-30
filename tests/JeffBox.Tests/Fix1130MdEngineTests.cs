@@ -359,4 +359,39 @@ public class Fix1130MdEngineTests
         for (int i = 1; i < mixed.Blocks.Count; i++)
             Assert.True(mixed.Blocks[i].StartLine >= mixed.Blocks[i - 1].StartLine, $"block {i} line not monotonic");
     }
+
+    // ---------- 修复项 6：AdvanceChars 前进保障与迭代上限 ----------
+    // 注：实测 new Run("") 在 WPF 文本树中只产生元素边界符号（无 0 长度文本 run），
+    // 旧实现的死循环属潜伏缺陷、无法用公开 API 构造触发；此处锁定跨空 Run/超链接/换行的前进语义与终止性。
+
+    [Fact]
+    public void Preview_AdvanceChars_TerminatesAcrossInlineStructures()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var tb = new TextBlock();
+            tb.Inlines.Add("abc");
+            tb.Inlines.Add(new Run(""));
+            var link = new Hyperlink(new Run("链接目标")) { NavigateUri = new Uri("https://example.com") };
+            tb.Inlines.Add(link);
+            tb.Inlines.Add(new LineBreak());
+            tb.Inlines.Add("结尾文本");
+
+            var method = typeof(MdPreviewSelection).GetMethod("AdvanceChars",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.NotNull(method);
+            var sw = Stopwatch.StartNew();
+            // 跨过空 Run 的元素边界、超链接与换行前进 8 个文本字符：必须终止且前进语义不变（元素边界不计数）
+            var p8 = (TextPointer?)method!.Invoke(null, new object?[] { tb.ContentStart, 8 });
+            Assert.True(sw.ElapsedMilliseconds < 5000, $"AdvanceChars took {sw.ElapsedMilliseconds}ms");
+            Assert.NotNull(p8);
+            Assert.Equal("abc链接目标" + Environment.NewLine + "结", new TextRange(tb.ContentStart, p8!).Text);
+
+            // 超出文本总长很多倍：必须在时限内终止（既有语义：越过终点返回 null），绝不原地打转挂死 UI 线程
+            var swOver = Stopwatch.StartNew();
+            var pOver = (TextPointer?)method.Invoke(null, new object?[] { tb.ContentStart, 100000 });
+            Assert.True(swOver.ElapsedMilliseconds < 5000, $"overshoot took {swOver.ElapsedMilliseconds}ms");
+            Assert.True(pOver == null || pOver.CompareTo(tb.ContentEnd) == 0);
+        });
+    }
 }

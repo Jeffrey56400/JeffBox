@@ -504,13 +504,22 @@ public sealed class MdPreviewSelection
     {
         var cur = from;
         int left = count;
+        // 前进保障与迭代上限：遇到 0 长度文本 run（或异常符号序列）时
+        // GetPositionAtOffset(0) 会原地踏步、left 减 0 不动，循环必须保证推进并有硬上限，否则挂死 UI 线程
+        int guard = 0;
         while (cur != null && left > 0)
         {
+            if (++guard > 10000) return null;
             if (cur.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
             {
                 int runLen = cur.GetTextRunLength(LogicalDirection.Forward);
                 if (runLen >= left)
                     return cur.GetPositionAtOffset(left, LogicalDirection.Forward);
+                if (runLen <= 0)
+                {
+                    cur = cur.GetNextContextPosition(LogicalDirection.Forward);
+                    continue;
+                }
                 left -= runLen;
                 cur = cur.GetPositionAtOffset(runLen, LogicalDirection.Forward);
             }
