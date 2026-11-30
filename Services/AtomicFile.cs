@@ -37,6 +37,9 @@ public static class AtomicFile
             {
                 RecurseSubdirectories = true,
                 IgnoreInaccessible = true,
+                // 在默认跳过隐藏/系统项的基础上额外跳过 reparse point：
+                // 数据目录内的 junction/symlink 不得跟随，清理范围必须留在数据目录内
+                AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
             };
             foreach (var file in Directory.EnumerateFiles(rootDir, ".*.tmp", opts))
             {

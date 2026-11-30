@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using TodoApp.Services;
 
@@ -24,6 +25,58 @@ public class Fix1130PersistenceTests
         {
             LauncherStorage.ResetForTests();
             _sandbox.Dispose();
+        }
+    }
+
+    // ---------- 修复项 4：CleanupStaleTempFiles 递归跳过 junction/symlink ----------
+
+    [Fact]
+    public void CleanupStaleTempFiles_SkipsReparsePointDirectories()
+    {
+        using var scope = new PersistenceScope();
+
+        // 数据目录内的 junction 指向沙箱之外的真实目录，其中留一个过期的 .tmp 文件
+        var external = Path.Combine(Path.GetTempPath(), "jb-test-ext-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(external);
+        var link = scope.PathInData("linked");
+        using (var mklink = Process.Start(new ProcessStartInfo(
+            "cmd.exe", $"/c mklink /J \"{link}\" \"{external}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+        }))
+        {
+            mklink.WaitForExit();
+            Assert.Equal(0, mklink.ExitCode);
+        }
+
+        try
+        {
+            var extTmp = Path.Combine(external, ".outside.old.tmp");
+            File.WriteAllText(extTmp, "must survive");
+            File.SetLastWriteTimeUtc(extTmp, DateTime.UtcNow - TimeSpan.FromHours(2));
+
+            // 沙箱内：一个过期 tmp（应删）+ 一个新鲜 tmp（应留）
+            var stale = scope.PathInData(".stale.old.tmp");
+            File.WriteAllText(stale, "x");
+            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow - TimeSpan.FromHours(2));
+            Directory.CreateDirectory(scope.PathInData("sub"));
+            var fresh = scope.PathInData(Path.Combine("sub", ".fresh.tmp"));
+            File.WriteAllText(fresh, "x");
+
+            var removed = AtomicFile.CleanupStaleTempFiles(scope.DataDir);
+
+            // 只清理数据目录自身的过期 tmp，绝不跟随 junction 删除外部文件
+            Assert.Equal(1, removed);
+            Assert.True(File.Exists(extTmp));
+            Assert.False(File.Exists(stale));
+            Assert.True(File.Exists(fresh));
+        }
+        finally
+        {
+            // 只删除链接本身，不动外部目标目录
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Directory.Delete(external, recursive: true);
         }
     }
 
