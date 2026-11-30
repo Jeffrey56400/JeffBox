@@ -290,6 +290,43 @@ public class Fix1130BackupCoreTests
         }
     }
 
+    // ---------- 修复项 6：隔离目录路径写入日志留痕 ----------
+
+    [Fact]
+    public void Restore_LogsQuarantineDirectoryPath_OnFailedImport()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-logtrace-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+
+            // 导入开始时隔离目录路径必须先留痕：强杀进程/回滚失败时可从日志找回被移走的原文件。
+            // 注：导入成功时 crash.log 本身作为“包里没有的多余文件”会被清理（数据目录内容 == zip 内容），
+            // 因此留痕的取证价值在失败/强杀路径上，这里用失败注入断言日志内容。
+            File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+            DataBackup.OnRemovingExtra = _ => throw new IOException("injected");
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnRemovingExtra = null;
+            }
+
+            var log = File.ReadAllText(AppLog.LogPath);
+            Assert.Contains("jb-restore-", log);
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     /// <summary>递归快照数据目录：相对路径 -> 文本内容，用于前后一致性比较</summary>

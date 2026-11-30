@@ -479,6 +479,8 @@ public static class DataBackup
         }
 
         var quarantineRoot = Path.Combine(Path.GetTempPath(), "jb-restore-" + Guid.NewGuid().ToString("N"));
+        // 留痕：进程在导入窗口被强杀时，可从日志里的隔离目录找回被移走的原文件
+        AppLog.Warn("DataBackup.Restore", $"Import quarantine directory (rollback files): {quarantineRoot}");
         var moved = new List<(string Original, string Quarantined)>();
         var written = new List<string>();
         var committed = false;
