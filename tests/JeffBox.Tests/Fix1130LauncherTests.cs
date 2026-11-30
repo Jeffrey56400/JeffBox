@@ -9,6 +9,7 @@ using TodoApp.Views;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 using Point = System.Windows.Point;
+using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace JeffBox.Tests;
@@ -872,6 +873,56 @@ public class Fix1130LauncherTests
                 if (System.IO.File.Exists(marker)) System.IO.File.Delete(marker);
                 CloseHostWindow(win);
             }
+        });
+    }
+
+    // ---------- 修复项 11：分类页签栏横向溢出后无法滚动 ----------
+
+    [Fact]
+    public async Task LaunchToolView_CatTabScroller_HasHorizontalScrollBarAndScrollsWhenOverflow()
+    {
+        using var scope = new LauncherUiScope();
+        // 8 个长名分类在 620px 宽窗口内必然横向溢出
+        var cats = Enumerable.Range(1, 8)
+            .Select(i => new LaunchCategory { Id = $"c{i}", Name = $"分类页签{i}一二三四五六七", Items = new List<LaunchItem>() })
+            .ToList();
+        LauncherStorage.Save(new LauncherData { Categories = cats });
+
+        await RunOnWpfStaAsync(() =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var scroller = FindControl<ScrollViewer>(view, "CatScroller");
+                scroller.ApplyTemplate();
+
+                // 模板必须提供横向滚动条（App.xaml 全局模板只含纵向）
+                var hbar = scroller.Template.FindName("PART_HorizontalScrollBar", scroller) as ScrollBar;
+                Assert.NotNull(hbar);
+
+                scroller.UpdateLayout();
+                WpfStaHost.Pump();
+                Assert.True(scroller.ScrollableWidth > 0, "8 个长名分类应超出窗口宽度产生横向溢出");
+                Assert.Equal(Visibility.Visible, hbar.Visibility);
+
+                // 可以横向滚动，且滚动条与视口同步
+                scroller.ScrollToHorizontalOffset(scroller.ScrollableWidth);
+                scroller.UpdateLayout();
+                WpfStaHost.Pump();
+                Assert.True(scroller.HorizontalOffset > 0, "应能横向滚动到末尾");
+                Assert.True(hbar.Value > 0, "横向滚动条取值应随滚动同步");
+
+                scroller.ScrollToHome();
+                scroller.UpdateLayout();
+                WpfStaHost.Pump();
+                Assert.Equal(0, scroller.HorizontalOffset);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+            return Task.CompletedTask;
         });
     }
 }

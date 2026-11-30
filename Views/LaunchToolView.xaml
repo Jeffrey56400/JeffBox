@@ -85,6 +85,58 @@
             </Setter>
         </Style>
         <!-- 分类页签 -->
+        <!-- 页签栏专用：带横向滚动条的 ScrollViewer（App.xaml 全局隐式模板只含纵向滚动条，页签溢出后将不可达） -->
+        <Style x:Key="CatScrollerStyle" TargetType="ScrollViewer">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollViewer">
+                        <Grid Background="Transparent">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ScrollContentPresenter Grid.Row="0" CanContentScroll="{TemplateBinding CanContentScroll}" />
+                            <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Orientation="Horizontal"
+                                       Height="6" Margin="0,4,0,0" Background="Transparent"
+                                       Value="{TemplateBinding HorizontalOffset}"
+                                       Maximum="{TemplateBinding ScrollableWidth}"
+                                       ViewportSize="{TemplateBinding ViewportWidth}"
+                                       Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}">
+                                <ScrollBar.Template>
+                                    <ControlTemplate TargetType="ScrollBar">
+                                        <Grid Background="Transparent">
+                                            <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                                <Track.DecreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageLeftCommand" Focusable="False" Opacity="0" />
+                                                </Track.DecreaseRepeatButton>
+                                                <Track.IncreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageRightCommand" Focusable="False" Opacity="0" />
+                                                </Track.IncreaseRepeatButton>
+                                                <Track.Thumb>
+                                                    <Thumb>
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border x:Name="Thumb" Background="{DynamicResource ScrollThumb}"
+                                                                        CornerRadius="3" Margin="2,1" Opacity="0.55" />
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter TargetName="Thumb" Property="Opacity" Value="0.95" />
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                            </Track>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </ScrollBar.Template>
+                            </ScrollBar>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="CatTab" TargetType="ListBoxItem">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
@@ -240,7 +292,8 @@
                     ToolTip="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
                     AutomationProperties.Name="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
                     FontFamily="{DynamicResource IconFont}" Content="&#xE710;" Click="AddCatBtn_Click" />
-            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="CatScroller" Style="{StaticResource CatScrollerStyle}"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <ListBox x:Name="Cats" Background="Transparent" BorderThickness="0"
                          IsTextSearchEnabled="False"
                          AutomationProperties.Name="{Binding [Launcher.CategoriesName], Source={x:Static svc:Loc.Instance}}"
