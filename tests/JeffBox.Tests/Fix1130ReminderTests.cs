@@ -425,6 +425,56 @@ public class Fix1130ReminderTests
         });
     }
 
+    // ---------- 修复项 6：日历星期表头随语言/主题重建 ----------
+
+    [Fact]
+    public void CalendarWeekHeader_RebuiltOnEveryBuildCalendar_AndUsesThemeResource()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                Invoke(win, "SetCalendarMode", true, false);
+                var header = (System.Windows.Controls.Primitives.UniformGrid)win.FindName("CalWeekHeader");
+                Assert.Equal(7, header.Children.Count);
+                Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
+                Assert.Equal("六", ((TextBlock)header.Children[6]).Text);
+
+                // 前景色必须是主题资源引用（跟随换肤），而非冻结画刷实例
+                var fgValue = header.Children[0].ReadLocalValue(TextBlock.ForegroundProperty);
+                Assert.False(fgValue is System.Windows.Media.Brush,
+                    "表头前景应为 SetResourceReference 动态资源而非静态捕获的画刷");
+
+                // 人为破坏表头后再重建：每次 BuildCalendar 都要完整重建（修复前守卫只建一次）
+                header.Children.Clear();
+                header.Children.Add(new TextBlock { Text = "X" });
+                Invoke(win, "BuildCalendar");
+                Assert.Equal(7, header.Children.Count);
+                Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
+
+                // 语言切换（日历开着）后表头立即跟随
+                var prevLang = Loc.Lang;
+                try
+                {
+                    Loc.SetLang("en");
+                    Invoke(win, "ApplyCalendarLanguage");
+                    Assert.Equal("Su", ((TextBlock)header.Children[0]).Text);
+                    Assert.Equal("Sa", ((TextBlock)header.Children[6]).Text);
+                }
+                finally
+                {
+                    Loc.SetLang(prevLang);
+                }
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
 
     [Fact]

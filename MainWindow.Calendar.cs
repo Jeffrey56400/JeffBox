@@ -101,21 +101,23 @@ public partial class MainWindow
             ? _calMonth.ToString("yyyy MMMM", System.Globalization.CultureInfo.InvariantCulture)
             : _calMonth.Year + "年" + _calMonth.Month + "月";
 
-        // 星期表头（周日开头，与日期选择弹层一致）
-        if (CalWeekHeader.Children.Count == 0)
+        // 星期表头（周日开头，与日期选择弹层一致）——每次重建并走主题资源引用，
+        // 保证语言切换与主题切换后表头即时跟随（与 DateField.BuildWeekHeader 同写法）
+        CalWeekHeader.Children.Clear();
+        var names = Loc.Lang == "en"
+            ? new[] { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" }
+            : new[] { "日", "一", "二", "三", "四", "五", "六" };
+        foreach (var n in names)
         {
-            var names = Loc.Lang == "en"
-                ? new[] { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" }
-                : new[] { "日", "一", "二", "三", "四", "五", "六" };
-            foreach (var n in names)
-                CalWeekHeader.Children.Add(new TextBlock
-                {
-                    Text = n,
-                    FontSize = 11,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = Theme.Brush("TextSub"),
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                });
+            var tb = new TextBlock
+            {
+                Text = n,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+            CalWeekHeader.Children.Add(tb);
         }
 
         // 单遍扫描当月全部任务（O(N) 代替原 30*O(N)）
