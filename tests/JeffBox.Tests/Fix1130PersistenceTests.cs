@@ -29,6 +29,28 @@ public class Fix1130PersistenceTests
         }
     }
 
+    /// <summary>
+    /// 用 cmd mklink /J 创建 junction（无需管理员权限）。等待子进程退出有上限：
+    /// 超时后 Kill 并明确失败，避免卡住触发 CI 的 25 秒挂起判定。
+    /// </summary>
+    internal static void CreateJunctionWithTimeout(string linkPath, string targetPath)
+    {
+        using var mklink = Process.Start(new ProcessStartInfo(
+            "cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+        });
+        Assert.NotNull(mklink);
+        if (!mklink.WaitForExit(10000))
+        {
+            try { mklink.Kill(entireProcessTree: true); } catch { }
+            Assert.Fail($"mklink /J 子进程 10 秒内未退出：{linkPath} -> {targetPath}");
+        }
+        Assert.True(mklink.ExitCode == 0,
+            $"mklink /J 失败（退出码 {mklink.ExitCode}）：{linkPath} -> {targetPath}");
+    }
+
     // ---------- 修复项 6：非规范 Language/Theme 值归一化 ----------
 
     [Fact]
@@ -158,17 +180,7 @@ public class Fix1130PersistenceTests
         var external = Path.Combine(Path.GetTempPath(), "jb-test-ext-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(external);
         var link = scope.PathInData("linked");
-        using (var mklink = Process.Start(new ProcessStartInfo(
-            "cmd.exe", $"/c mklink /J \"{link}\" \"{external}\"")
-        {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-        }))
-        {
-            Assert.NotNull(mklink);
-            mklink.WaitForExit();
-            Assert.Equal(0, mklink.ExitCode);
-        }
+        CreateJunctionWithTimeout(link, external);
 
         try
         {

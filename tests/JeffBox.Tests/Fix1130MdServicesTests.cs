@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -264,7 +264,8 @@ public class Fix1130MdServicesTests
 
         var index = new MdFolderIndex();
         var task = index.BuildOrRefreshAsync(root);
-        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(30)));
+        // 上限压到 10 秒：回归时在 CI 的 25 秒挂起判定之前给出明确的断言失败
+        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10)));
         Assert.True(completed == task, "目录枚举未能终止（环状 junction 被跟随）");
         Assert.Equal(1, index.DocumentCount);
         Assert.Single(index.Search("cycle guard"));
@@ -272,16 +273,9 @@ public class Fix1130MdServicesTests
 
     static void CreateJunction(string linkPath, string targetPath)
     {
-        // junction 无需管理员权限，用 mklink /J 构造真实 reparse point
-        var psi = new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-        };
-        using var p = Process.Start(psi)!;
-        p.WaitForExit(15000);
+        // junction 无需管理员权限，用 mklink /J 构造真实 reparse point；
+        // 等待上限、超时 Kill 与失败信息统一在共享实现里
+        Fix1130PersistenceTests.CreateJunctionWithTimeout(linkPath, targetPath);
         Assert.True(Directory.Exists(linkPath), $"junction 创建失败: {linkPath} -> {targetPath}");
     }
 
@@ -299,7 +293,17 @@ public class Fix1130MdServicesTests
         {
             try
             {
-                Clipboard.SetDataObject(new BrokenImageClipboardData());
+                // 经真实 OLE 剪贴板（MdClipboard 直接用 System.Windows.Clipboard 静态类，无注入点可替代）。
+                // 非交互会话或剪贴板被占用时，WPF 内部约 1 秒重试后会抛 ExternalException，不会无限等待；
+                // 这里转成明确的失败信息，便于区分环境问题与功能回归
+                try
+                {
+                    Clipboard.SetDataObject(new BrokenImageClipboardData());
+                }
+                catch (ExternalException ex)
+                {
+                    Assert.Fail($"系统剪贴板不可用（HRESULT=0x{ex.HResult:X8}），本用例需要交互式会话的 OLE 剪贴板：{ex.Message}");
+                }
                 WpfStaHost.Pump();
                 var result = MdClipboard.TryPasteImages(null, draftAssets, out var paths, out var blankDetected);
                 relPaths = paths;
@@ -308,6 +312,7 @@ public class Fix1130MdServicesTests
             }
             finally
             {
+                // 用完清理；清理失败不影响断言结果
                 try { Clipboard.Clear(); } catch { }
             }
         });
