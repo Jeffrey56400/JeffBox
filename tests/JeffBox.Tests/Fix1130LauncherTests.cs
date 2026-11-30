@@ -464,6 +464,10 @@ public class Fix1130LauncherTests
     public async Task LaunchToolView_SaveEdit_DedupesTargetWithinCategory()
     {
         using var scope = new LauncherUiScope();
+        // 尾部分隔符用例必须用目录：Directory.Exists 容忍尾部反斜杠，能真正走到 SameLaunchPath；
+        // 文件路径带尾部反斜杠会被 Classify 判 Invalid，弹的是「目标无效」而非查重提示
+        var probeDir = scope.PathInData("probe-dir");
+        System.IO.Directory.CreateDirectory(probeDir);
         LauncherStorage.Save(new LauncherData
         {
             Categories =
@@ -476,6 +480,7 @@ public class Fix1130LauncherTests
                     [
                         new LaunchItem { Name = "记事本", Path = "notepad" },
                         new LaunchItem { Name = "NpFile", Path = @"C:\Windows\notepad.exe" },
+                        new LaunchItem { Name = "ProbeDir", Path = probeDir },
                     ],
                 },
                 new LaunchCategory { Id = "c2", Name = "开发", Items = [] },
@@ -501,21 +506,28 @@ public class Fix1130LauncherTests
                 pathBox.Text = "NOTEPAD";
                 var dupTask = view.SaveEditAsync();
                 Assert.True(TryPumpDialog(), "同分类重复目标应弹出重复提示");
+                var texts = CollectTexts(win);
+                Assert.Contains(Loc.F("Launcher.DuplicateTarget", "NOTEPAD"), texts);
+                Assert.DoesNotContain(Loc.F("Launcher.InvalidTarget", "NOTEPAD"), texts);
                 Assert.True(ThemeDialog.TryHandleEscape());
                 WpfStaHost.Pump();
                 Assert.False(await dupTask);
-                Assert.Equal(2, tiles.Items.Count);
+                Assert.Equal(3, tiles.Items.Count);
 
                 // 2) 与拖入风格的原样路径重复（尾部反斜杠差异）→ 同样查重
                 addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 WpfStaHost.Pump();
-                pathBox.Text = @"C:\Windows\notepad.exe\";
+                var dirWithSlash = probeDir + @"\";
+                pathBox.Text = dirWithSlash;
                 var dupTask2 = view.SaveEditAsync();
                 Assert.True(TryPumpDialog(), "尾部分隔符差异的同目标也应弹出重复提示");
+                texts = CollectTexts(win);
+                Assert.Contains(Loc.F("Launcher.DuplicateTarget", dirWithSlash), texts);
+                Assert.DoesNotContain(Loc.F("Launcher.InvalidTarget", dirWithSlash), texts);
                 Assert.True(ThemeDialog.TryHandleEscape());
                 WpfStaHost.Pump();
                 Assert.False(await dupTask2);
-                Assert.Equal(2, tiles.Items.Count);
+                Assert.Equal(3, tiles.Items.Count);
 
                 // 3) 编辑改为同分类另一项的路径 → 拒绝
                 tiles.SelectedIndex = 0;
@@ -525,6 +537,8 @@ public class Fix1130LauncherTests
                 pathBox.Text = @"C:\Windows\notepad.exe";
                 var dupTask3 = view.SaveEditAsync();
                 Assert.True(TryPumpDialog(), "编辑为同分类他人路径应弹出重复提示");
+                texts = CollectTexts(win);
+                Assert.Contains(Loc.F("Launcher.DuplicateTarget", @"C:\Windows\notepad.exe"), texts);
                 Assert.True(ThemeDialog.TryHandleEscape());
                 WpfStaHost.Pump();
                 Assert.False(await dupTask3);
