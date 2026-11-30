@@ -28,8 +28,37 @@ public class Fix1130BackupHooksTests
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
 
     const string BackupTodoText = "来自备份的待办";
+    const string PreimportPattern = "JeffBox-preimport-*.zip";
 
     // ---------- 公共辅助 ----------
+
+    /// <summary>
+    /// 测试工作目录（放备份包）。导入流程会在系统临时目录留下 JeffBox-preimport-*.zip 安全副本，
+    /// 这里记下测试前已有的，结束时只删本次新产生的。
+    /// </summary>
+    sealed class WorkScope : IDisposable
+    {
+        readonly string _temp = Path.GetTempPath();
+        readonly HashSet<string> _preimportsBefore;
+
+        public string Dir { get; } = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
+
+        public WorkScope() =>
+            _preimportsBefore = new HashSet<string>(Directory.GetFiles(_temp, PreimportPattern), StringComparer.OrdinalIgnoreCase);
+
+        public string PathIn(string name) => Path.Combine(Dir, name);
+
+        public void Dispose()
+        {
+            if (Directory.Exists(Dir)) Directory.Delete(Dir, true);
+            foreach (var f in Directory.GetFiles(_temp, PreimportPattern))
+            {
+                if (_preimportsBefore.Contains(f)) continue;
+                try { File.Delete(f); }
+                catch { /* 清理失败不影响测试结果 */ }
+            }
+        }
+    }
 
     /// <summary>关窗即退出（不缩到托盘）、跳过首引导览，避免测试里冒出无关弹窗。</summary>
     static void WriteSettings(SandboxScope sb) =>
@@ -63,6 +92,9 @@ public class Fix1130BackupHooksTests
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
+
+    static List<TodoItem> ReadTodos(ZipArchive zip) =>
+        JsonSerializer.Deserialize(ReadEntry(zip, "todos.json"), TodoJsonContext.Default.ListTodoItem)!;
 
     /// <summary>让下一次 Restore 在隔离多余文件时抛错：数据目录内容与导入前完全一致，仅模拟导入失败。</summary>
     sealed class RestoreFailureScope : IDisposable
@@ -173,206 +205,178 @@ public class Fix1130BackupHooksTests
     public void ImportBackup_RestoreThrows_SubsequentTodoEditsStillPersist()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
-            // 包里没有的多余文件：Restore 隔离它时触发注入钩子抛错
-            File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
+        // 包里没有的多余文件：Restore 隔离它时触发注入钩子抛错
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
 
-            WpfStaHost.Run(() =>
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
             {
-                var win = CreateShownWindow();
-                try
+                using (new RestoreFailureScope())
                 {
-                    using (new RestoreFailureScope())
-                    {
-                        var importTask = StartImport(win, zipPath);
-                        Assert.True(ThemeDialog.IsOpen, "导入失败应弹提示");
-                        Assert.False(DismissAndAwait(importTask));
-                    }
-                    // 数据目录与导入前一致
-                    Assert.Equal("导入前的待办", Assert.Single(TodoStorage.Load()).Text);
-
-                    // 失败后照常新增一条待办（真实 UI 路径），再走关窗落盘：必须写进磁盘
-                    var inputBox = (TextBox)win.FindName("InputBox");
-                    inputBox.Text = "导入失败后新增的待办";
-                    ((Button)win.FindName("AddBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
-                    Assert.Contains(all, v => v.Text == "导入失败后新增的待办");
-
-                    win.FlushTodoOnClose();
-                    Assert.Contains(TodoStorage.Load(), item => item.Text == "导入失败后新增的待办");
+                    var importTask = StartImport(win, zipPath);
+                    Assert.True(ThemeDialog.IsOpen, "导入失败应弹提示");
+                    Assert.False(DismissAndAwait(importTask));
                 }
-                finally
-                {
-                    CleanupWindow(win);
-                }
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
-        }
+                // 数据目录与导入前一致
+                Assert.Equal("导入前的待办", Assert.Single(TodoStorage.Load()).Text);
+
+                // 失败后照常新增一条待办（真实 UI 路径），再走关窗落盘：必须写进磁盘
+                var inputBox = (TextBox)win.FindName("InputBox");
+                inputBox.Text = "导入失败后新增的待办";
+                ((Button)win.FindName("AddBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                Assert.Contains(all, v => v.Text == "导入失败后新增的待办");
+
+                win.FlushTodoOnClose();
+                Assert.Contains(TodoStorage.Load(), item => item.Text == "导入失败后新增的待办");
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
     }
 
     [Fact]
     public void ImportBackup_RestoreThrows_PendingDeleteIsCommittedSoNoOrphanAttachments()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         var doomed = new TodoItem { Text = "等待撤销的待办" };
         var attachment = Attachments.AddCopyBytes(doomed.Id, MinimalPng, ".png")!;
         TodoStorage.Save([doomed]);
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
-            File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
 
-            WpfStaHost.Run(() =>
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
             {
-                var win = CreateShownWindow();
-                try
+                var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
+                var vm = Assert.Single(all);
+                Assert.Equal(doomed.Text, vm.Text);
+
+                // 删除后处于 5 秒撤销窗口：附件此时必须还在
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { vm } });
+                WpfStaHost.Pump();
+                Assert.Empty(all);
+                var attachmentDir = Path.Combine(sb.DataDir, "attachments", doomed.Id.ToString("N"));
+                Assert.True(Directory.Exists(attachmentDir));
+                Assert.NotNull(Attachments.GetPath(doomed.Id, attachment));
+
+                using (new RestoreFailureScope())
                 {
-                    var all = GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all");
-                    var vm = Assert.Single(all);
-                    Assert.Equal(doomed.Text, vm.Text);
-
-                    // 删除后处于 5 秒撤销窗口：附件此时必须还在
-                    Invoke(win, "DeleteWithUndo", new object[] { new[] { vm } });
-                    WpfStaHost.Pump();
-                    Assert.Empty(all);
-                    var attachmentDir = Path.Combine(sb.DataDir, "attachments", doomed.Id.ToString("N"));
-                    Assert.True(Directory.Exists(attachmentDir));
-                    Assert.NotNull(Attachments.GetPath(doomed.Id, attachment));
-
-                    using (new RestoreFailureScope())
-                    {
-                        var importTask = StartImport(win, zipPath);
-                        Assert.True(ThemeDialog.IsOpen);
-                        Assert.False(DismissAndAwait(importTask));
-                    }
-
-                    // 导入失败：挂起的删除已按提交处理，附件不再滞留为无主文件；撤销提示一并收起
-                    Assert.False(Directory.Exists(attachmentDir));
-                    Assert.False(GetField<DispatcherTimer>(win, "_undoTimer").IsEnabled);
-                    Assert.Equal(Visibility.Collapsed, ((Border)win.FindName("UndoToast")).Visibility);
-
-                    // 被删待办不再复活：失败后补回的防抖写盘在关窗时落盘，磁盘与内存一致
-                    win.FlushTodoOnClose();
-                    Assert.DoesNotContain(TodoStorage.Load(), item => item.Id == doomed.Id);
+                    var importTask = StartImport(win, zipPath);
+                    Assert.True(ThemeDialog.IsOpen);
+                    Assert.False(DismissAndAwait(importTask));
                 }
-                finally
-                {
-                    CleanupWindow(win);
-                }
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
-        }
+
+                // 导入失败：挂起的删除已按提交处理，附件不再滞留为无主文件；撤销提示一并收起
+                Assert.False(Directory.Exists(attachmentDir));
+                Assert.False(GetField<DispatcherTimer>(win, "_undoTimer").IsEnabled);
+                Assert.Equal(Visibility.Collapsed, ((Border)win.FindName("UndoToast")).Visibility);
+
+                // 被删待办不再复活：失败后补回的防抖写盘在关窗时落盘，磁盘与内存一致
+                win.FlushTodoOnClose();
+                Assert.DoesNotContain(TodoStorage.Load(), item => item.Id == doomed.Id);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
     }
 
     [Fact]
     public void ImportBackup_RestoreThrows_CleanCloseClearsStaleDraftAgain()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
         MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "残留的旧草稿");
         var draftPath = sb.PathInData(Path.Combine("md-drafts", "draft.json"));
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
-            File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
 
-            WpfStaHost.Run(() =>
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
             {
-                var win = CreateShownWindow();
-                try
-                {
-                    // 先建笔记视图再泵消息：启动提示看到笔记页已存在就不会弹「发现未恢复的草稿」
-                    var md = (MdToolView)Invoke(win, "EnsureMdView")!;
-                    WpfStaHost.Pump();
-                    Assert.False(md.IsDirty);
+                // 先建笔记视图再泵消息：启动提示看到笔记页已存在就不会弹「发现未恢复的草稿」
+                var md = (MdToolView)Invoke(win, "EnsureMdView")!;
+                WpfStaHost.Pump();
+                Assert.False(md.IsDirty);
 
-                    using (new RestoreFailureScope())
-                    {
-                        var importTask = StartImport(win, zipPath);
-                        Assert.True(ThemeDialog.IsOpen);
-                        Assert.False(DismissAndAwait(importTask));
-                    }
-                    Assert.True(File.Exists(draftPath));
-
-                    // 干净关窗：旧草稿照常清掉，下次启动不再提示恢复
-                    Invoke(md, "HostWindow_Closed", win, EventArgs.Empty);
-                    Assert.False(File.Exists(draftPath));
-                }
-                finally
+                using (new RestoreFailureScope())
                 {
-                    CleanupWindow(win);
+                    var importTask = StartImport(win, zipPath);
+                    Assert.True(ThemeDialog.IsOpen);
+                    Assert.False(DismissAndAwait(importTask));
                 }
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
-        }
+                Assert.True(File.Exists(draftPath));
+
+                // 干净关窗：旧草稿照常清掉，下次启动不再提示恢复
+                Invoke(md, "HostWindow_Closed", win, EventArgs.Empty);
+                Assert.False(File.Exists(draftPath));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
     }
 
     [Fact]
     public void ImportBackup_RestoreThrows_DirtyCloseWritesDraftAgain()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
         MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "残留的旧草稿");
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
-            File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
 
-            WpfStaHost.Run(() =>
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
             {
-                var win = CreateShownWindow();
-                try
+                var md = (MdToolView)Invoke(win, "EnsureMdView")!;
+                WpfStaHost.Pump();
+
+                using (new RestoreFailureScope())
                 {
-                    var md = (MdToolView)Invoke(win, "EnsureMdView")!;
-                    WpfStaHost.Pump();
-
-                    using (new RestoreFailureScope())
-                    {
-                        var importTask = StartImport(win, zipPath);
-                        Assert.True(ThemeDialog.IsOpen);
-                        Assert.False(DismissAndAwait(importTask));
-                    }
-
-                    // 失败后编辑笔记再关窗：脏内容必须补写为草稿，而不是被跳过留下旧草稿
-                    var editor = (TextBox)md.FindName("Editor")!;
-                    editor.Text = "导入失败后敲下的笔记";
-                    Assert.True(md.IsDirty);
-                    Invoke(md, "HostWindow_Closed", win, EventArgs.Empty);
-
-                    var draft = MdDraftStore.TryLoad();
-                    Assert.NotNull(draft);
-                    Assert.Equal("导入失败后敲下的笔记", draft!.Content);
+                    var importTask = StartImport(win, zipPath);
+                    Assert.True(ThemeDialog.IsOpen);
+                    Assert.False(DismissAndAwait(importTask));
                 }
-                finally
-                {
-                    CleanupWindow(win);
-                }
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
-        }
+
+                // 失败后编辑笔记再关窗：脏内容必须补写为草稿，而不是被跳过留下旧草稿
+                var editor = (TextBox)md.FindName("Editor")!;
+                editor.Text = "导入失败后敲下的笔记";
+                Assert.True(md.IsDirty);
+                Invoke(md, "HostWindow_Closed", win, EventArgs.Empty);
+
+                var draft = MdDraftStore.TryLoad();
+                Assert.NotNull(draft);
+                Assert.Equal("导入失败后敲下的笔记", draft!.Content);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
     }
 
     // ---------- 修复项 2：恢复成功但拉起新进程失败时给出明确提示并仍然退出 ----------
@@ -381,9 +385,9 @@ public class Fix1130BackupHooksTests
     public void ImportBackup_RestoreSucceededButRestartFailed_AlertsAndStillExits()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
         var startCalls = 0;
         var shutdownCalls = 0;
         // 注入：新实例拉不起来（杀软拦截 / exe 被占用）；退出动作只计数，不能真的关掉测试共享的 Dispatcher
@@ -395,7 +399,7 @@ public class Fix1130BackupHooksTests
         MainWindow.ShutdownAppForTests = () => shutdownCalls++;
         try
         {
-            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
+            var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
 
             WpfStaHost.Run(() =>
             {
@@ -430,7 +434,6 @@ public class Fix1130BackupHooksTests
         {
             MainWindow.StartNewInstanceForTests = null;
             MainWindow.ShutdownAppForTests = null;
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
         }
     }
 
@@ -440,49 +443,41 @@ public class Fix1130BackupHooksTests
     public void ExportBackup_FlushesPendingDebouncedSavesBeforePacking()
     {
         using var sb = new SandboxScope();
+        using var work = new WorkScope();
         WriteSettings(sb);
         TodoStorage.Save([new TodoItem { Text = "磁盘上的待办" }]);
         LauncherStorage.Save(new LauncherData
         {
             Categories = { new LaunchCategory { Name = "", Items = { new LaunchItem { Name = "已落盘的启动项", Path = "a.exe" } } } },
         });
-        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var zipPath = Path.Combine(workDir, "export.zip");
+        var zipPath = work.PathIn("export.zip");
 
-            WpfStaHost.Run(() =>
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
             {
-                var win = CreateShownWindow();
-                try
+                // 模拟用户勾选待办 / 编辑启动器后处于 300ms 防抖窗口内：内存已变、磁盘未变
+                GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all")[0].IsDone = true;
+                LauncherStorage.ScheduleSave(new LauncherData
                 {
-                    // 模拟用户勾选待办 / 编辑启动器后处于 300ms 防抖窗口内：内存已变、磁盘未变
-                    GetField<System.Collections.ObjectModel.ObservableCollection<TodoViewModel>>(win, "_all")[0].IsDone = true;
-                    LauncherStorage.ScheduleSave(new LauncherData
-                    {
-                        Categories = { new LaunchCategory { Name = "", Items = { new LaunchItem { Name = "防抖中的启动项", Path = "b.exe" } } } },
-                    });
-                    Assert.False(Assert.Single(TodoStorage.Load()).IsDone);
+                    Categories = { new LaunchCategory { Name = "", Items = { new LaunchItem { Name = "防抖中的启动项", Path = "b.exe" } } } },
+                });
+                Assert.False(Assert.Single(TodoStorage.Load()).IsDone);
 
-                    win.ExportBackup(zipPath);
+                win.ExportBackup(zipPath);
 
-                    // 备份里必须带上防抖尚未落盘的最近修改，否则日后用它恢复会丢这一笔
-                    using var zip = ZipFile.OpenRead(zipPath);
-                    var todos = JsonSerializer.Deserialize(ReadEntry(zip, "todos.json"), TodoJsonContext.Default.ListTodoItem)!;
-                    Assert.True(Assert.Single(todos).IsDone);
-                    var tools = JsonSerializer.Deserialize(ReadEntry(zip, "tools.json"), LauncherJsonContext.Default.LauncherData)!;
-                    Assert.Contains(tools.Categories.SelectMany(c => c.Items), item => item.Name == "防抖中的启动项");
-                }
-                finally
-                {
-                    CleanupWindow(win);
-                }
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
-        }
+                // 备份里必须带上防抖尚未落盘的最近修改，否则日后用它恢复会丢这一笔
+                using var zip = ZipFile.OpenRead(zipPath);
+                Assert.True(Assert.Single(ReadTodos(zip)).IsDone);
+                var tools = JsonSerializer.Deserialize(ReadEntry(zip, "tools.json"), LauncherJsonContext.Default.LauncherData)!;
+                Assert.Contains(tools.Categories.SelectMany(c => c.Items), item => item.Name == "防抖中的启动项");
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
     }
 
     // ---------- 修复项 4：导出失败弹窗不再错用「导入失败」文案 ----------
@@ -512,6 +507,48 @@ public class Fix1130BackupHooksTests
                 Assert.True(ThemeDialog.TryHandleEscape());
                 WpfStaHost.Pump();
                 Assert.False(ThemeDialog.IsOpen);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    // ---------- 修复项 5：导入失败提示附上导入前安全副本的路径 ----------
+
+    [Fact]
+    public void ImportBackup_RestoreThrows_FailureAlertKeepsPreimportCopyPath()
+    {
+        using var sb = new SandboxScope();
+        using var work = new WorkScope();
+        WriteSettings(sb);
+        TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
+        var zipPath = WriteBackupZip(work.Dir, TodosJson(new TodoItem { Text = BackupTodoText }));
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
+            {
+                using (new RestoreFailureScope())
+                {
+                    var importTask = StartImport(win, zipPath);
+                    Assert.True(ThemeDialog.IsOpen);
+
+                    // 失败提示里必须给出导入前安全副本的路径，且该副本确实存在、装的是导入前的数据
+                    var copyLine = DialogTexts(win).SelectMany(t => t.Split('\n'))
+                        .FirstOrDefault(line => line.Contains("JeffBox-preimport-"));
+                    Assert.NotNull(copyLine);
+                    var keptCopy = copyLine!.Trim();
+                    Assert.StartsWith(Path.GetTempPath(), keptCopy, StringComparison.OrdinalIgnoreCase);
+                    Assert.True(File.Exists(keptCopy), "安全副本应存在于磁盘: " + keptCopy);
+                    using var zip = ZipFile.OpenRead(keptCopy);
+                    Assert.Equal("导入前的待办", Assert.Single(ReadTodos(zip)).Text);
+
+                    Assert.False(DismissAndAwait(importTask));
+                }
             }
             finally
             {

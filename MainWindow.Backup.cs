@@ -66,6 +66,8 @@ public partial class MainWindow
         if (!skipConfirm && !await Views.ThemeDialog.ConfirmAsync(Loc.Get("BackupImportConfirm"),
                 Loc.Get("BackupImport"), danger: true))
             return false;
+        // 覆盖前把当前数据先存一份临时安全副本，误导入还能救；路径带回失败提示，强杀/回滚不完整时有迹可循
+        string? preimportCopy = null;
         try
         {
             // 抑制关闭流程里的旧数据落盘，避免覆盖刚恢复的备份文件
@@ -77,8 +79,7 @@ public partial class MainWindow
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();
 
-            // 覆盖前把当前数据先存一份临时安全副本，误导入还能救
-            _ = DataBackup.ExportToTemp();
+            preimportCopy = DataBackup.ExportToTemp();
             DataBackup.Restore(zipPath);
 
             // 先释放 IPC 与单实例互斥体，再拉起新进程并传入 --wait-pid 等待本进程彻底退出
@@ -128,7 +129,10 @@ public partial class MainWindow
             // 导入前取消的待办防抖写盘补回来，磁盘重新跟上内存（否则直接关窗会丢掉导入前的最后一次修改）
             ScheduleTodoSave(refreshCalendar: false);
             AppLog.Error("BackupImport", ex, zipPath);
-            await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("ImportFailed") + " · " + zipPath);
+            var detail = Loc.Get("ImportFailed") + " · " + zipPath;
+            if (!string.IsNullOrEmpty(preimportCopy))
+                detail += "\n" + Loc.F("Shell.BackupPreimportKeptFmt", preimportCopy);
+            await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), detail);
             return false;
         }
     }

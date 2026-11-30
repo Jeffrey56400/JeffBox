@@ -49,5 +49,6 @@ public sealed partial class Loc
         new("Shell.PendingDraftAction", ("前往笔记恢复", "Go to Notes")),
         new("Shell.BackupRestoredRestartFailed", ("数据已恢复为备份内容，但自动重新启动失败。\n请手动重新打开 JeffBox。", "Your data has been restored from the backup, but JeffBox could not restart automatically.\nPlease reopen JeffBox manually.")),
         new("Shell.BackupExportFailed", ("导出失败", "Export failed")),
+        new("Shell.BackupPreimportKeptFmt", ("导入前的数据已另存为安全副本：\n{0}", "Your pre-import data was saved as a safety copy:\n{0}")),
     ];
 }
