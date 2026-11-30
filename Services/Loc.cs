@@ -432,6 +432,7 @@ public sealed partial class Loc : INotifyPropertyChanged
             MdStrings(),
             LauncherStrings(),
             ControlsStrings(),
+            BackupStrings(),
         })
         {
             foreach (var kv in src)
