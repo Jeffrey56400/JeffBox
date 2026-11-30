@@ -167,12 +167,16 @@ public partial class MdToolView : UserControl
         UpdatePathLabel();
     }
 
+    /// <summary>预览内相对链接的基目录（与 MdBlockHost 渲染时读取的是同一个附加属性值）：纯文本 / 查找口径必须与渲染一致</summary>
+    string? LinkBaseDir => PreviewList.GetValue(MarkdownLite.LinkBaseDirProperty) as string;
+
     string GetFullPreviewPlainText()
     {
         var sb = new StringBuilder();
+        var linkBaseDir = LinkBaseDir;
         foreach (var b in _doc.Blocks)
         {
-            var t = MarkdownLite.GetBlockPlainText(b);
+            var t = MarkdownLite.GetBlockPlainText(b, linkBaseDir);
             if (t.Length == 0) continue;
             if (sb.Length > 0) sb.Append('\n');
             sb.Append(t);
@@ -1689,9 +1693,10 @@ public partial class MdToolView : UserControl
             _previewMatches.Clear();
 
             var blocks = _doc.Blocks;
+            var linkBaseDir = LinkBaseDir; // 与渲染同口径：可点击的相对链接只算链接文字，偏移才对得上
             for (int b = 0; b < blocks.Count; b++)
             {
-                var plain = MarkdownLite.GetBlockPlainText(blocks[b]);
+                var plain = MarkdownLite.GetBlockPlainText(blocks[b], linkBaseDir);
                 if (plain.Length == 0) continue;
                 int pos = 0;
                 while (pos < plain.Length)

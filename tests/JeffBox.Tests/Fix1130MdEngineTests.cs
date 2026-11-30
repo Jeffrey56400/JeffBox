@@ -534,6 +534,143 @@ public class Fix1130MdEngineTests
         });
     }
 
+    [Fact]
+    public void RenderedTextBlocks_Match_GetBlockPlainText_WhenLinkBaseDirIsSet()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        Directory.CreateDirectory(docDir);
+        File.WriteAllText(Path.Combine(docDir, "note.txt"), "hello");
+        // 可点击（基目录下存在）/ 不可点击（不存在）的相对链接 + 绝对链接混排：纯文本口径必须与渲染一致
+        var md = "[doc](note.txt) and [missing](nope.txt) then [web](https://example.com) end\n> [doc](note.txt) quote\n- [doc](note.txt) item";
+
+        WpfStaHost.Run(() =>
+        {
+            Theme.EnsureRegistered();
+            Theme.Apply(Theme.Light);
+            var doc = MarkdownLite.Parse(md);
+            foreach (var block in doc.Blocks)
+            {
+                var el = MarkdownLite.CreateElement(block, _ => null, docDir);
+                var tbs = new List<TextBlock>();
+                CollectAllTextBlocks(el, tbs);
+                // 按 Inline 递归收集 Run 文本（TextRange.Text 会丢掉位于 TextBlock 开头的 Hyperlink 文本，不能用来量渲染结果）
+                var rendered = string.Join("\n", tbs.Select(InlineText));
+                Assert.Equal(rendered, MarkdownLite.GetBlockPlainText(block, docDir));
+                if (block.Kind is not (MdBlockKind.UnorderedList or MdBlockKind.OrderedList))
+                    Assert.Equal(rendered, MarkdownLite.StripInlineSyntax(block.Text, docDir)); // 列表块的项目符号前缀不在 StripInlineSyntax 口径里
+                // 不传基目录仍是旧口径（相对链接按原文保留）：调用方必须传与渲染相同的基目录
+                Assert.Contains("[doc](note.txt)", MarkdownLite.GetBlockPlainText(block));
+            }
+            Assert.Equal("doc and [missing](nope.txt) then web end", MarkdownLite.GetBlockPlainText(doc.Blocks[0], docDir));
+        });
+    }
+
+    [Fact]
+    public void Preview_Highlight_BlockStartingWithClickableLink_MeasuresFullLength()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        Directory.CreateDirectory(docDir);
+        File.WriteAllText(Path.Combine(docDir, "note.txt"), "hello");
+        // 表格首格以可点击链接开头：若用 TextRange.Text 量长度会短 1 个字符（"d" 被丢掉），
+        // 偏移 5 的 "target" 就会落到第二格的第 1 个字符上
+        var path = Path.Combine(docDir, "table.md");
+        File.WriteAllText(path, "| [d](note.txt) xy | target |\n| --- | --- |\n| z | w |", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window { Width = 900, Height = 650, Content = view, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Opacity = 0 };
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                InvokeNonPublic(view, "LoadFile", path, null);
+                InvokeNonPublic(view, "EnterPreviewMode");
+                WpfStaHost.Pump();
+
+                var sel = GetField<MdPreviewSelection>(view, "_selection");
+                var previewList = (ItemsControl)view.FindName("PreviewList")!;
+                var doc = GetField<MdDocument>(view, "_doc");
+                var plain = MarkdownLite.GetBlockPlainText(doc.Blocks[0], docDir);
+                Assert.Equal("d xy\ttarget\nz\tw", plain);
+                Assert.Equal(5, plain.IndexOf("target", StringComparison.Ordinal));
+
+                var container0 = (FrameworkElement)previewList.ItemContainerGenerator.ContainerFromIndex(0)!;
+                sel.HighlightBlockRange(container0, 5, "target".Length);
+                var findTb = GetField<TextBlock?>(sel, "_findTb");
+                Assert.NotNull(findTb);
+                Assert.Equal("target", GetText(findTb!));
+                Assert.Equal(0, GetField<int>(sel, "_findStart"));
+                Assert.Equal("target".Length, GetField<int>(sel, "_findLength"));
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    static string InlineText(TextBlock tb) => string.Concat(tb.Inlines.Select(InlineTextOf));
+
+    static string InlineTextOf(Inline inline) => inline switch
+    {
+        Run r => r.Text,
+        LineBreak => "\n",
+        Span s => string.Concat(s.Inlines.Select(InlineTextOf)),
+        _ => "",
+    };
+
+    [Fact]
+    public void MdBlockHost_Rerenders_WhenLinkBaseDirChanges()
+    {
+        using var sb = new SandboxScope();
+        var dirA = sb.PathInData("a");
+        var dirB = sb.PathInData("b");
+        Directory.CreateDirectory(dirA);
+        Directory.CreateDirectory(dirB);
+        File.WriteAllText(Path.Combine(dirA, "note.txt"), "hello");
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window { Width = 900, Height = 600, Content = view, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Opacity = 0 };
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                var previewList = (ItemsControl)view.FindName("PreviewList")!;
+                var editor = (System.Windows.Controls.TextBox)view.FindName("Editor")!;
+                editor.Text = "[doc](note.txt)";
+                previewList.SetValue(MarkdownLite.LinkBaseDirProperty, dirA);
+                InvokeNonPublic(view, "EnterPreviewMode");
+                WpfStaHost.Pump();
+
+                var hosts = FindVisualChildren<MdBlockHost>(previewList).ToList();
+                Assert.True(hosts.Count > 0,
+                    $"hosts={hosts.Count} items={previewList.Items.Count} vis={previewList.IsVisible} h={previewList.ActualHeight} " +
+                    $"c0={previewList.ItemContainerGenerator.ContainerFromIndex(0)?.GetType().Name ?? "null"} " +
+                    $"tbCount={FindVisualChildren<TextBlock>(previewList).Count()} base={previewList.GetValue(MarkdownLite.LinkBaseDirProperty)}");
+                var hostCtl = hosts[0];
+                Assert.Single(FindVisualChildren<TextBlock>(hostCtl).SelectMany(tb => tb.Inlines.OfType<Hyperlink>()));
+
+                // 基目录变化（另存为到别的目录），同一 MdBlock 引用再次 SyncContent：必须重读基目录重建内容
+                previewList.SetValue(MarkdownLite.LinkBaseDirProperty, dirB);
+                InvokeNonPublic(hostCtl, "SyncContent");
+                hostCtl.UpdateLayout(); // Content 替换后 ContentPresenter 要等一次布局才重建可视树
+                Assert.Equal("[doc](note.txt)", InlineText(FindVisualChildren<TextBlock>(hostCtl).Single()));
+                Assert.Empty(FindVisualChildren<TextBlock>(hostCtl).SelectMany(tb => tb.Inlines.OfType<Hyperlink>()));
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
     static void CollectAllTextBlocks(DependencyObject root, List<TextBlock> result)
     {
         if (root is TextBlock tb)

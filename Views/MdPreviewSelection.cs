@@ -496,8 +496,26 @@ public sealed class MdPreviewSelection
             CollectTextBlocks(VisualTreeHelper.GetChild(root, i), result);
     }
 
-    static int GetPlainTextLength(TextBlock tb) =>
-        new TextRange(tb.ContentStart, tb.ContentEnd).Text.Length;
+    /// <summary>
+    /// 渲染后的纯文本长度：按文本指针逐段累加 run 长度（与 GetPointersByOffset 的走法一致）。
+    /// 不能用 TextRange.Text——它会把位于 TextBlock 开头的 Hyperlink 文本整个丢掉，
+    /// 以可点击链接开头的块量出来就短了几个字符，之后的命中偏移会整体错位。
+    /// </summary>
+    static int GetPlainTextLength(TextBlock tb)
+    {
+        int len = 0;
+        TextPointer? ptr = tb.ContentStart;
+        while (ptr != null && ptr.CompareTo(tb.ContentEnd) < 0)
+        {
+            if (ptr.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+                len += ptr.GetTextRunLength(LogicalDirection.Forward);
+            else if (ptr.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementStart &&
+                     ptr.GetAdjacentElement(LogicalDirection.Forward) is LineBreak)
+                len++; // 与 TextRange.Text 口径一致：换行元素计 1 个字符
+            ptr = ptr.GetNextContextPosition(LogicalDirection.Forward);
+        }
+        return len;
+    }
 
     static (TextPointer? Start, TextPointer? End) GetPointersByOffset(TextBlock tb, int startOffset, int length)
     {

@@ -13,6 +13,7 @@ public sealed class MdBlockHost : ContentControl
 {
     MdBlock? _renderedBlock;
     Func<string, string?>? _cachedResolver;
+    string? _renderedLinkBaseDir;
 
     public MdBlockHost()
     {
@@ -37,15 +38,19 @@ public sealed class MdBlockHost : ContentControl
             return;
         }
 
-        if (ReferenceEquals(_renderedBlock, block) && Content != null)
+        // 链接基目录每次都重新读取：宿主视图切换文档 / 另存为到别的目录时会更新该附加属性，
+        // 即使 MdBlock 引用没变，基目录变了也要重建（可点击链接随之增减）
+        var linkBaseDir = FindLinkBaseDir();
+        if (ReferenceEquals(_renderedBlock, block) && Content != null &&
+            string.Equals(_renderedLinkBaseDir, linkBaseDir, StringComparison.OrdinalIgnoreCase))
             return;
 
         var resolver = ResolveHostResolver();
         if (resolver == null) return;
 
         _renderedBlock = block;
-        // 链接基目录每次渲染都重新读取：宿主视图切换文档时会更新该附加属性
-        Content = MarkdownLite.CreateElement(block, resolver, FindLinkBaseDir());
+        _renderedLinkBaseDir = linkBaseDir;
+        Content = MarkdownLite.CreateElement(block, resolver, linkBaseDir);
     }
 
     /// <summary>

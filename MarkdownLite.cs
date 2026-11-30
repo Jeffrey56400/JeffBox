@@ -681,25 +681,28 @@ public static partial class MarkdownLite
         }
     }
 
-    /// <summary>提取块对应的可见纯文本（与 FillInlines 渲染口径一致，供预览搜索定位）</summary>
-    public static string GetBlockPlainText(MdBlock block)
+    /// <summary>
+    /// 提取块对应的可见纯文本（与 FillInlines 渲染口径一致，供预览搜索定位）。
+    /// linkBaseDir 须与渲染时使用的基目录相同，可点击的相对链接才会同样只保留链接文字。
+    /// </summary>
+    public static string GetBlockPlainText(MdBlock block, string? linkBaseDir = null)
     {
         return block.Kind switch
         {
             MdBlockKind.EmptyHint or MdBlockKind.Blank or MdBlockKind.Divider => "",
             MdBlockKind.Code or MdBlockKind.MathBlock => block.Text,
-            MdBlockKind.Footnote => block.Extra + " " + StripInlineSyntax(block.Text),
+            MdBlockKind.Footnote => block.Extra + " " + StripInlineSyntax(block.Text, linkBaseDir),
             MdBlockKind.UnorderedList =>
                 (block.IntParam % 3 == 0 ? "\u2022" : block.IntParam % 3 == 1 ? "\u25E6" : "\u25AA") + "  " +
-                StripInlineSyntax(block.Text),
-            MdBlockKind.OrderedList => block.Extra + ".  " + StripInlineSyntax(block.Text),
+                StripInlineSyntax(block.Text, linkBaseDir),
+            MdBlockKind.OrderedList => block.Extra + ".  " + StripInlineSyntax(block.Text, linkBaseDir),
             MdBlockKind.Table when block.TableRows != null => string.Join("\n",
-                block.TableRows.Select(r => string.Join("\t", r.Cells.Select(StripInlineSyntax)))),
-            _ => StripInlineSyntax(block.Text),
+                block.TableRows.Select(r => string.Join("\t", r.Cells.Select(c => StripInlineSyntax(c, linkBaseDir))))),
+            _ => StripInlineSyntax(block.Text, linkBaseDir),
         };
     }
 
-    public static string StripInlineSyntax(string text)
+    public static string StripInlineSyntax(string text, string? linkBaseDir = null)
     {
         if (string.IsNullOrEmpty(text)) return "";
         var matches = InlineToken().Matches(text);
@@ -723,7 +726,7 @@ public static partial class MarkdownLite
             else
             {
                 var inner = LinkToken().Match(tok);
-                if (inner.Success && IsSafeUri(inner.Groups[2].Value))
+                if (inner.Success && IsSafeUri(inner.Groups[2].Value, linkBaseDir))
                     sb.Append(inner.Groups[1].Value);
                 else
                     sb.Append(tok);

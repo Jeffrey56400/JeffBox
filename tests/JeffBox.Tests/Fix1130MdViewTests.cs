@@ -692,4 +692,49 @@ public class Fix1130MdViewTests
             Assert.Equal(new Uri(Path.Combine(MdDraftStore.DraftDir, "linked.txt"), UriKind.Absolute), link.NavigateUri);
         });
     }
+
+    // ---------- 11B：预览查找的纯文本口径必须与渲染使用同一基目录（可点击链接只算链接文字） ----------
+
+    [Fact]
+    public void PreviewFind_WithClickableRelativeLink_HighlightsRenderedLinkText()
+    {
+        using var sb = new SandboxScope();
+        var docDir = sb.PathInData("notes");
+        Directory.CreateDirectory(docDir);
+        File.WriteAllText(Path.Combine(docDir, "note.txt"), "hello", MdFileIo.Utf8NoBom);
+        var path = Path.Combine(docDir, "doc.md");
+        File.WriteAllText(path, "[doc](note.txt) then target", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            InvokeNonPublic(view, "LoadFile", path, null);
+            InvokeNonPublic(view, "EnterPreviewMode");
+            WpfStaHost.Pump();
+            var findBox = (TextBox)view.FindName("FindBox")!;
+            var findCount = (TextBlock)view.FindName("FindCount")!;
+
+            // 渲染文本是 "doc then target"：按同一口径算出的偏移 9 要高亮到 "target"，
+            // 而不是按原文 "[doc](note.txt) then target" 算出偏移 21 后落空
+            findBox.Text = "target";
+            Assert.Equal("1/1", findCount.Text);
+            var sel = GetField<MdPreviewSelection>(view, "_selection");
+            Assert.Equal(9, GetField<int>(sel, "_findStart"));
+            Assert.Equal("target".Length, GetField<int>(sel, "_findLength"));
+            var findTb = GetField<TextBlock?>(sel, "_findTb");
+            Assert.NotNull(findTb);
+            Assert.Contains("doc then target", InlineText(findTb!));
+        });
+    }
+
+    static string InlineText(TextBlock tb) => string.Concat(tb.Inlines.Select(InlineTextOf));
+
+    static string InlineTextOf(Inline inline) => inline switch
+    {
+        Run r => r.Text,
+        LineBreak => "\n",
+        Span s => string.Concat(s.Inlines.Select(InlineTextOf)),
+        _ => "",
+    };
 }
