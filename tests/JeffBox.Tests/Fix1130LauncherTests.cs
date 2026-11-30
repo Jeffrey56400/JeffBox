@@ -417,21 +417,41 @@ public class Fix1130LauncherTests
     // ---------- 修复项 5：file:// UNC 形式的目标不支持 ----------
 
     [Fact]
-    public void LauncherTarget_FileUriWithUncHost_ClassifiesFromUncLocalPath()
+    public void LauncherTarget_FileUriUncForm_LocalPathIsUncWithoutTouchingDisk()
     {
+        // 纯逻辑（不触盘、不依赖网络）：file://host/share/x 的 LocalPath 即 \\host\share\x，
+        // Classify 正是对这个 LocalPath 做 Directory/File.Exists 探测
+        var uri = new Uri("file://host/share/x", UriKind.Absolute);
+        Assert.True(uri.IsUnc);
+        Assert.Equal(@"\\host\share\x", uri.LocalPath);
+    }
+
+    [Fact]
+    public void LauncherTarget_FileUriWithUncHost_ClassifiesSameAsDirectUnc()
+    {
+        // 只探测本机的管理共享（环回 SMB），不访问网络上的其它主机。可达与否只决定预期值而非前置断言：
+        // 非提升令牌（UAC 过滤）、关闭管理共享或 Server 服务停止的机器上它不可达，此时两种写法都应判 Invalid
         var machine = Environment.MachineName;
         var adminShareDir = $@"\\{machine}\C$\Windows";
-        // 前提：本机默认管理共享 C$ 可访问（关闭管理共享的机器上此用例的前置断言会明确失败）
-        Assert.True(System.IO.Directory.Exists(adminShareDir), $"前提条件：管理共享 {adminShareDir} 应可访问");
+        var reachable = System.IO.Directory.Exists(adminShareDir);
 
-        // file://机器名/C$/Windows → 与直接写 UNC 一致地识别为目录（此前被判 Invalid）
-        // 注：Uri 会把主机名归一化为小写，路径比较按 Windows 惯例忽略大小写
-        var kind = LauncherTarget.Classify($"file://{machine}/C$/Windows", out _, out var resolved);
-        Assert.Equal(LaunchTargetKind.Directory, kind);
-        Assert.Equal(adminShareDir, resolved, ignoreCase: true);
+        // file://机器名/C$/Windows 与直接写 UNC 必须识别成同一结果（此前 file:// 形式被判 Invalid）
+        var fileUriKind = LauncherTarget.Classify($"file://{machine}/C$/Windows", out _, out var fileUriResolved);
         var directKind = LauncherTarget.Classify(adminShareDir, out _, out var directResolved);
-        Assert.Equal(directKind, kind);
-        Assert.Equal(directResolved, resolved, ignoreCase: true);
+        var expected = reachable ? LaunchTargetKind.Directory : LaunchTargetKind.Invalid;
+        Assert.Equal(expected, fileUriKind);
+        Assert.Equal(directKind, fileUriKind);
+        if (reachable)
+        {
+            // 注：Uri 会把主机名归一化为小写，路径比较按 Windows 惯例忽略大小写
+            Assert.Equal(adminShareDir, fileUriResolved, ignoreCase: true);
+            Assert.Equal(directResolved, fileUriResolved, ignoreCase: true);
+        }
+        else
+        {
+            Assert.Null(fileUriResolved);
+            Assert.Null(directResolved);
+        }
 
         // 不存在的 UNC 主机：file:// 形式与 UNC 直写判成一致（Invalid），不因写法不同而漂移
         Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify(@"\\no-such-host-jeffbox\share\tool.exe", out _, out _));
