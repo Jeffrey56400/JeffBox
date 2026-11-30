@@ -734,7 +734,95 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R7：不可访问的子目录不能被静默略过 ----------
+
+    /// <summary>
+    /// 模拟 ACL 损坏的子目录：让对它的目录枚举抛 UnauthorizedAccessException。
+    /// 不用真实拒绝访问 ACE：测试进程通常是提升权限的管理员（.NET 以备份语义打开目录，ACE 拦不住），CI 上同样不可靠。
+    /// </summary>
+    static void DenyEnumerationOf(string lockedDir)
+    {
+        FsWalk.EnumerateDirectoriesOverride = dir =>
+            string.Equals(dir, lockedDir, StringComparison.OrdinalIgnoreCase)
+                ? ThrowUnauthorized()
+                : Directory.GetDirectories(dir);
+
+        static IEnumerable<string> ThrowUnauthorized()
+        {
+            yield return Path.Combine(Path.GetTempPath(), "never-listed.txt");
+            throw new UnauthorizedAccessException("Access to the path is denied (injected).");
+        }
+    }
+
+    [Fact]
+    public void Export_InaccessibleSubdir_ThrowsInsteadOfSilentlySkipping()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("a.txt"), "visible");
+        var locked = sb.PathInData("locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(locked, "secret.txt"), "must not be silently dropped");
+        var zipPath = TempZip("jb-acl-export");
+        DenyEnumerationOf(locked);
+        try
+        {
+            // 导出必须失败可见（SearchOption 重载的旧行为），而不是给用户一份缺了子目录、毫无提示的备份
+            Assert.Throws<UnauthorizedAccessException>(() => DataBackup.Export(zipPath));
+            Assert.False(File.Exists(zipPath)); // 临时 zip 已清理
+        }
+        finally
+        {
+            FsWalk.EnumerateDirectoriesOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_InaccessibleSubdir_ThrowsBeforeTouchingDataDir()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var locked = sb.PathInData("locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(locked, "secret.txt"), "must not be silently dropped");
+        var before = Snapshot(sb.DataDir);
+        var zipPath = TempZip("jb-acl-restore");
+        DenyEnumerationOf(locked);
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+
+            // 隔离阶段枚举到不可访问的子目录：抛异常而不是静默略过，且发生在任何文件被移动之前
+            Assert.Throws<UnauthorizedAccessException>(() => DataBackup.Restore(zipPath));
+
+            Assert.Equal(before, Snapshot(sb.DataDir));
+            Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+        }
+        finally
+        {
+            FsWalk.EnumerateDirectoriesOverride = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
+
+    /// <summary>运行 icacls 并返回退出码（0 成功）。用来给沙箱目录加/去拒绝访问 ACE，模拟 ACL 损坏的子目录。</summary>
+    static int RunIcacls(string arguments)
+    {
+        using var p = Process.Start(new ProcessStartInfo("icacls.exe", arguments)
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        p.WaitForExit(15000);
+        return p.ExitCode;
+    }
 
     static string TempZip(string prefix) =>
         Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N") + ".zip");

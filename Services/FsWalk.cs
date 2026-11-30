@@ -31,6 +31,9 @@ internal static class FsWalk
     /// </summary>
     internal static Func<string, bool?>? IsLinkOverride;
 
+    /// <summary>测试注入点：替换子目录枚举（模拟 ACL 损坏、不可访问的子目录）。正常流程为 null。</summary>
+    internal static Func<string, IEnumerable<string>>? EnumerateDirectoriesOverride;
+
     /// <summary>路径是否为 junction / 符号链接。探测抛异常（条目刚被删等）按链接处理：保守跳过，不让整个操作失败。</summary>
     internal static bool IsLink(string fullPath)
     {
@@ -72,7 +75,8 @@ internal static class FsWalk
             try
             {
                 // 单参重载沿用 SearchOption 重载的兼容语义：含隐藏/系统项，不可访问的子目录抛异常
-                subs = Directory.GetDirectories(dir);
+                var subDirs = EnumerateDirectoriesOverride?.Invoke(dir) ?? Directory.GetDirectories(dir);
+                subs = subDirs.ToArray(); // 在 try 内物化：注入的枚举在这里抛出，不可访问的子目录不会被静默略过
                 files = dirsOnly ? [] : Directory.GetFiles(dir);
             }
             catch (Exception ex) when (options.IgnoreInaccessible && ex is UnauthorizedAccessException)
