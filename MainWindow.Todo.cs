@@ -665,14 +665,13 @@ public partial class MainWindow
     void RetractSpawnedOccurrence(TodoViewModel completedVm)
     {
         var spawnedId = completedVm.Item.SpawnedNextId;
-        if (spawnedId is Guid pendingId && pendingId != Guid.Empty &&
-            FindVmById(pendingId) == null && IsPendingUndo(pendingId))
+        if (spawnedId is not Guid id || id == Guid.Empty)
+            return; // 旧版数据只有 RecurrenceSpawned、没有下一期 Id：无从撤回，保持标记以免再次勾选生成重复的下一期
+        var spawned = FindVmById(id);
+        if (spawned == null && IsPendingUndo(id))
             return; // 下一期还在 5 秒撤销窗口里（可被撤销复活）：视作仍然存活、保留标记，避免复活后再勾选生成重复的下一期
         completedVm.Item.RecurrenceSpawned = false;
         completedVm.Item.SpawnedNextId = null;
-        if (spawnedId is not Guid id || id == Guid.Empty) return;
-
-        var spawned = FindVmById(id);
         if (spawned == null) return;
 
         if (_detailVm != null && spawned.Flatten().Any(d => ReferenceEquals(d, _detailVm)))

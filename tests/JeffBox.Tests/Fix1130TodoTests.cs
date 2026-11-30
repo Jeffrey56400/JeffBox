@@ -294,6 +294,48 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 4：旧版数据只有 RecurrenceSpawned 没有 SpawnedNextId 时，取消勾选不清标记 ----------
+
+    [Fact]
+    public void Retract_LegacySpawnedFlagWithoutNextId_KeepsFlag_AndNextCheckDoesNotDuplicate()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                // v1.0.x 勾选完成的重复任务：只有 RecurrenceSpawned=true、没有下一期 Id，旧版生成的下一期仍在列表里
+                var legacy = new TodoViewModel(new TodoItem
+                {
+                    Text = "Monthly report",
+                    DueAt = DateTime.Today.AddMonths(-1).AddHours(9),
+                    Recurrence = TodoRecurrence.Monthly,
+                    RecurrenceSpawned = true,
+                    IsDone = true,
+                });
+                var oldNext = new TodoViewModel(new TodoItem
+                {
+                    Text = "Monthly report",
+                    DueAt = DateTime.Today.AddHours(9),
+                });
+                AddTask(win, legacy);
+                AddTask(win, oldNext);
+                var all = AllOf(win);
+                Assert.Equal(2, all.Count);
+
+                // 升级后取消勾选再勾选：无从撤回的旧下一期保留，也不得再多生成一条
+                legacy.IsDone = false;
+                legacy.IsDone = true;
+                Assert.Equal(2, all.Count);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]
