@@ -184,6 +184,11 @@ public partial class MainWindow : Window
                     SwitchTool(ToolTab.Md);
                     await EnsureMdView().RecoverPendingDraftAsync(promptConfirm: false);
                 }
+                else
+                {
+                    // 启动时用户拒绝了草稿恢复提示：本会话内首次进入笔记页不再重复询问（由 MdToolView 构造时消费）
+                    Views.MdToolView.NoteStartupDraftPromptDeclined();
+                }
             }
         }
         catch (Exception ex)
