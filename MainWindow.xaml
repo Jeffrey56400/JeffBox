@@ -514,7 +514,8 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ProgressBar">
                         <Grid>
-                            <Border Background="{TemplateBinding Background}" CornerRadius="2.5" />
+                            <!-- PART_Track 必须存在：WPF ProgressBar 依赖它计算 PART_Indicator 宽度 -->
+                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="2.5" />
                             <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}"
                                     CornerRadius="2.5" HorizontalAlignment="Left" />
                         </Grid>
