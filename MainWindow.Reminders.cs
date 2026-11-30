@@ -39,6 +39,9 @@ public partial class MainWindow
         if (IsTodoWindowVisible())
         {
             RefreshDueTree(_all);
+            // 隔夜挂在托盘后唤出：补做与定时 tick 相同的「日期翻页 / 逾期状态翻转」检查——
+            // 下一次 tick 最长要等 1 小时，没有带截止时间的提醒任务时定时器甚至是停着的
+            RefreshViewsIfDateOrOverdueChanged();
             PromoteTrayReminderToBanner();
         }
         RescheduleReminderTimer();
@@ -86,7 +89,22 @@ public partial class MainWindow
         MarkList(_all);
     }
 
-    void StartReminderTimer() => RescheduleReminderTimer();
+    /// <summary>记录当前日期与各任务逾期状态的快照，作为下一次唤醒 / 窗口重新可见时对比的基准。</summary>
+    void RecordWakeSnapshot()
+    {
+        _lastWakeToday = DateTime.Today;
+        _lastWakeOverdue = SnapshotOverdueStates();
+    }
+
+    /// <summary>
+    /// 启动完成时调用（视图刚按当前数据构建完毕）：先记下基准快照，窗口首次显示时不必再无谓地重建一次；
+    /// 之后若隔夜才唤出，对比才会发现日期翻页 / 逾期翻转。
+    /// </summary>
+    void StartReminderTimer()
+    {
+        RecordWakeSnapshot();
+        RescheduleReminderTimer();
+    }
 
     internal DateTime? ComputeNextReminderWake(DateTime now, bool windowVisible) =>
         TodoQuery.ComputeNextReminderWake(_all.Select(v => v.Item), _notified, now, windowVisible);
@@ -181,6 +199,24 @@ public partial class MainWindow
         return seen != before.Count;
     }
 
+    /// <summary>
+    /// 与上次唤醒的快照对比：日期翻页或任一任务逾期状态翻转时，重算筛选视图、日历模式下重建日历，
+    /// 并刷新待办页顶部日期文案。定时 tick 与窗口重新可见共用这一套检查；没有变化时什么都不做。
+    /// </summary>
+    void RefreshViewsIfDateOrOverdueChanged()
+    {
+        bool changed = _lastWakeToday != DateTime.Today
+            || _lastWakeOverdue == null
+            || OverdueChangedSinceLastWake(_lastWakeOverdue);
+        RecordWakeSnapshot();
+        if (!changed) return;
+
+        UpdateHeaderDateText();
+        ApplyFilter();
+        if (_calMode)
+            BuildCalendar();
+    }
+
     /// <summary>待办页顶部日期文案（与 ApplyTodoLanguage 中的写法保持一致），跨零点唤醒时刷新。</summary>
     void UpdateHeaderDateText()
     {
@@ -194,7 +230,6 @@ public partial class MainWindow
     {
         var now = DateTime.Now;
         bool visible = IsTodoWindowVisible();
-        var today = DateTime.Today;
         List<TodoViewModel>? dueNotify = null;
 
         void Scan(IList<TodoViewModel> list)
@@ -219,20 +254,7 @@ public partial class MainWindow
         // 到点/跨零点唤醒：与上次唤醒相比，若日期翻页或任一任务逾期状态翻转，
         // 则重算筛选视图、日历模式下重建日历，并刷新待办页顶部日期文案
         if (visible)
-        {
-            bool changed = _lastWakeToday != today
-                || _lastWakeOverdue == null
-                || OverdueChangedSinceLastWake(_lastWakeOverdue);
-            _lastWakeToday = today;
-            _lastWakeOverdue = SnapshotOverdueStates();
-            if (changed)
-            {
-                UpdateHeaderDateText();
-                ApplyFilter();
-                if (_calMode)
-                    BuildCalendar();
-            }
-        }
+            RefreshViewsIfDateOrOverdueChanged();
 
         if (dueNotify != null)
         {

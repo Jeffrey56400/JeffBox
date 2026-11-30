@@ -240,4 +240,64 @@ public class Fix1130ReviewRemindersTests
             }
         });
     }
+
+    // ---------- Q6：窗口从隐藏变为可见时补做跨零点 / 逾期翻转检查 ----------
+
+    [Fact]
+    public void WindowReshownAfterOvernight_RefreshesDateFilterAndCalendar_OnlyWhenChanged()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                Invoke(win, "SetCalendarMode", true, false);
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var view = GetField<ObservableCollection<TodoViewModel>>(win, "_view");
+                SetField(win, "_quickFilter", TodoQuickFilter.Overdue);
+                Invoke(win, "ApplyFilter");
+                var task = new TodoViewModel(new TodoItem
+                {
+                    Text = "Overnight",
+                    DueAt = DateTime.Today.AddDays(1).AddHours(9), // 明早到期：未逾期，不在「今天」的格子里
+                    Remind = false,
+                });
+                AddTask(win, all, task);
+                Invoke(win, "ApplyFilter");
+                Invoke(win, "CheckReminders"); // 前一天最后一次唤醒：记下日期与逾期状态
+                Assert.DoesNotContain(task, view);
+                var calTasks = GetField<Dictionary<DateTime, List<TodoViewModel>>>(win, "_calMonthTasks");
+                Assert.False(calTasks.TryGetValue(DateTime.Today, out var before) && before.Contains(task));
+
+                // 挂在托盘过夜：隐藏之后任务到期变逾期，日期也已翻页
+                win.Hide();
+                task.Item.DueAt = DateTime.Today; // 已过期（当月内，不随今天几号漂移）
+                SetField(win, "_lastWakeToday", (DateTime?)DateTime.Today.AddDays(-1));
+                var dateText = (TextBlock)win.FindName("DateText");
+                dateText.Text = "__stale__";
+
+                // 早上用热键 / 托盘唤出：必须在唤出时就补做检查——下一个 tick 最长要等 1 小时，
+                // 没有带截止时间的提醒任务时定时器甚至是停着的
+                win.Show();
+                WpfStaHost.Pump();
+
+                Assert.Contains(task, view);                       // 「逾期」筛选已重算
+                Assert.DoesNotContain("__stale__", dateText.Text); // 顶部日期已刷新
+                Assert.Contains(task, calTasks[DateTime.Today]);   // 日历已重建
+
+                // 没有变化的再次唤出不得多做无谓的重建
+                dateText.Text = "__marker__";
+                win.Hide();
+                win.Show();
+                WpfStaHost.Pump();
+                Assert.Equal("__marker__", dateText.Text);
+                Assert.Contains(task, view);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
 }
