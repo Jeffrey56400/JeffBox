@@ -322,7 +322,7 @@ public class Fix1130MdEngineTests
         // 仅白名单内且不超上限的图片内嵌
         Assert.Contains("data:image/png;base64,", html);
         // 超限/类型不符一律降级为缺图占位，绝不整文件 Base64 内嵌
-        Assert.Equal(3, html.Split(Loc.Get("ImageMissing")).Length - 1);
+        Assert.Equal(3, html.Split(Loc.Get("ImageNotEmbedded")).Length - 1);
         Assert.DoesNotContain("application/octet-stream", html);
         Assert.DoesNotContain("secret.zip", html);
 
@@ -337,7 +337,7 @@ public class Fix1130MdEngineTests
                 if (blk is Paragraph p)
                 {
                     var text = new TextRange(p.ContentStart, p.ContentEnd).Text;
-                    if (text.Contains(Loc.Get("ImageMissing"))) placeholders++;
+                    if (text.Contains(Loc.Get("ImageNotEmbedded"))) placeholders++;
                 }
             }
             Assert.Equal(1, images);
