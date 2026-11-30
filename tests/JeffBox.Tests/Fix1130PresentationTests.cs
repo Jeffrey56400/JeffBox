@@ -95,4 +95,50 @@ public class Fix1130PresentationTests
             }
         });
     }
+
+    // ---------- 修复项 2：系统集成三类失败提示错用「导入失败」文案 ----------
+
+    [Fact]
+    public void SystemIntegrationFailureMessages_ResolveToFittingLocalizedText()
+    {
+        var prev = Loc.Lang;
+        try
+        {
+            var keys = new[] { "Shell.AutoStartFail", "Shell.MdAssocFail", "Shell.RemoveIntegrationFail" };
+
+            Loc.Init("zh");
+            foreach (var key in keys)
+            {
+                var zh = Loc.Get(key);
+                Assert.False(string.IsNullOrWhiteSpace(zh));
+                Assert.NotEqual(key, zh); // 键缺失时 Get 返回键名本身直接进 UI
+            }
+
+            Loc.Init("en");
+            foreach (var key in keys)
+            {
+                var en = Loc.Get(key);
+                Assert.False(string.IsNullOrWhiteSpace(en));
+                Assert.NotEqual(key, en);
+            }
+
+            // 三类失败文案互不相同，用户能区分到底是哪一步失败
+            Loc.Init("zh");
+            Assert.NotEqual(Loc.Get("Shell.AutoStartFail"), Loc.Get("Shell.MdAssocFail"));
+            Assert.NotEqual(Loc.Get("Shell.AutoStartFail"), Loc.Get("Shell.RemoveIntegrationFail"));
+            Assert.NotEqual(Loc.Get("Shell.MdAssocFail"), Loc.Get("Shell.RemoveIntegrationFail"));
+        }
+        finally
+        {
+            Loc.Init(prev);
+        }
+    }
+
+    [Fact]
+    public void MainWindowSettings_DoesNotReuseImportFailedForIntegrationFailures()
+    {
+        // 回归守卫：开机自启 / MD 关联 / 移除集成的失败提示不得再错用「导入失败」词条
+        var src = File.ReadAllText(Path.Combine(FindRepoRoot(), "MainWindow.Settings.cs"));
+        Assert.DoesNotContain("ImportFailed", src);
+    }
 }

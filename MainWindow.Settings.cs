@@ -36,7 +36,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppLog.Error("MainWindow.SetAutoStart", ex);
-            ShowTrayWarning(Loc.Get("SettingsTitle"), Loc.Get("ImportFailed"));
+            ShowTrayWarning(Loc.Get("SettingsTitle"), Loc.Get("Shell.AutoStartFail"));
         }
     }
 
@@ -290,7 +290,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppLog.Error("MainWindow.ApplyMdAssociation", ex);
-            ShowTrayWarning(Loc.Get("ImportFailed"));
+            ShowTrayWarning(Loc.Get("Shell.MdAssocFail"));
         }
     }
 
@@ -321,7 +321,7 @@ public partial class MainWindow
             AppLog.Error("MainWindow.RemoveIntegration", ex);
             await Views.ThemeDialog.AlertAsync(
                 Loc.Get("Shell.SystemIntegrationLabel"),
-                Loc.Get("ImportFailed"));
+                Loc.Get("Shell.RemoveIntegrationFail"));
         }
         finally
         {
