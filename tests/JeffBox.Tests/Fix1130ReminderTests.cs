@@ -475,6 +475,40 @@ public class Fix1130ReminderTests
         });
     }
 
+    // ---------- 修复项 7：详情推迟不再强制开启提醒 ----------
+
+    [Fact]
+    public void DetailSnooze_KeepsTheOriginalRemindSwitch()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var vm = new TodoViewModel(new TodoItem
+                {
+                    Text = "NoRemindDue",
+                    DueAt = DateTime.Now.AddMinutes(-5),
+                    Remind = false, // 用户明确关闭提醒
+                });
+                AddTask(win, all, vm);
+                Invoke(win, "OpenDetail", vm);
+
+                var snooze15 = (Button)win.FindName("DetailSnooze15mBtn");
+                snooze15.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                Assert.False(vm.Remind); // 修复前被静默改为 true 并落盘
+                Assert.True(vm.DueAt > DateTime.Now.AddMinutes(10)); // 截止时间照常推迟
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
 
     [Fact]

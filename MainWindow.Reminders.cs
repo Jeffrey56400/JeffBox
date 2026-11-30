@@ -450,9 +450,16 @@ public partial class MainWindow
 
     internal void SnoozeTaskBy(TodoViewModel vm, DateTime newDue)
     {
-        vm.Remind = true;
-        vm.DueAt = newDue;
-        if (_detailVm != null && ReferenceEquals(_detailVm, vm))
+        // 推迟一律落在树上的活对象上；取不到说明任务已被删除/撤回，跳过即可
+        var live = FindVmById(vm.Id);
+        if (live == null)
+        {
+            _notified.Remove(vm.Id);
+            return;
+        }
+        // 保持任务原来的提醒开关：用户关闭「到点提醒我」的任务推迟后仍不开提醒
+        live.DueAt = newDue;
+        if (_detailVm != null && ReferenceEquals(_detailVm, live))
         {
             _populatingDetail = true;
             DueDatePicker.SelectedDate = newDue.Date;
