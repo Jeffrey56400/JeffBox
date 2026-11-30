@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,6 +21,10 @@ public class Fix1130ReminderTests
 {
     static MainWindow CreateShownTodoWindow()
     {
+        // 固定语言：全新沙箱没有 settings.json 时 AppSettings 跟随系统 UI 语言（CI 的 windows-latest 是 en-US），
+        // 与同批 shell 测试一致，先写入 Language=zh 的设置再构造窗口，断言文案的用例不随机器漂移
+        File.WriteAllText(Path.Combine(AppPaths.DataDir, "settings.json"), """{"Language":"zh"}""");
+
         var win = new MainWindow
         {
             ShowActivated = false,
@@ -427,51 +432,65 @@ public class Fix1130ReminderTests
 
     // ---------- 修复项 6：日历星期表头随语言/主题重建 ----------
 
+    /// <summary>在指定系统 UI 语言下执行（模拟 en-US 的 CI runner）：只改当前 STA 线程，用完复位。</summary>
+    static void WithUiCulture(string name, Action action)
+    {
+        var prev = System.Globalization.CultureInfo.CurrentUICulture;
+        System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo(name);
+        try { action(); }
+        finally { System.Globalization.CultureInfo.CurrentUICulture = prev; }
+    }
+
     [Fact]
     public void CalendarWeekHeader_RebuiltOnEveryBuildCalendar_AndUsesThemeResource()
     {
         using var sb = new SandboxScope();
         WpfStaHost.Run(() =>
         {
-            var win = CreateShownTodoWindow();
-            try
+            // 模拟英文系统：全新沙箱没有 settings.json 时语言跟随系统 UI 文化，
+            // 用例断言的是中文表头，语言必须由沙箱设置固定，不能随 CI 机器漂移
+            WithUiCulture("en-US", () =>
             {
-                Invoke(win, "SetCalendarMode", true, false);
-                var header = (System.Windows.Controls.Primitives.UniformGrid)win.FindName("CalWeekHeader");
-                Assert.Equal(7, header.Children.Count);
-                Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
-                Assert.Equal("六", ((TextBlock)header.Children[6]).Text);
-
-                // 前景色必须是主题资源引用（跟随换肤），而非冻结画刷实例
-                var fgValue = header.Children[0].ReadLocalValue(TextBlock.ForegroundProperty);
-                Assert.False(fgValue is System.Windows.Media.Brush,
-                    "表头前景应为 SetResourceReference 动态资源而非静态捕获的画刷");
-
-                // 人为破坏表头后再重建：每次 BuildCalendar 都要完整重建（修复前守卫只建一次）
-                header.Children.Clear();
-                header.Children.Add(new TextBlock { Text = "X" });
-                Invoke(win, "BuildCalendar");
-                Assert.Equal(7, header.Children.Count);
-                Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
-
-                // 语言切换（日历开着）后表头立即跟随
-                var prevLang = Loc.Lang;
+                var win = CreateShownTodoWindow();
                 try
                 {
-                    Loc.SetLang("en");
-                    Invoke(win, "ApplyCalendarLanguage");
-                    Assert.Equal("Su", ((TextBlock)header.Children[0]).Text);
-                    Assert.Equal("Sa", ((TextBlock)header.Children[6]).Text);
+                    Invoke(win, "SetCalendarMode", true, false);
+                    var header = (System.Windows.Controls.Primitives.UniformGrid)win.FindName("CalWeekHeader");
+                    Assert.Equal(7, header.Children.Count);
+                    Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
+                    Assert.Equal("六", ((TextBlock)header.Children[6]).Text);
+
+                    // 前景色必须是主题资源引用（跟随换肤），而非冻结画刷实例
+                    var fgValue = header.Children[0].ReadLocalValue(TextBlock.ForegroundProperty);
+                    Assert.False(fgValue is System.Windows.Media.Brush,
+                        "表头前景应为 SetResourceReference 动态资源而非静态捕获的画刷");
+
+                    // 人为破坏表头后再重建：每次 BuildCalendar 都要完整重建（修复前守卫只建一次）
+                    header.Children.Clear();
+                    header.Children.Add(new TextBlock { Text = "X" });
+                    Invoke(win, "BuildCalendar");
+                    Assert.Equal(7, header.Children.Count);
+                    Assert.Equal("日", ((TextBlock)header.Children[0]).Text);
+
+                    // 语言切换（日历开着）后表头立即跟随
+                    var prevLang = Loc.Lang;
+                    try
+                    {
+                        Loc.SetLang("en");
+                        Invoke(win, "ApplyCalendarLanguage");
+                        Assert.Equal("Su", ((TextBlock)header.Children[0]).Text);
+                        Assert.Equal("Sa", ((TextBlock)header.Children[6]).Text);
+                    }
+                    finally
+                    {
+                        Loc.SetLang(prevLang);
+                    }
                 }
                 finally
                 {
-                    Loc.SetLang(prevLang);
+                    CleanupWindow(win);
                 }
-            }
-            finally
-            {
-                CleanupWindow(win);
-            }
+            });
         });
     }
 
