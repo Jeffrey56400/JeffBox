@@ -205,6 +205,95 @@ public class Fix1130TodoTests
             .SelectMany(row => FindVisualChildren<System.Windows.Controls.TextBlock>(row))
             .Select(tb => tb.Text);
 
+    // ---------- 修复项 3：撤回下一期时若下一期仍在 5 秒撤销窗口里，保留父任务标记 ----------
+
+    [Fact]
+    public void Retract_WhileNextOccurrenceIsPendingUndo_UndoesWithoutDuplicating()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var recurring = new TodoViewModel(new TodoItem
+                {
+                    Text = "Daily standup",
+                    DueAt = DateTime.Today.AddHours(9),
+                    Recurrence = TodoRecurrence.Daily,
+                });
+                AddTask(win, recurring);
+                var all = AllOf(win);
+
+                recurring.IsDone = true;
+                var spawned = all.Single(v => v != recurring);
+
+                // 删除下一期（撤销 toast 出现，仍在 5 秒窗口内）
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { spawned } });
+                Assert.Single(all);
+
+                // 窗口内取消勾选：下一期视作仍然存活
+                recurring.IsDone = false;
+                Assert.Single(all);
+
+                // 点撤销：下一期原样复活
+                ((Button)win.FindName("UndoBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                Assert.Equal(2, all.Count);
+                Assert.Contains(all, v => v.Id == spawned.Id);
+
+                // 再次勾选：不得再生成第二份
+                recurring.IsDone = true;
+                Assert.Equal(2, all.Count);
+                Assert.Single(all, v => v.Id != recurring.Id);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Retract_WhileNextOccurrenceIsPendingUndo_ThenCommit_AllowsRespawnOnNextCheck()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var recurring = new TodoViewModel(new TodoItem
+                {
+                    Text = "Daily standup",
+                    DueAt = DateTime.Today.AddHours(9),
+                    Recurrence = TodoRecurrence.Daily,
+                });
+                AddTask(win, recurring);
+                var all = AllOf(win);
+
+                recurring.IsDone = true;
+                var spawned = all.Single(v => v != recurring);
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { spawned } });
+                recurring.IsDone = false;
+
+                // 撤销窗口过期提交：下一期彻底删除，父任务标记随之释放，再次勾选要能重新生成
+                ((Button)win.FindName("UndoDismissBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                Assert.Single(all);
+
+                recurring.IsDone = true;
+                Assert.Equal(2, all.Count);
+                var respawned = all.Single(v => v != recurring);
+                Assert.NotEqual(spawned.Id, respawned.Id);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

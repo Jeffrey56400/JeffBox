@@ -665,6 +665,9 @@ public partial class MainWindow
     void RetractSpawnedOccurrence(TodoViewModel completedVm)
     {
         var spawnedId = completedVm.Item.SpawnedNextId;
+        if (spawnedId is Guid pendingId && pendingId != Guid.Empty &&
+            FindVmById(pendingId) == null && IsPendingUndo(pendingId))
+            return; // 下一期还在 5 秒撤销窗口里（可被撤销复活）：视作仍然存活、保留标记，避免复活后再勾选生成重复的下一期
         completedVm.Item.RecurrenceSpawned = false;
         completedVm.Item.SpawnedNextId = null;
         if (spawnedId is not Guid id || id == Guid.Empty) return;
@@ -1626,12 +1629,36 @@ public partial class MainWindow
         if (_pendingUndo is not { } entries) return;
         _pendingUndo = null;
 
+        var committedIds = new HashSet<Guid>();
         foreach (var entry in entries)
         {
             foreach (var id in entry.TreeIds)
             {
+                committedIds.Add(id);
                 Attachments.DeleteAll(id);
                 _previewLoader.InvalidateTodo(id);
+            }
+        }
+        ReleaseSpawnedFlagsOf(committedIds);
+    }
+
+    /// <summary>某待办（或它的某个祖先）是否还在 5 秒撤销窗口里等待提交</summary>
+    bool IsPendingUndo(Guid id) =>
+        _pendingUndo != null && _pendingUndo.Any(e => e.TreeIds.Contains(id));
+
+    /// <summary>
+    /// 撤回下一期时若它仍在撤销窗口里会保留父任务的「已生成下一期」标记；窗口提交后下一期彻底消失，
+    /// 标记失去依托，此时清掉，否则未完成的重复任务再次勾选时不会再生成下一期。
+    /// </summary>
+    void ReleaseSpawnedFlagsOf(HashSet<Guid> committedIds)
+    {
+        foreach (var node in _all.SelectMany(v => v.Flatten()))
+        {
+            if (node.IsDone || !node.Item.RecurrenceSpawned) continue;
+            if (node.Item.SpawnedNextId is Guid sid && committedIds.Contains(sid))
+            {
+                node.Item.RecurrenceSpawned = false;
+                node.Item.SpawnedNextId = null;
             }
         }
     }
