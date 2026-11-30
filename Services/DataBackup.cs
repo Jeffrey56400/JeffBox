@@ -19,7 +19,7 @@ public static class DataBackup
     const int DefaultPreimportKeepCount = 3;
     static long _preimportSeq;
 
-    /// <summary>测试用：在移走一个多余文件之前调用。抛错时已移走的文件会放回，并且不会解压。</summary>
+    /// <summary>测试用：在移走一个多余文件之前调用。抛错时已移走的文件会放回，数据目录保持导入前原样（不会提交解压结果）。</summary>
     internal static Action<string>? OnRemovingExtra;
 
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
@@ -319,7 +319,10 @@ public static class DataBackup
     public static bool LooksLikeBackup(string zipPath) =>
         ValidateBackup(zipPath).IsValid;
 
-    /// <summary>预校验通过后解压整包覆盖数据目录（导入即回滚到备份时刻；随后由调用方重启应用）</summary>
+    /// <summary>
+    /// 预校验通过后解压整包覆盖数据目录（导入即回滚到备份时刻；随后由调用方重启应用）。
+    /// 两阶段提交：先整体解压到暂存目录，成功后才触碰数据目录，任何一步失败都可完整回滚到导入前。
+    /// </summary>
     public static void Restore(string zipPath)
     {
         var check = ValidateBackup(zipPath);
@@ -380,7 +383,12 @@ public static class DataBackup
         return false;
     }
 
-    /// <summary>删掉数据目录里备份包没有的文件和因此变空的子目录，使导入回到备份当时的内容。</summary>
+    /// <summary>
+    /// 两阶段提交覆盖数据目录，使导入回到备份当时的内容：
+    /// 先整包解压到暂存目录（失败时数据目录未被触碰），再把将被覆盖/多余的本地文件移入隔离目录，
+    /// 最后把暂存内容移入数据目录；之后的任何一步失败都先删掉本次新写入、再按原路径放回隔离文件。
+    /// 数据目录内的源 zip 永不移动，包里没有对应核心文件的本地数据原地保留。
+    /// </summary>
     static void RemoveEntriesMissingFromBackup(string dataDir, HashSet<string> keepRelative, string preserveFullPath)
     {
         var root = Path.GetFullPath(dataDir)
@@ -388,12 +396,26 @@ public static class DataBackup
             + Path.DirectorySeparatorChar;
         var preserve = Path.GetFullPath(preserveFullPath);
 
-        var files = Directory.EnumerateFiles(dataDir, "*", SearchOption.AllDirectories).ToList();
+        // 第一步：整包解压到与数据目录同卷的暂存目录。
+        // 解压中途失败（损坏条目、磁盘满等）时数据目录完全未被触碰，删掉暂存目录后原样抛出。
+        var stagingRoot = CreateStagingRoot(dataDir);
+        try
+        {
+            ZipFile.ExtractToDirectory(preserve, stagingRoot, overwriteFiles: true);
+        }
+        catch
+        {
+            TryDeleteDirectory(stagingRoot);
+            throw;
+        }
+
         var quarantineRoot = Path.Combine(Path.GetTempPath(), "jb-restore-" + Guid.NewGuid().ToString("N"));
         var moved = new List<(string Original, string Quarantined)>();
+        var written = new List<string>();
         var committed = false;
         try
         {
+            var files = Directory.EnumerateFiles(dataDir, "*", SearchOption.AllDirectories).ToList();
             foreach (var file in files)
             {
                 var full = Path.GetFullPath(file);
@@ -402,10 +424,13 @@ public static class DataBackup
                 if (string.Equals(full, preserve, StringComparison.OrdinalIgnoreCase))
                     continue;
                 var rel = full[root.Length..].Replace('\\', '/');
-                if (keepRelative.Contains(rel) || IsProtectedCoreFile(rel, keepRelative))
-                    continue;
+                if (IsProtectedCoreFile(rel, keepRelative))
+                    continue; // 包里缺这份核心文件：本地数据原地保留，绝不移动
 
-                OnRemovingExtra?.Invoke(full);
+                // 多余文件与将被暂存文件覆盖的本地文件统一先移入隔离目录记录原路径，
+                // 这样之后的任何一步失败都能把数据目录完整还原回导入前。
+                if (!keepRelative.Contains(rel))
+                    OnRemovingExtra?.Invoke(full); // 测试钩子只对多余文件触发
                 var quarantined = Path.Combine(quarantineRoot, rel.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
                 File.Move(full, quarantined);
@@ -420,38 +445,102 @@ public static class DataBackup
                 if (!Directory.EnumerateFileSystemEntries(sub).Any())
                     Directory.Delete(sub);
             }
-        }
-        catch
-        {
-            RestoreQuarantine(moved);
-            TryDeleteDirectory(quarantineRoot);
-            throw;
-        }
 
-        try
-        {
-            ZipFile.ExtractToDirectory(preserve, dataDir, overwriteFiles: true);
+            // 提交：把暂存目录内容整体移入数据目录，并记录新写入清单以便失败回滚
+            MoveStagingIntoDataDir(stagingRoot, dataDir, written);
             committed = true;
         }
         catch
         {
+            // 回滚：先删本次新写入的文件，再把隔离目录里的文件按原路径逐项放回（单项失败不阻断其余回滚）
+            RollbackWrittenFiles(written);
             RestoreQuarantine(moved);
             TryDeleteDirectory(quarantineRoot);
+            TryDeleteDirectory(stagingRoot);
             throw;
         }
 
         if (committed)
+        {
             TryDeleteDirectory(quarantineRoot);
+            TryDeleteDirectory(stagingRoot);
+        }
+    }
+
+    /// <summary>在数据目录的父目录下新建带 guid 的暂存目录（与数据目录同卷，移动文件走快速重命名）；父目录不可写时退回系统临时目录。</summary>
+    static string CreateStagingRoot(string dataDir)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(dataDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (!string.IsNullOrEmpty(parent))
+        {
+            try
+            {
+                var candidate = Path.Combine(parent, "jb-staging-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(candidate);
+                return candidate;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("DataBackup.Restore", $"Data dir parent not writable, staging falls back to temp: {parent}", ex);
+            }
+        }
+        var fallback = Path.Combine(Path.GetTempPath(), "jb-staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fallback);
+        return fallback;
+    }
+
+    /// <summary>把暂存目录的内容整体移入数据目录，并把新写入的文件记入 written 清单。</summary>
+    static void MoveStagingIntoDataDir(string stagingRoot, string dataDir, List<string> written)
+    {
+        // 先按暂存里的目录结构建好目标目录（含 zip 里的空目录），再逐个移入文件
+        var stagingDirs = Directory.EnumerateDirectories(stagingRoot, "*", SearchOption.AllDirectories).ToList();
+        foreach (var dir in stagingDirs)
+            Directory.CreateDirectory(Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, dir)));
+
+        var stagingFiles = Directory.EnumerateFiles(stagingRoot, "*", SearchOption.AllDirectories).ToList();
+        foreach (var file in stagingFiles)
+        {
+            var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Move(file, target, overwrite: true);
+            written.Add(target);
+        }
+    }
+
+    /// <summary>回滚本次导入新写入的文件（逐项容错：单项失败只记日志，不阻断其余回滚）。</summary>
+    static void RollbackWrittenFiles(List<string> written)
+    {
+        for (var i = written.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                if (File.Exists(written[i]))
+                    File.Delete(written[i]);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("DataBackup.Restore", $"Failed to roll back newly written file {written[i]}", ex);
+            }
+        }
     }
 
     static void RestoreQuarantine(List<(string Original, string Quarantined)> moved)
     {
+        // 逐项容错：单项放回失败只记日志（滞留位置在隔离目录里），不阻断其余文件回滚
         for (var i = moved.Count - 1; i >= 0; i--)
         {
             var (original, quarantined) = moved[i];
-            if (!File.Exists(quarantined)) continue;
-            Directory.CreateDirectory(Path.GetDirectoryName(original)!);
-            File.Move(quarantined, original, overwrite: true);
+            try
+            {
+                if (!File.Exists(quarantined)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+                File.Move(quarantined, original, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("DataBackup.Restore", $"Failed to restore quarantined file {quarantined} -> {original}", ex);
+            }
         }
     }
 
