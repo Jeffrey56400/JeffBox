@@ -690,6 +690,7 @@ public partial class MainWindow
 
         ApplyFilter();
         RescheduleReminderTimer();
+        ForgetReminders(new[] { spawned }); // 被撤回的下一期同步退出提醒队列/横幅
     }
 
     static void CopyTodoAttachments(TodoItem src, TodoItem dst)
@@ -1554,6 +1555,7 @@ public partial class MainWindow
                 _all.Remove(entry.Vm);
         }
         _suppressSave = false;
+        ForgetReminders(entries.Select(e => e.Vm)); // 被删子树同步退出提醒队列/横幅
 
         _pendingUndo = entries;
         ApplyFilter();

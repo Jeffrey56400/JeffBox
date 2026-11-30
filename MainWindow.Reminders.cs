@@ -189,12 +189,49 @@ public partial class MainWindow
         RescheduleReminderTimer();
     }
 
+    /// <summary>
+    /// 任务被删除/撤回后，把它的子树从待提醒队列与当前横幅中清掉，
+    /// 避免为已脱离任务树的"死任务"弹出幽灵横幅。
+    /// </summary>
+    internal void ForgetReminders(IEnumerable<TodoViewModel> gone)
+    {
+        HashSet<Guid> ids = new();
+        foreach (var root in gone)
+            foreach (var node in root.Flatten())
+                ids.Add(node.Id);
+        if (ids.Count == 0) return;
+
+        if (_pendingReminders.Any(vm => ids.Contains(vm.Id)))
+        {
+            var kept = _pendingReminders.Where(vm => !ids.Contains(vm.Id)).ToList();
+            _pendingReminders.Clear();
+            foreach (var vm in kept)
+                _pendingReminders.Enqueue(vm);
+        }
+
+        if (_bannerVm != null && ids.Contains(_bannerVm.Id))
+        {
+            if (_reminderShowing)
+                HideBanner(); // 收起死任务横幅并推进队列里的下一条（下一条会重设 _bannerVm）
+            else
+                _bannerVm = null;
+        }
+    }
+
     void PresentNextReminder()
     {
         if (_reminderShowing) return;
         while (_pendingReminders.Count > 0)
         {
             var vm = _pendingReminders.Dequeue();
+            // 队列里可能残留已删除/已迁移的旧对象：一律按 Id 取树上活对象，取不到则跳过
+            var live = FindVmById(vm.Id);
+            if (live == null)
+            {
+                _notified.Remove(vm.Id);
+                continue;
+            }
+            vm = live;
             if (vm.IsDone || !vm.Remind || vm.DueAt is not DateTime due || due > DateTime.Now)
             {
                 _notified.Remove(vm.Id);
@@ -293,7 +330,8 @@ public partial class MainWindow
 
     void BannerViewBtn_Click(object sender, RoutedEventArgs e)
     {
-        var vm = _bannerVm;
+        // 先按 Id 取树上活对象：横幅引用的任务可能已被删除或迁移
+        var vm = _bannerVm != null ? FindVmById(_bannerVm.Id) : null;
         HideBanner();
         if (vm != null) OpenDetail(vm);
     }
@@ -312,7 +350,8 @@ public partial class MainWindow
 
     void SnoozeBannerBy(DateTime newDue)
     {
-        var vm = _bannerVm;
+        // 先按 Id 取树上活对象，再收横幅（HideBanner 推进队列会改写 _bannerVm）
+        var vm = _bannerVm != null ? FindVmById(_bannerVm.Id) : null;
         HideBanner();
         if (vm != null)
             SnoozeTaskBy(vm, newDue);

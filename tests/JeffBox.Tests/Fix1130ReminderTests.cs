@@ -1,0 +1,204 @@
+using System.Collections.ObjectModel;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using TodoApp;
+using TodoApp.Models;
+using TodoApp.Services;
+using TodoApp.Views;
+using Button = System.Windows.Controls.Button;
+
+namespace JeffBox.Tests;
+
+/// <summary>
+/// 发布前审计（20261130）修复组的回归测试：提醒队列、托盘气泡状态机与日历表头。
+/// 沿用 TodoInteractionTests 的写法：WpfStaHost.Run + Pump、SandboxScope 隔离、反射调用私有成员。
+/// </summary>
+public class Fix1130ReminderTests
+{
+    static MainWindow CreateShownTodoWindow()
+    {
+        var win = new MainWindow
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000,
+            Top = -20000,
+        };
+        Application.Current.MainWindow = win;
+        win.Show();
+        WpfStaHost.Pump();
+        return win;
+    }
+
+    static void CleanupWindow(MainWindow win)
+    {
+        while (ThemeDialog.TryHandleEscape()) { }
+        SetField(win, "_suppressSaveOnClose", true);
+        SetField(win, "_forceExit", true);
+        SetField(win, "_mdCloseConfirmed", true);
+        win.StopTodoTimers();
+        if (win.IsLoaded)
+            win.Close();
+        TodoStorage.ResetForTests();
+        AppSettings.ResetCurrentForTests();
+        WpfStaHost.Pump();
+    }
+
+    static T GetField<T>(object target, string name)
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return (T)f.GetValue(target)!;
+    }
+
+    static T? GetFieldOrNull<T>(object target, string name) where T : class
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return f.GetValue(target) as T;
+    }
+
+    static void SetField(object target, string name, object? value)
+    {
+        var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        f.SetValue(target, value);
+    }
+
+    static object? Invoke(object target, string method, params object?[] args)
+    {
+        var m = target.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return m.Invoke(target, args);
+    }
+
+    static void AddTask(MainWindow win, ObservableCollection<TodoViewModel> all, TodoViewModel vm)
+    {
+        Invoke(win, "Attach", vm);
+        all.Add(vm);
+    }
+
+    static TodoViewModel DueTask(string text, double minutesAgo) => new(new TodoItem
+    {
+        Text = text,
+        DueAt = DateTime.Now.AddMinutes(-minutesAgo),
+        Remind = true,
+    });
+
+    // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
+
+    [Fact]
+    public void DeletedQueuedTask_DoesNotGhostBannerAfterCurrentBannerCloses()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var queue = GetField<Queue<TodoViewModel>>(win, "_pendingReminders");
+                AddTask(win, all, DueTask("Alpha due", 3));
+                AddTask(win, all, DueTask("Beta due", 1));
+                Invoke(win, "CheckReminders");
+
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Alpha due", bannerMsg.Text);
+                Assert.Single(queue); // Beta 在队列里等待
+
+                // Alpha 展示期间删除 Beta：队列必须同步清掉它
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { all.First(v => v.Text == "Beta due") } });
+                Assert.Empty(queue);
+
+                // Alpha 的横幅结束后不得弹出已删除的 Beta
+                Invoke(win, "HideBanner");
+                WpfStaHost.Pump();
+                Assert.DoesNotContain("Beta due", bannerMsg.Text);
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void PresentNextReminder_SkipsVmsNoLongerInTheTree_AndForgetsTheirNotifiedMark()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var queue = GetField<Queue<TodoViewModel>>(win, "_pendingReminders");
+                var notified = GetField<HashSet<Guid>>(win, "_notified");
+                var ghost = DueTask("Ghost due", 2);
+                AddTask(win, all, ghost);
+
+                // 模拟 stale 队列项：任务已从树上摘除但队列/已通知集合还留着
+                Invoke(win, "Detach", ghost);
+                all.Remove(ghost);
+                queue.Enqueue(ghost);
+                notified.Add(ghost.Id);
+
+                Invoke(win, "PresentNextReminder");
+
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+                Assert.DoesNotContain(ghost.Id, notified);
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                Assert.NotEqual(Visibility.Visible, bannerHost.Visibility);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void RetractedSpawned_DoesNotStayInReminderQueueOrBanner()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var queue = GetField<Queue<TodoViewModel>>(win, "_pendingReminders");
+                var recur = new TodoViewModel(new TodoItem
+                {
+                    Text = "Daily recur",
+                    DueAt = DateTime.Today.AddDays(1).AddHours(9), // 未来，父任务本身不提醒
+                    Remind = true,
+                    Recurrence = TodoRecurrence.Daily,
+                });
+                AddTask(win, all, recur);
+
+                recur.IsDone = true; // 生成下一期
+                var spawned = all.Single(v => !ReferenceEquals(v, recur));
+                spawned.DueAt = DateTime.Now.AddMinutes(-2); // 让下一期到期
+                Invoke(win, "CheckReminders");
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Contains("Daily recur", bannerMsg.Text);
+
+                // 取消勾选 → 撤回下一期：横幅/队列不得残留已撤回任务
+                recur.IsDone = false;
+                WpfStaHost.Pump();
+                Assert.DoesNotContain(all, v => v.Id == spawned.Id);
+                Assert.Empty(queue);
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+                Assert.False(recur.Item.RecurrenceSpawned);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+}
