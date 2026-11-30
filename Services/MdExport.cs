@@ -41,7 +41,7 @@ public static partial class MdExport
     [GeneratedRegex(@"^\[([^\]]+)\]\(([^)]+)\)$")]
     private static partial Regex LinkToken();
 
-    // 导出/打印只内嵌图片扩展名白名单内的文件，且单文件不超过上限；超限或类型不符降级为缺图占位。
+    // 导出/打印只内嵌图片扩展名白名单内的文件，且单文件不超过上限；超限或类型不符降级为「未内嵌」占位（与文件缺失区分）。
     // 防止 resolver 命中的任意本机文件（如 zip）被全量 Base64 写进导出 HTML，也避免超大文件内存暴涨。预览侧保持宽松。
     internal static readonly HashSet<string> EmbeddableImageExts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -61,6 +61,13 @@ public static partial class MdExport
             return false;
         }
     }
+
+    /// <summary>
+    /// 图片占位文案：文件存在但因类型/大小规则（或解码失败）未内嵌时用 ImageNotEmbedded，
+    /// 文件真的不存在时才用 ImageMissing——否则 ico/tif、超大截图会被误报为「附件丢了」。
+    /// </summary>
+    static string ImagePlaceholderText(bool fileExists) =>
+        fileExists ? Loc.Get("ImageNotEmbedded") : Loc.Get("ImageMissing");
 
     public static string ToHtml(string markdown, Func<string, string?> imageResolver, string title, bool darkTheme)
     {
@@ -164,7 +171,8 @@ public static partial class MdExport
     static void AppendHtmlImage(StringBuilder sb, string alt, string rawPath, Func<string, string?> imageResolver)
     {
         var resolved = imageResolver(rawPath);
-        if (resolved != null && File.Exists(resolved) && IsEmbeddableImageFile(resolved))
+        var exists = resolved != null && File.Exists(resolved);
+        if (exists && resolved != null && IsEmbeddableImageFile(resolved))
         {
             try
             {
@@ -181,7 +189,7 @@ public static partial class MdExport
             }
         }
         sb.Append("<p class=\"faint\">🖼 ").Append(WebUtility.HtmlEncode(alt)).Append(" · ")
-          .Append(WebUtility.HtmlEncode(Loc.Get("ImageMissing"))).AppendLine("</p>");
+          .Append(WebUtility.HtmlEncode(ImagePlaceholderText(exists))).AppendLine("</p>");
     }
 
     static string GetMimeType(string ext) => ext.ToLowerInvariant() switch
@@ -522,7 +530,8 @@ public static partial class MdExport
                 case MdBlockKind.Image:
                 {
                     var resolved = imageResolver(b.Text);
-                    if (resolved != null && File.Exists(resolved) && IsEmbeddableImageFile(resolved))
+                    var exists = resolved != null && File.Exists(resolved);
+                    if (exists && resolved != null && IsEmbeddableImageFile(resolved))
                     {
                         try
                         {
@@ -551,7 +560,7 @@ public static partial class MdExport
                             AppLog.Warn("MdExportFlowImage", $"Failed to embed image {resolved}", ex);
                         }
                     }
-                    doc.Blocks.Add(new Paragraph(new Run($"🖼 {b.Extra} · {Loc.Get("ImageMissing")}"))
+                    doc.Blocks.Add(new Paragraph(new Run($"🖼 {b.Extra} · {ImagePlaceholderText(exists)}"))
                     {
                         Foreground = fgSub,
                         FontSize = 11,
