@@ -89,6 +89,11 @@ public partial class MainWindow
             _forceExit = false;
             _mdCloseConfirmed = false;
             _shutdown.ResetAfterBackupFailure();
+            // 视图侧的恢复抑制同样要撤销：否则本会话待办保存静默失效、关窗草稿处理被永久跳过
+            ResetRestoreSuppression();
+            _mdView?.ResetLeaveDraftOnDisk();
+            // 导入前取消的待办防抖写盘补回来，磁盘重新跟上内存（否则直接关窗会丢掉导入前的最后一次修改）
+            ScheduleTodoSave(refreshCalendar: false);
             AppLog.Error("BackupImport", ex, zipPath);
             await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("ImportFailed") + " · " + zipPath);
             return false;

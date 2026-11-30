@@ -183,11 +183,13 @@ public partial class MainWindow
     public void CancelTodoPendingSave()
     {
         _saveSuppressedByRestore = true;
+        // 挂起的删除按已提交处理：附件随任务一起删掉，不留无主文件（撤销提示条与计时器一并收起）
+        CommitPendingUndo();
         TodoStorage.CancelPendingSave();
-        _undoTimer.Stop();
-        _pendingUndo = null;
-        if (UndoToast != null) UndoToast.Visibility = Visibility.Collapsed;
     }
+
+    /// <summary>导入失败时撤销 <see cref="CancelTodoPendingSave"/> 留下的保存抑制，待办恢复可写</summary>
+    public void ResetRestoreSuppression() => _saveSuppressedByRestore = false;
 
     void ScheduleTodoSave(bool refreshCalendar = true)
     {

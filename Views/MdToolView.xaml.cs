@@ -247,6 +247,9 @@ public partial class MdToolView : UserControl
     /// <summary>导入备份后关闭窗口时，既不把当前编辑写回草稿，也不清掉磁盘上刚恢复的草稿。</summary>
     public void LeaveDraftOnDiskAtClose() => _leaveDraftOnDisk = true;
 
+    /// <summary>导入失败时撤销 <see cref="LeaveDraftOnDiskAtClose"/>，关窗的草稿处理恢复常态。</summary>
+    public void ResetLeaveDraftOnDisk() => _leaveDraftOnDisk = false;
+
     void HostWindow_Closed(object? sender, EventArgs e)
     {
         if (!_leaveDraftOnDisk)
