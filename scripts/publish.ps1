@@ -44,6 +44,22 @@ $profiles = @(
 $publishedArtifacts = New-Object System.Collections.Generic.List[string]
 $releaseObjDir = Join-Path $repoRoot "obj\Release"
 
+# 本脚本自己的固定产物（三个 exe 与校验和清单）
+$fixedArtifacts = @($profiles | ForEach-Object { $_.OutName }) + @("SHA256SUMS.txt")
+
+# 清理固定产物：脚本开始时清掉上一轮遗留，失败时清掉本轮已拷贝的半成品。
+# 否则中途失败时输出目录会新旧混装、SHA256SUMS.txt 与实际二进制不匹配
+$cleanFixedArtifacts = {
+    foreach ($name in $fixedArtifacts) {
+        $artifactPath = Join-Path $resolvedOut $name
+        if (Test-Path -LiteralPath $artifactPath) {
+            Remove-Item -LiteralPath $artifactPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+& $cleanFixedArtifacts
+
 try {
     foreach ($entry in $profiles) {
         if ($entry.CleanReleaseObj -and (Test-Path $releaseObjDir)) {
@@ -105,6 +121,11 @@ try {
     Write-Host "Output directory: $resolvedOut"
     $summary | Format-Table -AutoSize
     Write-Host "Checksums written to: $sumsPath"
+}
+catch {
+    # 中途失败：不留下半套产物（旧产物已在开头清掉，这里清掉本轮已拷贝的部分）
+    & $cleanFixedArtifacts
+    throw
 }
 finally {
     if (Test-Path $stageRoot) {
