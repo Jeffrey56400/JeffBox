@@ -318,4 +318,79 @@ public class Fix1130ShellTests
             }
         });
     }
+
+    // ---------- 修复项 4：录制中按下本槽位当前热键不得触发窗口/工具切换 ----------
+
+    [Fact]
+    public void MainWindow_SkipsSlotHotkeyToggle_WhileThatSlotCaptureBoxIsRecording()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"zh","MinimizeToTray":true,"LastTool":"md","FirstRunGuideShown":true,"WinX":120,"WinY":100,"WinW":620,"WinH":680}""");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = new MainWindow();
+            Application.Current.MainWindow = win;
+            win.Show();
+            WpfStaHost.Pump();
+
+            var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var closeSettings = typeof(MainWindow).GetMethod("CloseSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var wndProc = typeof(MainWindow).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var hkIds = (int[])typeof(MainWindow).GetField("HkIds", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            const int wmHotkey = 0x0312;
+
+            try
+            {
+                // 当前工具页设为笔记，保证「切换到待办」在导航上可见
+                Assert.True(win.TryHandleToolSwitchShortcut(Key.D2, ModifierKeys.Control));
+                var navTodo = (System.Windows.Controls.RadioButton)win.FindName("NavTodo")!;
+                Assert.False(navTodo.IsChecked);
+                WpfStaHost.Pump();
+
+                // 打开设置并聚焦"直达·待办"采集框（录制中）
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+                var hkTodo = (HotkeyBox)win.FindName("HkTodo")!;
+                var box = (Border)hkTodo.FindName("Box")!;
+                Assert.True(box.Focus());
+                WpfStaHost.Pump();
+                Assert.True(box.IsKeyboardFocused);
+
+                // 录制中触发该槽位的 WM_HOTKEY：不得切换工具页（修复前会 SummonTool 直接切走）
+                var args = new object[] { IntPtr.Zero, wmHotkey, (IntPtr)hkIds[1], IntPtr.Zero, false };
+                wndProc.Invoke(win, args);
+                WpfStaHost.Pump();
+                Assert.True((bool)args[4]);
+                Assert.False(navTodo.IsChecked,
+                    "录制本槽位热键时，按下当前已注册的组合不应触发窗口/工具切换");
+
+                // 失焦（关闭设置）后再触发：正常切换路径不受影响
+                closeSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+                Assert.False(box.IsKeyboardFocused);
+
+                var args2 = new object[] { IntPtr.Zero, wmHotkey, (IntPtr)hkIds[1], IntPtr.Zero, false };
+                wndProc.Invoke(win, args2);
+                WpfStaHost.Pump();
+                Assert.True((bool)args2[4]);
+                Assert.True(navTodo.IsChecked, "未在录制时，槽位热键仍应正常切换工具页");
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                var mdField = typeof(MainWindow).GetField("_mdView", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (mdField?.GetValue(win) is MdToolView mv)
+                    typeof(MdToolView).GetMethod("SetDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(mv, [false]);
+                typeof(MainWindow).GetField("_forceExit", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                typeof(MainWindow).GetField("_mdCloseConfirmed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(win, true);
+                if (win.IsLoaded) win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
 }

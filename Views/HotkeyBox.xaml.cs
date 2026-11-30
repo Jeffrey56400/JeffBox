@@ -30,6 +30,9 @@ public partial class HotkeyBox : UserControl
 
     public string Hotkey { get; private set; } = "";
 
+    /// <summary>采集框是否正在录制（键盘焦点在框内且可见）；宿主据此跳过本槽位的热键动作</summary>
+    internal bool IsCapturing => Box.IsKeyboardFocused && IsVisible;
+
     string _labelKey = "HotkeyMainLabel";
 
     // 低级键盘钩子

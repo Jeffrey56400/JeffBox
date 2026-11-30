@@ -46,15 +46,42 @@ public partial class MainWindow
         _ => "HotkeyLaunchLabel",
     });
 
+    /// <summary>该槽位的采集框是否正在录制热键</summary>
+    bool IsSlotCapturing(HkSlot s) => s switch
+    {
+        HkSlot.Main => HkMain?.IsCapturing == true,
+        HkSlot.Todo => HkTodo?.IsCapturing == true,
+        HkSlot.Md => HkMd?.IsCapturing == true,
+        HkSlot.Launch => HkLaunch?.IsCapturing == true,
+        _ => false,
+    };
+
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == WM_HOTKEY)
         {
             var id = wParam.ToInt32();
-            if (id == HkIds[(int)HkSlot.Main]) { ToggleWindow(); handled = true; }
-            else if (id == HkIds[(int)HkSlot.Todo]) { SummonTool(ToolTab.Todo); handled = true; }
-            else if (id == HkIds[(int)HkSlot.Md]) { SummonTool(ToolTab.Md); handled = true; }
-            else if (id == HkIds[(int)HkSlot.Launch]) { SummonTool(ToolTab.Launch); handled = true; }
+            if (id == HkIds[(int)HkSlot.Main])
+            {
+                if (!IsSlotCapturing(HkSlot.Main)) ToggleWindow();
+                handled = true;
+            }
+            else if (id == HkIds[(int)HkSlot.Todo])
+            {
+                // 采集框正在录制时按下的组合是用户想录入的热键，不是呼出指令，跳过切换
+                if (!IsSlotCapturing(HkSlot.Todo)) SummonTool(ToolTab.Todo);
+                handled = true;
+            }
+            else if (id == HkIds[(int)HkSlot.Md])
+            {
+                if (!IsSlotCapturing(HkSlot.Md)) SummonTool(ToolTab.Md);
+                handled = true;
+            }
+            else if (id == HkIds[(int)HkSlot.Launch])
+            {
+                if (!IsSlotCapturing(HkSlot.Launch)) SummonTool(ToolTab.Launch);
+                handled = true;
+            }
         }
         return IntPtr.Zero;
     }
