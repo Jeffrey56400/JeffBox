@@ -265,6 +265,7 @@ public sealed class TrayIcon : IDisposable
         else if (_taskbarCreatedMsg != 0 && msg == (int)_taskbarCreatedMsg && _visible)
         {
             // Explorer 重启后重注册托盘图标
+            _suppressNextLButtonUp = false; // 重建打断消息序列时不得残留吞键标志
             _added = false;
             ReloadIcon();
             AddIcon();
@@ -387,6 +388,7 @@ public sealed class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _suppressNextLButtonUp = false;
         if (_contextMenu != null)
         {
             _contextMenu.Opened -= ContextMenu_Opened;

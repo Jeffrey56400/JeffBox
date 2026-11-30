@@ -254,6 +254,130 @@ public class Fix1130ReminderTests
         });
     }
 
+    // ---------- 修复项 4：托盘气泡状态机 ----------
+
+    static void SetupMinimizedTrayReminder(out MainWindow win, out TodoViewModel alpha, out TodoViewModel beta,
+        out ObservableCollection<TodoViewModel> all, out Queue<TodoViewModel> queue)
+    {
+        win = CreateShownTodoWindow();
+        all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+        queue = GetField<Queue<TodoViewModel>>(win, "_pendingReminders");
+        alpha = DueTask("Alpha due", 3);
+        beta = DueTask("Beta due", 1);
+        AddTask(win, all, alpha);
+        AddTask(win, all, beta);
+        win.WindowState = WindowState.Minimized;
+        WpfStaHost.Pump();
+        Invoke(win, "CheckReminders"); // Alpha 走托盘气泡，Beta 在队列等待
+    }
+
+    [Fact]
+    public void NonReminderBalloonClose_DoesNotAdvanceReminderQueue()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            SetupMinimizedTrayReminder(out var win, out var alpha, out var beta, out var all, out var queue);
+            try
+            {
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+                Assert.Single(queue);
+
+                // 热键冲突等警告气泡替换了提醒气泡，随后旧提醒气泡的关闭消息到达
+                win.ShowTrayWarning("Hotkey conflict");
+                Invoke(win, "OnTrayBalloonClosed");
+
+                // 非提醒气泡的关闭不得推进提醒队列：仍是 Alpha 在展示，Beta 仍在队列
+                Assert.Same(alpha, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.Single(queue);
+                Assert.True(GetField<bool>(win, "_reminderShowing"));
+
+                // 8 秒兜底（OnTrayReminderFallback）仍会推进到 Beta
+                Invoke(win, "OnTrayReminderFallback");
+                Assert.Empty(queue);
+                Assert.Same(beta, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+                Assert.NotNull(GetFieldOrNull<Action>(win, "_trayBalloonClick"));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void ReminderBalloonClick_PromotedToBanner_StaysForInteraction()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            SetupMinimizedTrayReminder(out var win, out var alpha, out _, out _, out var queue);
+            try
+            {
+                // 点击提醒气泡 → 窗口恢复、当前提醒提升为横幅，不得被立即结束
+                Invoke(win, "OnTrayBalloonClicked");
+                WpfStaHost.Pump();
+
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Equal(WindowState.Normal, win.WindowState);
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+                Assert.Contains("Alpha due", bannerMsg.Text); // 修复前：横幅立刻被下一条顶掉
+                Assert.Single(queue); // Beta 仍在队列，等 Alpha 的横幅结束再显示
+
+                // Alpha 的横幅结束后照常推进
+                Invoke(win, "HideBanner");
+                WpfStaHost.Pump();
+                Assert.Contains("Beta due", bannerMsg.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void TrayIcon_SuppressNextLButtonUp_ResetsOnTaskbarCreatedAndDispose()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var wndProc = typeof(TrayIcon).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            object[] Up() => new object[] { IntPtr.Zero, 0x8001, IntPtr.Zero, (IntPtr)0x0202, false };
+            object[] Dbl() => new object[] { IntPtr.Zero, 0x8001, IntPtr.Zero, (IntPtr)0x0203, false };
+
+            var tray = new TrayIcon { Visible = true };
+            try
+            {
+                int ups = 0;
+                tray.LeftClick += () => ups++;
+                wndProc.Invoke(tray, Up());
+                Assert.Equal(1, ups);
+                wndProc.Invoke(tray, Dbl()); // 双击置吞键标志
+                wndProc.Invoke(tray, Up());  // 第二个 UP 被吞
+                Assert.Equal(1, ups);
+
+                // 模拟 Explorer 重启（TaskbarCreated）：吞键标志必须复位
+                var taskbarMsg = GetField<uint>(tray, "_taskbarCreatedMsg");
+                Assert.NotEqual(0u, taskbarMsg);
+                wndProc.Invoke(tray, new object[] { IntPtr.Zero, (int)taskbarMsg, IntPtr.Zero, IntPtr.Zero, false });
+                wndProc.Invoke(tray, Up());
+                Assert.Equal(2, ups); // 修复前：标志残留吞掉这次单击
+
+                // Dispose 也复位
+                wndProc.Invoke(tray, Dbl());
+                tray.Dispose();
+                Assert.False(GetField<bool>(tray, "_suppressNextLButtonUp"));
+            }
+            finally
+            {
+                if (!GetField<bool>(tray, "_disposed"))
+                    tray.Dispose();
+            }
+        });
+    }
+
     // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
 
     [Fact]

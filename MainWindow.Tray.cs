@@ -23,6 +23,7 @@ public partial class MainWindow
     DependencyPropertyDescriptor? _titleDesc;
     DispatcherTimer? _trayClickTimer;
     Action? _trayBalloonClick;
+    bool _trayBalloonIsReminder; // 当前托盘气泡是否为提醒气泡（只有它的关闭/超时才推进提醒队列）
     bool _forceExit;
     bool _trayTipShown;
     int _pendingCount;
@@ -80,7 +81,9 @@ public partial class MainWindow
         if (act != null)
         {
             act();
-            DismissCurrentReminder();
+            // 提醒气泡被点击后若已提升为窗口横幅，就不再立即结束它（用户还要与横幅交互）
+            if (!_trayBalloonIsReminder || BannerHost.Visibility != Visibility.Visible)
+                DismissCurrentReminder();
         }
         else
         {
@@ -95,8 +98,12 @@ public partial class MainWindow
             _ignoreNextBalloonClose = false;
             return;
         }
+        // 只有提醒气泡的关闭/超时才推进提醒队列；警告/信息气泡的关闭不得动它
+        bool wasReminder = _trayBalloonIsReminder;
+        _trayBalloonIsReminder = false;
         if (BannerHost.Visibility == Visibility.Visible) return;
-        DismissCurrentReminder();
+        if (wasReminder)
+            DismissCurrentReminder();
     }
 
     void DisposeTray()
@@ -392,12 +399,14 @@ public partial class MainWindow
     public void ShowTrayWarning(string title, string msg)
     {
         _trayBalloonClick = null;
+        _trayBalloonIsReminder = false; // 警告气泡替换当前气泡后，旧提醒不再随其关闭推进
         _tray?.ShowBalloonTip(4000, title, msg, TrayBalloonIcon.Warning);
     }
 
     public void ShowTrayInfo(string title, string msg, Action? onClick = null)
     {
         _trayBalloonClick = onClick;
+        _trayBalloonIsReminder = false;
         _tray?.ShowBalloonTip(3000, title, msg, TrayBalloonIcon.Info);
     }
 }

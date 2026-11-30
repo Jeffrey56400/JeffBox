@@ -361,8 +361,11 @@ public partial class MainWindow
         _bannerTimer.Start();
     }
 
-    void NotifyTrayReminder(string title, string msg, TodoViewModel vm) =>
+    void NotifyTrayReminder(string title, string msg, TodoViewModel vm)
+    {
         ShowTrayInfo(title, msg, () => OpenReminderTaskFromTray(vm.Id));
+        _trayBalloonIsReminder = true; // 标记当前气泡为提醒气泡：只有它的关闭/超时才推进队列
+    }
 
     internal void OpenReminderTaskFromTray(Guid todoId)
     {
