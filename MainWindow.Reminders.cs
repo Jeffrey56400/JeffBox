@@ -152,10 +152,48 @@ public partial class MainWindow
         }
     }
 
+    // 上次可见唤醒时的日期与各任务逾期状态（IsOverdue 是实时计算值，
+    // 只能通过与上次唤醒的持久快照对比才能发现"到点翻转"）
+    DateTime? _lastWakeToday;
+    Dictionary<Guid, bool>? _lastWakeOverdue;
+
+    /// <summary>按 Id 快照整棵树的逾期状态，供下一次唤醒时对比。</summary>
+    Dictionary<Guid, bool> SnapshotOverdueStates()
+    {
+        Dictionary<Guid, bool> map = new();
+        foreach (var root in _all)
+            foreach (var vm in root.Flatten())
+                map[vm.Id] = vm.IsOverdue;
+        return map;
+    }
+
+    bool OverdueChangedSinceLastWake(Dictionary<Guid, bool> before)
+    {
+        int seen = 0;
+        foreach (var root in _all)
+            foreach (var vm in root.Flatten())
+            {
+                seen++;
+                if (!before.TryGetValue(vm.Id, out var prev) || prev != vm.IsOverdue)
+                    return true;
+            }
+        return seen != before.Count;
+    }
+
+    /// <summary>待办页顶部日期文案（与 ApplyTodoLanguage 中的写法保持一致），跨零点唤醒时刷新。</summary>
+    void UpdateHeaderDateText()
+    {
+        if (Loc.Lang == "en")
+            DateText.Text = DateTime.Now.ToString("dddd, MMM d", System.Globalization.CultureInfo.InvariantCulture);
+        else
+            DateText.Text = $"{DateTime.Now.Month}月{DateTime.Now.Day}日 · {DateTime.Now.ToString("dddd", new System.Globalization.CultureInfo("zh-CN"))}";
+    }
+
     void CheckReminders()
     {
         var now = DateTime.Now;
         bool visible = IsTodoWindowVisible();
+        var today = DateTime.Today;
         List<TodoViewModel>? dueNotify = null;
 
         void Scan(IList<TodoViewModel> list)
@@ -176,6 +214,25 @@ public partial class MainWindow
         }
 
         Scan(_all);
+
+        // 到点/跨零点唤醒：与上次唤醒相比，若日期翻页或任一任务逾期状态翻转，
+        // 则重算筛选视图、日历模式下重建日历，并刷新待办页顶部日期文案
+        if (visible)
+        {
+            bool changed = _lastWakeToday != today
+                || _lastWakeOverdue == null
+                || OverdueChangedSinceLastWake(_lastWakeOverdue);
+            _lastWakeToday = today;
+            _lastWakeOverdue = SnapshotOverdueStates();
+            if (changed)
+            {
+                UpdateHeaderDateText();
+                ApplyFilter();
+                if (_calMode)
+                    BuildCalendar();
+            }
+        }
+
         if (dueNotify != null)
         {
             foreach (var vm in dueNotify)

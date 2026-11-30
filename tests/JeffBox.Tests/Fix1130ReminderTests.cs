@@ -85,6 +85,96 @@ public class Fix1130ReminderTests
         Remind = true,
     });
 
+    // ---------- 修复项 3：到点/跨零点唤醒后重算筛选、日历与顶部日期 ----------
+
+    [Fact]
+    public void WakeWithOverdueFlip_RerunsQuickFilterAndRefreshesHeaderDate()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var view = GetField<ObservableCollection<TodoViewModel>>(win, "_view");
+                SetField(win, "_quickFilter", TodoQuickFilter.Overdue);
+                Invoke(win, "ApplyFilter");
+
+                var task = new TodoViewModel(new TodoItem
+                {
+                    Text = "SoonOverdue",
+                    DueAt = DateTime.Now.AddMinutes(30),
+                    Remind = false, // 不走横幅，纯靠筛选视图体现
+                });
+                AddTask(win, all, task);
+                Invoke(win, "ApplyFilter");
+                Assert.DoesNotContain(task, view); // 未到期，不在「逾期」列表
+                Invoke(win, "CheckReminders"); // 基线唤醒：记录当前日期与逾期状态
+
+                var dateText = (System.Windows.Controls.TextBlock)win.FindName("DateText");
+                dateText.Text = "__stale__";
+
+                // 模拟时间流逝：直接改 Item（绕过 VM 属性通知，与到点唤醒前的真实状态一致）
+                task.Item.DueAt = DateTime.Now.AddMinutes(-1);
+                Invoke(win, "CheckReminders"); // 到点唤醒
+
+                Assert.Contains(task, view); // 修复前：卡片变红但「逾期」列表不重算
+                Assert.DoesNotContain("__stale__", dateText.Text); // 唤醒时刷新顶部日期
+
+                // 无变化的唤醒不得重算（条件触发而非每拍全刷）
+                dateText.Text = "__marker__";
+                Invoke(win, "CheckReminders");
+                Assert.Equal("__marker__", dateText.Text);
+                Assert.Contains(task, view);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void WakeWithOverdueFlip_RebuildsCalendarMonthMap()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                Invoke(win, "SetCalendarMode", true, false);
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var initialDay = DateTime.Now.AddMinutes(30).Date; // 未来的到期日（当月内）
+                var task = new TodoViewModel(new TodoItem
+                {
+                    Text = "CalDueTask",
+                    DueAt = DateTime.Now.AddMinutes(30),
+                    Remind = false,
+                });
+                AddTask(win, all, task);
+                Invoke(win, "BuildCalendar");
+                Invoke(win, "CheckReminders"); // 基线唤醒：记录当前日期与逾期状态
+
+                var calTasks = GetField<Dictionary<DateTime, List<TodoViewModel>>>(win, "_calMonthTasks");
+                var yesterday = DateTime.Today.AddDays(-1);
+                Assert.Contains(task, calTasks[initialDay]);
+
+                // 任务变为昨天的逾期任务：唤醒后日历必须重建（任务格挪到昨天）
+                task.Item.DueAt = yesterday.AddHours(9);
+                Invoke(win, "CheckReminders");
+
+                Assert.Contains(task, calTasks[yesterday]); // 修复前：仍留在原来的格子里
+                Assert.False(calTasks.TryGetValue(initialDay, out var old) && old.Contains(task));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 2：MoveTaskTo 重建 VM 后同步横幅/队列 ----------
 
     [Fact]
