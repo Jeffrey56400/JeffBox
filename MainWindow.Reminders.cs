@@ -18,6 +18,7 @@ public partial class MainWindow
     readonly DispatcherTimer _trayReminderTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     bool _reminderShowing;
     bool _ignoreNextBalloonClose;
+    bool _bannerHovering; // 鼠标是否悬停在横幅上（悬停期间暂停自动关闭）
     TodoViewModel? _bannerVm;
     int _bannerGen;            // 横幅动画代际，防止旧动画 Completed 误关新横幅
 
@@ -358,7 +359,10 @@ public partial class MainWindow
         BannerShift.BeginAnimation(TranslateTransform.YProperty, slide);
         BannerCard.BeginAnimation(UIElement.OpacityProperty, fade);
         _bannerTimer.Stop();
-        _bannerTimer.Start();
+        // 换条时鼠标可能仍停在横幅上（元素未重建不会重发 MouseEnter）：
+        // 此时保持暂停，等 MouseLeave 再启动自动关闭
+        if (!_bannerHovering)
+            _bannerTimer.Start();
     }
 
     void NotifyTrayReminder(string title, string msg, TodoViewModel vm)
@@ -402,10 +406,15 @@ public partial class MainWindow
         BannerCard.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 
-    void BannerCard_MouseEnter(object sender, MouseEventArgs e) => _bannerTimer.Stop();
+    void BannerCard_MouseEnter(object sender, MouseEventArgs e)
+    {
+        _bannerHovering = true;
+        _bannerTimer.Stop();
+    }
 
     void BannerCard_MouseLeave(object sender, MouseEventArgs e)
     {
+        _bannerHovering = false;
         if (BannerHost.Visibility == Visibility.Visible)
             _bannerTimer.Start();
     }

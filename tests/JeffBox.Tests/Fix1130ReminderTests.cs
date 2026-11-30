@@ -378,6 +378,53 @@ public class Fix1130ReminderTests
         });
     }
 
+    // ---------- 修复项 5：横幅换条后保持悬停暂停 ----------
+
+    [Fact]
+    public void BannerSwapWhileHovered_KeepsAutoClosePausedUntilMouseLeaves()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                AddTask(win, all, DueTask("Alpha due", 3));
+                AddTask(win, all, DueTask("Beta due", 1));
+                Invoke(win, "CheckReminders");
+
+                var bannerCard = (Border)win.FindName("BannerCard");
+                var bannerTimer = GetField<DispatcherTimer>(win, "_bannerTimer");
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.True(bannerTimer.IsEnabled); // 自动关闭计时已启动
+
+                // 鼠标悬停在横幅上（MouseEnter 为直接事件，合成事件即可验证处理器）
+                bannerCard.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
+                {
+                    RoutedEvent = Mouse.MouseEnterEvent,
+                });
+                Assert.False(bannerTimer.IsEnabled); // 悬停暂停
+
+                // 悬停期间关闭当前条 → 队列非空立即换条，不得启动自动关闭
+                Invoke(win, "HideBanner");
+                Assert.Contains("Beta due", bannerMsg.Text);
+                Assert.False(bannerTimer.IsEnabled); // 修复前：换条后计时立即启动，正在阅读的横幅 8 秒后被强行关掉
+
+                // 移开后恢复自动关闭
+                bannerCard.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
+                {
+                    RoutedEvent = Mouse.MouseLeaveEvent,
+                });
+                Assert.True(bannerTimer.IsEnabled);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
 
     [Fact]
