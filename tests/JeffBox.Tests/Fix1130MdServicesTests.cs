@@ -145,6 +145,57 @@ public class Fix1130MdServicesTests
     }
 
     [Fact]
+    public void DraftStore_TryLoad_IgnoresNonNoteOrRelativeFilePath_AndRestoresAsUntitled()
+    {
+        using var sb = new SandboxScope();
+        // 恶意 / 损坏备份里的草稿：FilePath 指向一个已存在、但不是笔记的文件，且内容与草稿完全相同
+        var docxPath = sb.PathInData("important.docx");
+        File.WriteAllText(docxPath, "same content");
+        MdDraftStore.Save(docxPath, MdFileIo.Utf8NoBom, "same content");
+        var draft = MdDraftStore.TryLoad();
+        // 修复前：对任意存在的路径都做读取比对 → 内容相同就把草稿当冗余清掉（草稿丢失，且读了不该读的文件）
+        Assert.NotNull(draft);
+        Assert.Null(draft!.FilePath); // 按未命名草稿恢复：不重新关联到 .docx
+        Assert.Equal("same content", draft.Content);
+
+        // 相对路径会按进程 CWD 解析：一律拒绝，同样按未命名草稿恢复
+        var prevCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(sb.DataDir);
+            File.WriteAllText("relative.md", "same content");
+            MdDraftStore.Save("relative.md", MdFileIo.Utf8NoBom, "same content");
+            draft = MdDraftStore.TryLoad();
+            Assert.NotNull(draft);
+            Assert.Null(draft.FilePath);
+            Assert.Equal("same content", draft.Content);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(prevCwd);
+        }
+    }
+
+    [Fact]
+    public void DraftStore_IsAcceptableDraftFilePath_RequiresRootedNoteExtensionAndExistingFile()
+    {
+        using var sb = new SandboxScope();
+        foreach (var name in new[] { "a.md", "b.txt", "c.MARKDOWN", "d.docx" })
+            File.WriteAllText(sb.PathInData(name), "x");
+
+        // 绝对路径 + .md/.markdown/.txt + 文件存在，三者缺一不可（与笔记视图恢复草稿时的判定共用同一规则）
+        Assert.True(MdDraftStore.IsAcceptableDraftFilePath(sb.PathInData("a.md")));
+        Assert.True(MdDraftStore.IsAcceptableDraftFilePath(sb.PathInData("b.txt")));
+        Assert.True(MdDraftStore.IsAcceptableDraftFilePath(sb.PathInData("c.MARKDOWN")));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath(sb.PathInData("missing.md")));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath(sb.PathInData("d.docx")));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath("relative.md"));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath(null));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath(""));
+        Assert.False(MdDraftStore.IsAcceptableDraftFilePath("   "));
+    }
+
+    [Fact]
     public void DraftStore_LockedJson_NotCleared()
     {
         using var sb = new SandboxScope();

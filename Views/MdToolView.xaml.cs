@@ -534,15 +534,8 @@ public partial class MdToolView : UserControl
         EnterEditModeCore(persist: false);
     }
 
-    static readonly string[] DraftLinkExts = [".md", ".markdown", ".txt"];
-
-    /// <summary>草稿可重新关联的文件：绝对路径、笔记类扩展名、且当前存在。相对路径会按进程 CWD 解析，一律拒绝。</summary>
-    static bool IsAcceptableDraftFilePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return false;
-        var ext = Path.GetExtension(path);
-        return DraftLinkExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
-    }
+    /// <summary>草稿可重新关联的文件：与 MdDraftStore 读取比对时共用同一条规则（绝对路径、笔记类扩展名、且当前存在）。</summary>
+    static bool IsAcceptableDraftFilePath(string? path) => MdDraftStore.IsAcceptableDraftFilePath(path);
 
     // ---------- 状态 ----------
 

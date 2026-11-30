@@ -37,6 +37,20 @@ public static class MdDraftStore
 
     public static bool HasPendingDraft() => TryLoad() != null;
 
+    static readonly string[] DraftLinkExts = [".md", ".markdown", ".txt"];
+
+    /// <summary>
+    /// 草稿可重新关联 / 可读取比对的文件：绝对路径、笔记类扩展名、且当前存在，三者缺一不可。
+    /// 草稿里的 FilePath 来自磁盘文件或备份包，不可信：相对路径会按进程 CWD 解析，一律拒绝；
+    /// 笔记视图恢复草稿与本类读取比对共用这一条规则。
+    /// </summary>
+    internal static bool IsAcceptableDraftFilePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return false;
+        var ext = Path.GetExtension(path);
+        return DraftLinkExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
+    }
+
     static int _startupCleanupDone;
 
     /// <summary>测试用：复位进程内一次性启动清理标记。</summary>
@@ -136,21 +150,26 @@ public static class MdDraftStore
                 return null;
             }
 
-            if (!string.IsNullOrEmpty(data.FilePath) && File.Exists(data.FilePath))
+            // FilePath 不可信：只对「绝对路径 + 笔记类扩展名 + 文件存在」的路径做读取比对，
+            // 其它一律按未命名草稿恢复（内容不丢，也不会去读任意文件）
+            if (!IsAcceptableDraftFilePath(data.FilePath))
             {
-                try
+                data.FilePath = null;
+                return data;
+            }
+
+            try
+            {
+                var (diskText, _) = MdFileIo.ReadSmart(data.FilePath!);
+                if (string.Equals(diskText, data.Content, StringComparison.Ordinal))
                 {
-                    var (diskText, _) = MdFileIo.ReadSmart(data.FilePath);
-                    if (string.Equals(diskText, data.Content, StringComparison.Ordinal))
-                    {
-                        Clear(clearAssets: true);
-                        return null;
-                    }
+                    Clear(clearAssets: true);
+                    return null;
                 }
-                catch (Exception readEx)
-                {
-                    AppLog.Warn("MdDraftCompareDisk", $"Failed to compare draft with {data.FilePath}", readEx);
-                }
+            }
+            catch (Exception readEx)
+            {
+                AppLog.Warn("MdDraftCompareDisk", $"Failed to compare draft with {data.FilePath}", readEx);
             }
             return data;
         }
