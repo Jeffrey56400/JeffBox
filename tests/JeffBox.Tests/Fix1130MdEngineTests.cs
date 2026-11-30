@@ -227,4 +227,39 @@ public class Fix1130MdEngineTests
             }
         });
     }
+
+    // ---------- 修复项 3：行内语法侧翼规则（$ 公式 / 单星斜体 / == 高亮保持现状） ----------
+
+    [Fact]
+    public void Inline_Flanking_MathAndLooseStar_DoNotMisfire()
+    {
+        // 行为确认（主控指示：先实测再改）：带空隙的 $…$ 与 *…* 不应构成行内语法
+        Assert.Equal("会员 $5，运费 $2", MarkdownLite.StripInlineSyntax("会员 $5，运费 $2"));
+        Assert.Equal("a * b * c", MarkdownLite.StripInlineSyntax("a * b * c"));
+        // 合法形态不受影响
+        Assert.Equal("重点", MarkdownLite.StripInlineSyntax("*重点*"));
+        Assert.Equal("E=mc^2", MarkdownLite.StripInlineSyntax("$E=mc^2$"));
+        // == 高亮保持现状：内容两侧允许空格
+        Assert.Equal("x  y  z", MarkdownLite.StripInlineSyntax("x == y == z"));
+    }
+
+    [Fact]
+    public void Inline_Flanking_RenderPaths_AgreeOnStarAndMath()
+    {
+        var md = "会员 $5，运费 $2 与 a * b * c 与 x == y == z\n\n*重点* 与 $a+b$";
+        var html = MdExport.ToHtml(md, _ => null, "t", darkTheme: false);
+        // 带空隙的 $…$ 不当公式、带空隙的 *…* 不当斜体（首段原文原样呈现）
+        Assert.DoesNotContain("<span class=\"math-inline\">5，运费</span>", html);
+        Assert.DoesNotContain("<em> b </em>", html, StringComparison.Ordinal);
+        Assert.Contains("<p>会员 $5，运费 $2 与 a * b * c 与 x <mark>", html);
+        // 合法形态仍然生效；== 高亮按现状保留
+        Assert.Contains("<span class=\"math-inline\">a+b</span>", html);
+        Assert.Contains("<em>重点</em>", html);
+        Assert.Contains("<mark> y </mark>", html);
+
+        // 实现一致性：StripInlineSyntax 与 GetBlockPlainText（预览搜索口径）不吞标记（== 高亮标记仍按现状剥除）
+        var doc = MarkdownLite.Parse(md);
+        Assert.Equal("会员 $5，运费 $2 与 a * b * c 与 x  y  z", MarkdownLite.GetBlockPlainText(doc.Blocks[0]));
+        Assert.Equal("重点 与 a+b", MarkdownLite.GetBlockPlainText(doc.Blocks[^1]));
+    }
 }

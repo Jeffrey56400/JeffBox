@@ -127,7 +127,10 @@ public static partial class MarkdownLite
     public static readonly DependencyProperty LinkBaseDirProperty = DependencyProperty.RegisterAttached(
         "LinkBaseDir", typeof(string), typeof(MarkdownLite), new PropertyMetadata(null));
 
-    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\*[^*\s][^*\n]*\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
+    // 行内语法统一口径（与 MdExport.InlineToken 保持一致）：单星斜体按侧翼规则收紧——
+    // 开标记之后、闭标记之前不能是空白（CommonMark 侧翼），"a * b * c" 不再误判为斜体；
+    // $…$ 行内公式同理要求内容两端非空白；== 高亮保持现状（内容两侧允许空白）
+    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
     private static partial Regex InlineToken();
 
     [GeneratedRegex(@"^\[([^\]]+)\]\(([^)]+)\)$")]
