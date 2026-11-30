@@ -11,12 +11,16 @@ namespace TodoApp.Services;
 public sealed class SingleInstanceIpc : IDisposable
 {
     const string PipePrefix = "JeffBox.Ipc";
+    const int MaxConcurrentClients = 8; // 全局并发连接上限：超出直接断开，防洪水连接拖垮主实例
+    const int MaxLinesPerClient = 64;   // 单连接最多指令行数
+    const int MaxLineLength = 8 * 1024; // 单行最大长度（字符）：超长即断开该连接
 
     readonly string _pipeName;
     readonly Action<IReadOnlyList<string>> _onWake;
     readonly CancellationTokenSource _cts = new();
     Thread? _thread;
     int _disposed;
+    int _activeClients;
 
     SingleInstanceIpc(string pipeName, Action<IReadOnlyList<string>> onWake)
     {
@@ -84,17 +88,25 @@ public sealed class SingleInstanceIpc : IDisposable
     {
         using (stream)
         {
+            // 全局并发连接上限：超出直接断开，避免同一会话的本地进程洪水连接耗尽资源
+            if (Interlocked.Increment(ref _activeClients) > MaxConcurrentClients)
+            {
+                Interlocked.Decrement(ref _activeClients);
+                AppLog.Warn("SingleInstanceIpc.Client", $"Too many concurrent IPC connections (>{MaxConcurrentClients}); dropping client");
+                return;
+            }
             try
             {
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
                 readCts.CancelAfter(TimeSpan.FromSeconds(5));
                 using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
                 var files = new List<string>();
+                var pending = new StringBuilder(512);
+                var buf = new char[512];
                 string? line;
-                const int maxLines = 4096;
                 int count = 0;
-                while (count++ < maxLines &&
-                       (line = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false)) != null)
+                while (count++ < MaxLinesPerClient &&
+                       (line = await ReadBoundedLineAsync(reader, pending, buf, readCts.Token).ConfigureAwait(false)) != null)
                 {
                     if (line.StartsWith("OPEN\t", StringComparison.Ordinal))
                     {
@@ -111,11 +123,58 @@ public sealed class SingleInstanceIpc : IDisposable
                 if (!serverCt.IsCancellationRequested)
                     AppLog.Warn("SingleInstanceIpc.Client", "IPC client read timed out", ex);
             }
+            catch (InvalidDataException ex)
+            {
+                if (!serverCt.IsCancellationRequested)
+                    AppLog.Warn("SingleInstanceIpc.Client", "IPC line exceeds max length; dropped client", ex);
+            }
             catch (Exception ex)
             {
                 AppLog.Error("SingleInstanceIpc.Client", ex);
             }
+            finally
+            {
+                Interlocked.Decrement(ref _activeClients);
+            }
         }
+    }
+
+    /// <summary>
+    /// 带单行长度上限的行读取（跨块缓冲）：
+    /// ReadLineAsync 只能限制行数，单个无换行的超长行会被无限缓冲进内存，
+    /// 这里在超过 MaxLineLength 时抛 InvalidDataException 让调用方断开整条连接。
+    /// </summary>
+    static async Task<string?> ReadBoundedLineAsync(StreamReader reader, StringBuilder pending, char[] buf, CancellationToken ct)
+    {
+        while (true)
+        {
+            int nl = IndexOfChar(pending, '\n');
+            if (nl >= 0)
+            {
+                var text = pending.ToString(0, nl);
+                pending.Remove(0, nl + 1);
+                return text.TrimEnd('\r');
+            }
+            if (pending.Length > MaxLineLength)
+                throw new InvalidDataException($"IPC line exceeds {MaxLineLength} chars without newline");
+            var read = await reader.ReadAsync(buf, ct).ConfigureAwait(false);
+            if (read <= 0)
+            {
+                // EOF：残余未换行内容按最后一行处理（与 ReadLineAsync 行为一致）
+                if (pending.Length == 0) return null;
+                var text = pending.ToString().TrimEnd('\r');
+                pending.Clear();
+                return text;
+            }
+            pending.Append(buf, 0, read);
+        }
+    }
+
+    static int IndexOfChar(StringBuilder sb, char c)
+    {
+        for (int i = 0; i < sb.Length; i++)
+            if (sb[i] == c) return i;
+        return -1;
     }
 
     /// <summary>向已运行的主实例发送唤醒及待打开文件列表；重试等待服务端初始化/轮转。</summary>
