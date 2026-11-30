@@ -471,4 +471,39 @@ public class Fix1130MdViewTests
             Assert.False(view.IsDirty);
         });
     }
+
+    // ---------- 修复项 7：RefreshLocale 排队的 UpdateWindowTitle 在切页后覆写窗口标题 ----------
+
+    [Fact]
+    public void QueuedUpdateWindowTitle_DoesNotOverwriteTitleAfterViewHidden()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("t.md");
+        File.WriteAllText(path, "hello", MdFileIo.Utf8NoBom);
+        var fileTitle = Path.GetFileName(path) + " · " + Loc.Get("AppTitle");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            InvokeNonPublic(view, "LoadFile", path, null);
+            Assert.Equal(fileTitle, host.Win.Title);
+
+            // Md 页可见时触发 RefreshLocale（排队一个 Background 优先级的 UpdateWindowTitle），
+            // 同一 Dispatcher 周期内用户切到待办页：MainWindow.SwitchTool 把标题复位为 AppTitle
+            view.RefreshLocale();
+            view.Visibility = Visibility.Collapsed;
+            host.Win.Title = Loc.Get("AppTitle");
+            WpfStaHost.Pump();
+            WpfStaHost.Pump();
+            Assert.False(view.IsVisible);
+            // 排队的回调执行时视图已不可见：不得把文件名写回标题
+            Assert.Equal(Loc.Get("AppTitle"), host.Win.Title);
+
+            // 切回笔记页：标题恢复为文件名
+            view.Visibility = Visibility.Visible;
+            WpfStaHost.Pump();
+            Assert.Equal(fileTitle, host.Win.Title);
+        });
+    }
 }

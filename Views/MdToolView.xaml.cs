@@ -2300,6 +2300,9 @@ public partial class MdToolView : UserControl
 
     void UpdateWindowTitle()
     {
+        // 本视图不可见时窗口标题归 MainWindow.SwitchTool 管（切走时复位为 AppTitle）：
+        // RefreshLocale 排队的回调若在切页后才执行，不得把 Md 文件名写回去；重新可见时由 SyncVisibilityState 补写
+        if (!IsVisible) return;
         if (Window.GetWindow(this) is { } w)
             w.Title = (_file == null ? Loc.Get("MdUntitled") : Path.GetFileName(_file)) + " · " + Loc.Get("AppTitle");
     }
