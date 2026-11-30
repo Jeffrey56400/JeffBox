@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
+using Microsoft.Win32;
 using TodoApp.Services;
 using Application = System.Windows.Application;
 
@@ -140,5 +141,118 @@ public class Fix1130PresentationTests
         // 回归守卫：开机自启 / MD 关联 / 移除集成的失败提示不得再错用「导入失败」词条
         var src = File.ReadAllText(Path.Combine(FindRepoRoot(), "MainWindow.Settings.cs"));
         Assert.DoesNotContain("ImportFailed", src);
+    }
+
+    // ---------- 修复项 3：关闭 .md 关联把 HKCU 默认值写成空串而非删除，遮蔽 HKLM 关联 ----------
+
+    /// <summary>在 HKCU 下创建一次性测试根键（独立 guid 命名），绝不触碰真实 .md 关联与自启动项。</summary>
+    static string CreateRegistryTestRoot()
+    {
+        var path = @"Software\JeffBoxTest_" + Guid.NewGuid().ToString("N");
+        Registry.CurrentUser.CreateSubKey(path).Dispose();
+        return path;
+    }
+
+    static void TryDeleteTestKey(string baseName)
+    {
+        try { Registry.CurrentUser.DeleteSubKeyTree(baseName, throwOnMissingSubKey: false); }
+        catch { /* 清理失败不影响测试结果 */ }
+    }
+
+    static string? ReadDefault(string baseName, string extName) =>
+        Registry.CurrentUser.OpenSubKey(baseName + @"\Software\Classes\" + extName)?.GetValue("") as string;
+
+    [Fact]
+    public void EnableThenDisableMdAssociation_DefaultDeletedNotEmptied()
+    {
+        var baseName = CreateRegistryTestRoot();
+        try
+        {
+            using var root = Registry.CurrentUser.OpenSubKey(baseName, writable: true);
+            Assert.NotNull(root);
+
+            // 用户开启 .md 关联：扩展名默认值应指向本程序 ProgId
+            SystemIntegration.ApplyMdAssociation(true, exePath: @"C:\JeffBox\JeffBox.exe", isSandbox: false, root: root!);
+            Assert.Equal(SystemIntegration.MdProgId, ReadDefault(baseName, ".md"));
+            Assert.Equal(SystemIntegration.MdProgId, ReadDefault(baseName, ".markdown"));
+
+            // 用户再关闭：默认值应被删除（合并视图回退 HKLM），修复前写成空串残留遮蔽
+            SystemIntegration.ApplyMdAssociation(false, exePath: @"C:\JeffBox\JeffBox.exe", isSandbox: false, root: root!);
+            Assert.Null(ReadDefault(baseName, ".md"));
+            Assert.Null(ReadDefault(baseName, ".markdown"));
+        }
+        finally
+        {
+            TryDeleteTestKey(baseName);
+        }
+    }
+
+    [Fact]
+    public void DisableMdAssociation_KeepsForeignProgIdDefault()
+    {
+        var baseName = CreateRegistryTestRoot();
+        try
+        {
+            using (var ext = Registry.CurrentUser.CreateSubKey(baseName + @"\Software\Classes\.md"))
+                ext.SetValue("", "OtherApp.Markdown");
+            using var root = Registry.CurrentUser.OpenSubKey(baseName, writable: true);
+
+            // 默认值属于别的程序时不得误删（避免破坏其他软件的关联）
+            SystemIntegration.ApplyMdAssociation(false, exePath: @"C:\JeffBox\JeffBox.exe", isSandbox: false, root: root!);
+            Assert.Equal("OtherApp.Markdown", ReadDefault(baseName, ".md"));
+        }
+        finally
+        {
+            TryDeleteTestKey(baseName);
+        }
+    }
+
+    [Fact]
+    public void DisableMdAssociation_InSandbox_DoesNotTouchRegistry()
+    {
+        var baseName = CreateRegistryTestRoot();
+        try
+        {
+            using (var ext = Registry.CurrentUser.CreateSubKey(baseName + @"\Software\Classes\.md"))
+                ext.SetValue("", SystemIntegration.MdProgId);
+            using var root = Registry.CurrentUser.OpenSubKey(baseName, writable: true);
+
+            // 沙箱环境下不写注册表的行为保持不变
+            SystemIntegration.ApplyMdAssociation(false, exePath: @"C:\JeffBox\JeffBox.exe", isSandbox: true, root: root!);
+            Assert.Equal(SystemIntegration.MdProgId, ReadDefault(baseName, ".md"));
+        }
+        finally
+        {
+            TryDeleteTestKey(baseName);
+        }
+    }
+
+    [Fact]
+    public void RemoveAllIntegration_ClearsEmptyLeftoverDefault_ButKeepsForeign()
+    {
+        var baseName = CreateRegistryTestRoot();
+        try
+        {
+            // 旧版本「关闭关联」遗留的空串默认值：移除集成时也应清掉，否则遮蔽仍在
+            using (var md = Registry.CurrentUser.CreateSubKey(baseName + @"\Software\Classes\.md"))
+            {
+                md.SetValue("", string.Empty);
+                using var progIds = md.CreateSubKey("OpenWithProgids");
+                progIds.SetValue(SystemIntegration.MdProgId, string.Empty);
+            }
+            // 另一扩展名挂的是别的程序的 ProgId：不得误删
+            using (var mdd = Registry.CurrentUser.CreateSubKey(baseName + @"\Software\Classes\.markdown"))
+                mdd.SetValue("", "OtherApp.Markdown");
+            using var root = Registry.CurrentUser.OpenSubKey(baseName, writable: true);
+
+            SystemIntegration.RemoveAllIntegration(isSandbox: false, root: root!);
+
+            Assert.Null(ReadDefault(baseName, ".md"));
+            Assert.Equal("OtherApp.Markdown", ReadDefault(baseName, ".markdown"));
+        }
+        finally
+        {
+            TryDeleteTestKey(baseName);
+        }
     }
 }

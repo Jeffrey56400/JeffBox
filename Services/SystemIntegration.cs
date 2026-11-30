@@ -123,45 +123,49 @@ public static class SystemIntegration
         }
     }
 
-    public static void ApplyMdAssociation(bool on, string? exePath = null, bool? isSandbox = null)
+    /// <param name="root">注册表根键；默认 HKCU，测试可注入独立根键避免触碰真实关联</param>
+    public static void ApplyMdAssociation(bool on, string? exePath = null, bool? isSandbox = null, RegistryKey? root = null)
     {
         if (isSandbox ?? AppPaths.IsSandbox) return;
         exePath ??= Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath)) return;
+        root ??= Registry.CurrentUser;
 
         if (on)
         {
-            EnsureMdProgId(exePath);
+            EnsureMdProgId(root, exePath);
             foreach (var extName in MdExtensions)
             {
-                SetValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName, "", MdProgId);
-                SetValueIfChanged(Registry.CurrentUser, @"Software\Classes\" + extName + @"\OpenWithProgids",
+                SetValueIfChanged(root, @"Software\Classes\" + extName, "", MdProgId);
+                SetValueIfChanged(root, @"Software\Classes\" + extName + @"\OpenWithProgids",
                     MdProgId, string.Empty);
             }
         }
         else
         {
             // 若 ProgId 已存在且路径失效则顺手自愈；全新安装默认关闭时不主动写入 ProgId
-            var existingOpen = ReadValue(Registry.CurrentUser, MdProgIdCommandKeyPath, "");
-            var existingIcon = ReadValue(Registry.CurrentUser, MdProgIdIconKeyPath, "");
+            var existingOpen = ReadValue(root, MdProgIdCommandKeyPath, "");
+            var existingIcon = ReadValue(root, MdProgIdIconKeyPath, "");
             if (!string.IsNullOrWhiteSpace(existingOpen) || !string.IsNullOrWhiteSpace(existingIcon))
-                EnsureMdProgId(exePath);
+                EnsureMdProgId(root, exePath);
 
             foreach (var extName in MdExtensions)
             {
-                using var ro = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: false);
+                using var ro = root.OpenSubKey(@"Software\Classes\" + extName, writable: false);
                 if (ro?.GetValue("") as string != MdProgId) continue;
-                using var rw = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: true);
-                rw?.SetValue("", "");
+                // 删除默认值让合并视图自然回退 HKLM 等机器级来源；写空串会残留“值存在”语义继续遮蔽，
+                // 且 --unregister / 移除集成也清不掉（空串不等于本程序 ProgId）
+                using var rw = root.OpenSubKey(@"Software\Classes\" + extName, writable: true);
+                rw?.DeleteValue("", throwOnMissingValue: false);
             }
         }
     }
 
-    static void EnsureMdProgId(string exePath)
+    static void EnsureMdProgId(RegistryKey root, string exePath)
     {
-        SetValueIfChanged(Registry.CurrentUser, MdProgIdKeyPath, "", "JeffBox Markdown Document");
-        SetValueIfChanged(Registry.CurrentUser, MdProgIdCommandKeyPath, "", BuildOpenCommand(exePath));
-        SetValueIfChanged(Registry.CurrentUser, MdProgIdIconKeyPath, "", BuildIconCommand(exePath));
+        SetValueIfChanged(root, MdProgIdKeyPath, "", "JeffBox Markdown Document");
+        SetValueIfChanged(root, MdProgIdCommandKeyPath, "", BuildOpenCommand(exePath));
+        SetValueIfChanged(root, MdProgIdIconKeyPath, "", BuildIconCommand(exePath));
     }
 
     /// <summary>启动时自愈注册表路径（exe 移动目录或升级改名后自动更新）</summary>
@@ -191,30 +195,34 @@ public static class SystemIntegration
     }
 
     /// <summary>彻底清理当前用户注册表中的 JeffBox 系统集成项（--unregister 及设置内按钮）</summary>
-    public static void RemoveAllIntegration(bool? isSandbox = null)
+    /// <param name="root">注册表根键；默认 HKCU，测试可注入独立根键避免触碰真实关联</param>
+    public static void RemoveAllIntegration(bool? isSandbox = null, RegistryKey? root = null)
     {
         if (isSandbox ?? AppPaths.IsSandbox) return;
+        root ??= Registry.CurrentUser;
 
         try
         {
-            using (var runKey = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true))
+            using (var runKey = root.OpenSubKey(RunKeyPath, writable: true))
                 runKey?.DeleteValue(RunValueName, throwOnMissingValue: false);
 
-            Registry.CurrentUser.DeleteSubKeyTree(OpenWithAppKeyPath, throwOnMissingSubKey: false);
+            root.DeleteSubKeyTree(OpenWithAppKeyPath, throwOnMissingSubKey: false);
 
             foreach (var extName in MdExtensions)
             {
-                using (var extKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName, writable: true))
+                using (var extKey = root.OpenSubKey(@"Software\Classes\" + extName, writable: true))
                 {
-                    if (extKey != null && extKey.GetValue("") as string == MdProgId)
+                    // 空串默认值是旧版本「关闭关联」写入的本程序残留，同样会遮蔽机器级关联，一并删除；
+                    // 其余非空 ProgId 属于其他程序，不动
+                    if (extKey != null && extKey.GetValue("") is string cur && (cur == MdProgId || cur.Length == 0))
                         extKey.DeleteValue("", throwOnMissingValue: false);
                 }
 
-                using (var progIdsKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extName + @"\OpenWithProgids", writable: true))
+                using (var progIdsKey = root.OpenSubKey(@"Software\Classes\" + extName + @"\OpenWithProgids", writable: true))
                     progIdsKey?.DeleteValue(MdProgId, throwOnMissingValue: false);
             }
 
-            Registry.CurrentUser.DeleteSubKeyTree(MdProgIdKeyPath, throwOnMissingSubKey: false);
+            root.DeleteSubKeyTree(MdProgIdKeyPath, throwOnMissingSubKey: false);
         }
         catch (Exception ex)
         {
