@@ -163,4 +163,51 @@ public class Fix1130MdViewTests
             Assert.True(GetField<MdDocument>(view, "_doc").Blocks.Count > 0);
         });
     }
+
+    // ---------- 修复项 2：编辑器内向后查找（任务书主张卡在当前命中——实测未复现，本用例固化现有正确行为） ----------
+    // .NET 的 string.LastIndexOf(value, startIndex) 要求整个命中落在 [0, startIndex] 内，
+    // Editor.Select(idx, len) 之后 SelectionStart==idx 并不会再次命中 idx，现有实现已从当前命中之前开始查找且环绕分支可达。
+
+    [Fact]
+    public void FindNextInEditor_BackwardMovesToPreviousMatch_AndWrapsToLastFromFirst()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            var editor = host.Editor;
+            var findBox = (TextBox)view.FindName("FindBox")!;
+            var findCount = (TextBlock)view.FindName("FindCount")!;
+
+            SetField(view, "_loading", true);
+            editor.Text = "beta alpha beta alpha"; // 命中起点 5 与 16
+            SetField(view, "_loading", false);
+
+            findBox.Text = "alpha"; // TextChanged → 向前查第一处
+            Assert.Equal("1/2", findCount.Text);
+            Assert.Equal(5, editor.SelectionStart);
+            Assert.Equal(5, editor.SelectionLength);
+
+            InvokeNonPublic(view, "FindNext", false);
+            Assert.Equal("2/2", findCount.Text);
+            Assert.Equal(16, editor.SelectionStart);
+
+            // Shift+Enter：从当前命中之前找，回到第一处而不是原地不动
+            InvokeNonPublic(view, "FindNext", true);
+            Assert.Equal("1/2", findCount.Text);
+            Assert.Equal(5, editor.SelectionStart);
+
+            // 再向前：第一处之前没有命中，环绕到最后一处
+            InvokeNonPublic(view, "FindNext", true);
+            Assert.Equal("2/2", findCount.Text);
+            Assert.Equal(16, editor.SelectionStart);
+
+            // 光标无选区停在中间：向后找到最近的上一处
+            editor.Select(10, 0);
+            InvokeNonPublic(view, "FindNext", true);
+            Assert.Equal("1/2", findCount.Text);
+            Assert.Equal(5, editor.SelectionStart);
+        });
+    }
 }
