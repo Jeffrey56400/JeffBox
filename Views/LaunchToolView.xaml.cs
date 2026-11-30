@@ -1446,12 +1446,23 @@ public partial class LaunchToolView : UserControl
     void Launch(TileVm vm) =>
         _ = LaunchCoreAsync(vm, (Keyboard.Modifiers & ModifierKeys.Control) != 0);
 
+    /// <summary>
+    /// PATH 命令解析为绝对可执行文件路径（与保存时的校验口径一致），
+    /// 避免把裸命令交给 ShellExecute 后被当前目录下的同名程序抢先命中；解析不到时退回原值。
+    /// </summary>
+    internal static string ResolveLaunchTarget(string target)
+    {
+        if (target.Contains('\\') || target.Contains('/') || target.Contains(':'))
+            return target;
+        return LauncherTarget.ResolveCommandOnPath(target) ?? target;
+    }
+
     internal async Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen)
     {
         try
         {
             var rawTarget = LauncherTarget.UnwrapOuterQuotes(vm.Item.Path.Trim());
-            var target = Environment.ExpandEnvironmentVariables(rawTarget);
+            var target = ResolveLaunchTarget(Environment.ExpandEnvironmentVariables(rawTarget));
             var psi = new ProcessStartInfo(target) { UseShellExecute = true };
             if (!string.IsNullOrWhiteSpace(vm.Item.Arguments))
                 psi.Arguments = Environment.ExpandEnvironmentVariables(vm.Item.Arguments.Trim());

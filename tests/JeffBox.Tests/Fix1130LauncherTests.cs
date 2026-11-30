@@ -737,4 +737,141 @@ public class Fix1130LauncherTests
             }
         });
     }
+
+    // ---------- 修复项 10：PATH 命令启动应使用解析到的绝对路径，而非按当前目录优先的 ShellExecute ----------
+
+    [Fact]
+    public void LauncherTarget_ResolveCommandOnPath_IgnoresCurrentDirectory()
+    {
+        using var scope = new LauncherUiScope();
+        var cwd = scope.PathInData("cwd");
+        System.IO.Directory.CreateDirectory(cwd);
+        // 当前目录放同名程序与 CWD 独有命令，解析都不应被其影响
+        System.IO.File.WriteAllText(System.IO.Path.Combine(cwd, "cmd.exe"), "not a real pe");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(cwd, "jeffbox_cwd_probe"), "not on PATH");
+
+        var prevCwd = Environment.CurrentDirectory;
+        Environment.CurrentDirectory = cwd;
+        try
+        {
+            // PATH 上的命令解析为绝对路径，且不是当前目录下的同名副本
+            var resolvedCmd = LauncherTarget.ResolveCommandOnPath("cmd");
+            Assert.NotNull(resolvedCmd);
+            Assert.False(resolvedCmd.StartsWith(cwd, StringComparison.OrdinalIgnoreCase),
+                "解析结果不应命中当前目录下的同名程序");
+
+            // 只存在于当前目录的命令不参与解析（保存时的 PATH 语义如此，启动时保持一致）
+            Assert.Null(LauncherTarget.ResolveCommandOnPath("jeffbox_cwd_probe"));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = prevCwd;
+        }
+    }
+
+    /// <summary>修复引入的启动目标解析入口（PATH 命令 → 绝对路径，解析不到退回原值）</summary>
+    [Fact]
+    public void LaunchToolView_ResolveLaunchTarget_ResolvesBareCommandsIgnoringCwd()
+    {
+        using var scope = new LauncherUiScope();
+        var mi = typeof(LaunchToolView).GetMethod("ResolveLaunchTarget",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert.NotNull(mi);
+
+        var cwd = scope.PathInData("cwd");
+        System.IO.Directory.CreateDirectory(cwd);
+        // 前提：powershell 在 PATH 上（Windows 标准配置）
+        var realPs = LauncherTarget.ResolveCommandOnPath("powershell");
+        Assert.NotNull(realPs);
+        System.IO.File.Copy(realPs, System.IO.Path.Combine(cwd, "powershell.exe"), overwrite: true);
+
+        var prevCwd = Environment.CurrentDirectory;
+        Environment.CurrentDirectory = cwd;
+        try
+        {
+            // PATH 命令解析为绝对可执行文件，绝不命中当前目录下的同名副本
+            var resolved = (string)mi.Invoke(null, ["powershell"])!;
+            Assert.Equal(realPs, resolved, ignoreCase: true);
+
+            // 解析不到的裸命令退回原值；含路径分隔符/冒号的形式原样返回
+            Assert.Equal("no_such_bare_cmd_jeffbox", mi.Invoke(null, ["no_such_bare_cmd_jeffbox"]));
+            Assert.Equal(@"C:\Windows\notepad.exe", mi.Invoke(null, [@"C:\Windows\notepad.exe"]));
+            Assert.Equal("https://example.com", mi.Invoke(null, ["https://example.com"]));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = prevCwd;
+        }
+    }
+
+    [Fact]
+    public async Task LaunchToolView_LaunchPathCommand_UsesResolvedPathNotCwdDecoy()
+    {
+        using var scope = new LauncherUiScope();
+        // 前提：powershell 在 PATH 上（Windows 标准配置），解析到真实可执行文件
+        var realPs = LauncherTarget.ResolveCommandOnPath("powershell");
+        Assert.NotNull(realPs);
+
+        // 在 JeffBox 进程当前目录放一个 powershell.exe 的完整副本（合法 PE，避免系统错误弹窗）：
+        // 若启动仍按 ShellExecute（当前目录优先），运行的就是这个副本
+        var decoyDir = scope.PathInData("cwd");
+        System.IO.Directory.CreateDirectory(decoyDir);
+        var decoyPs = System.IO.Path.Combine(decoyDir, "powershell.exe");
+        System.IO.File.Copy(realPs, decoyPs, overwrite: true);
+        var marker = scope.PathInData("launched-from.txt");
+        var arguments = $"-NoProfile -Command \"[System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName | Out-File '{marker}'\"";
+
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "PS", Path = "powershell", Arguments = arguments }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(async () =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            var prevCwd = Environment.CurrentDirectory;
+            // 本机设置了 NoDefaultCurrentDirectoryInExePath=1（已加固的特例环境），
+            // 临时移除以复现普通用户机器上「当前目录参与 ShellExecute 解析」的真实场景
+            var prevFlag = Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath");
+            Environment.SetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", null);
+            Environment.CurrentDirectory = decoyDir;
+            try
+            {
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var vm = (LaunchToolView.TileVm)tiles.Items[0];
+
+                Assert.True(await view.LaunchCoreAsync(vm, keepOpen: false),
+                    "PATH 命令应能启动");
+                Assert.Equal(1, vm.Item.LaunchCount);
+
+                // 等待被启动进程写出自身镜像路径（powershell 启动约 1~2 秒）
+                var deadline = Environment.TickCount64 + 15000;
+                while (!System.IO.File.Exists(marker) && Environment.TickCount64 < deadline)
+                    Thread.Sleep(100);
+                Assert.True(System.IO.File.Exists(marker), "被启动的进程未在超时内写出标记文件");
+                var launchedFrom = System.IO.File.ReadAllText(marker).Trim().Trim('\'', '"');
+
+                // 运行的必须是 PATH 解析到的绝对路径，而不是当前目录下的副本
+                Assert.Equal(realPs, launchedFrom, ignoreCase: true);
+                Assert.False(launchedFrom.StartsWith(decoyDir, StringComparison.OrdinalIgnoreCase),
+                    $"启动命中了当前目录的副本：{launchedFrom}");
+            }
+            finally
+            {
+                Environment.CurrentDirectory = prevCwd;
+                Environment.SetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", prevFlag);
+                if (System.IO.File.Exists(marker)) System.IO.File.Delete(marker);
+                CloseHostWindow(win);
+            }
+        });
+    }
 }
