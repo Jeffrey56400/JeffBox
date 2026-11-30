@@ -636,10 +636,11 @@ public static partial class MdExport
         {
             var srcRoot = Path.GetFullPath(sourceDir).TrimEnd('\\', '/');
             var outRoot = Path.GetFullPath(outputDir).TrimEnd('\\', '/');
-            var files = EnumerateMarkdownFiles(srcRoot, outRoot).ToList();
             int ok = 0;
             int fail = 0;
-            foreach (var file in files)
+            // 流式枚举边导出：每个文件检查一次取消令牌，不再先 ToList 全量物化
+            // （否则环状目录或超大目录会让枚举永不返回且完全无法取消）
+            foreach (var file in EnumerateMarkdownFiles(srcRoot, outRoot))
             {
                 ct.ThrowIfCancellationRequested();
                 try
@@ -697,6 +698,16 @@ public static partial class MdExport
                 var full = Path.GetFullPath(sub).TrimEnd('\\', '/');
                 if (full.Equals(excludeDir, StringComparison.OrdinalIgnoreCase))
                     continue;
+                // 跳过 junction/symlink 等 ReparsePoint 目录：指向自身祖先的环状链接会让手工栈无限枚举
+                try
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                }
+                catch
+                {
+                    continue; // 属性读取失败（竞态/权限）时保守跳过
+                }
                 stack.Push(sub);
             }
 

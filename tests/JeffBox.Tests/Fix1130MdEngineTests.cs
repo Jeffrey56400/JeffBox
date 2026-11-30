@@ -518,4 +518,49 @@ public class Fix1130MdEngineTests
             return System.Windows.Controls.Grid.GetRow(ba) == System.Windows.Controls.Grid.GetRow(bb);
         return false;
     }
+
+    // ---------- 修复项 8：批量导出目录枚举跳过 ReparsePoint 且支持枚举期间取消 ----------
+
+    [Fact]
+    public async Task BatchExport_Enumeration_SkipsReparsePoints_AndHonorsCancellation()
+    {
+        using var sb = new SandboxScope();
+        var root = sb.PathInData("jroot");
+        Directory.CreateDirectory(Path.Combine(root, "real"));
+        File.WriteAllText(Path.Combine(root, "a.md"), "# A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(Path.Combine(root, "real", "b.md"), "# B", MdFileIo.Utf8NoBom);
+
+        // root/loop -> root 的环状 junction：修复前会被入栈无限枚举
+        var loop = Path.Combine(root, "loop");
+        using (var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{loop}\" \"{root}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+        })!)
+        {
+            await p.WaitForExitAsync();
+            Assert.True(p.ExitCode == 0 && Directory.Exists(loop),
+                "mklink /J failed: " + await p.StandardError.ReadToEndAsync());
+        }
+
+        // 枚举器必须跳过 ReparsePoint：结果有界且恰好是两个真实文件（Take 兜底保证旧实现也不会挂死）
+        var method = typeof(MdExport).GetMethod("EnumerateMarkdownFiles",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        var files = ((IEnumerable<string>)method!.Invoke(null, new object?[] { root, sb.PathInData("out") })!)
+            .Take(500)
+            .ToList();
+        Assert.Equal(2, files.Count);
+        Assert.Contains(files, f => f.EndsWith("a.md", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(files, f => f.EndsWith("b.md", StringComparison.OrdinalIgnoreCase));
+
+        // 取消令牌在导出开始前即生效：不产出任何文件
+        var outDir = sb.PathInData("out");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => MdExport.BatchExportFolderAsync(root, outDir, darkTheme: false, cts.Token));
+        Assert.False(Directory.Exists(Path.Combine(outDir, "real")));
+    }
 }
