@@ -62,5 +62,15 @@ public sealed class SandboxScope : IDisposable
                 Thread.Sleep(30);
             }
         }
+
+        // 导入中断标记文件在沙箱数据目录的父目录（%TEMP%）下，测试结束必须清掉，不留在共享临时目录里
+        try
+        {
+            var marker = DataBackup.GetImportInProgressMarkerPath(DataDir);
+            if (File.Exists(marker)) File.Delete(marker);
+        }
+        catch
+        {
+        }
     }
 }

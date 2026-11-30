@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -65,6 +66,134 @@ public static class DataBackup
 
     /// <summary>测试用：在把一个隔离文件放回原路径之前调用（参数为原路径）。可在这里占住目标位置制造放回失败。</summary>
     internal static Action<string>? OnRestoringQuarantined;
+
+    /// <summary>导入进行中标记文件的扩展名：写在数据目录之外，强杀后启动期据此提示</summary>
+    const string ImportInProgressMarkerSuffix = ".import-inprogress";
+
+    /// <summary>
+    /// 本次导入前的安全副本（ExportToTemp 的产物）。导入中断标记里记下它的路径，
+    /// 启动期提示用户可用「导入恢复」重新导入这份安全副本。
+    /// </summary>
+    internal static string? CurrentPreimportCopy { get; private set; }
+
+    /// <summary>导入被中断（强杀 / 回滚不完整）后留下的线索，各路径来自数据目录之外的标记文件</summary>
+    public sealed record InterruptedImportInfo(
+        string DataDir, string? StagingRoot, string? QuarantineRoot, string? PreimportZip, string? StartedUtc);
+
+    /// <summary>标记文件路径：&lt;数据目录父目录&gt;\&lt;数据目录名&gt;.import-inprogress（在数据目录之外、可由数据目录推出）</summary>
+    internal static string GetImportInProgressMarkerPath(string dataDir)
+    {
+        var full = Path.GetFullPath(dataDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(full);
+        // 数据目录直接位于卷根（没有父目录）时退回系统临时目录，保证标记始终写在数据目录之外
+        return string.IsNullOrEmpty(parent)
+            ? Path.Combine(Path.GetTempPath(), Path.GetFileName(full) + ImportInProgressMarkerSuffix)
+            : Path.Combine(parent, Path.GetFileName(full) + ImportInProgressMarkerSuffix);
+    }
+
+    /// <summary>
+    /// 写导入进行中标记（纯文本 UTF-8，每行 键=值）。写在数据目录之外：crash.log 随即会被移进隔离目录，
+    /// 留痕不能只靠它。标记写不进去不挡住导入，只记日志。
+    /// </summary>
+    static void WriteImportInProgressMarker(string markerPath, InterruptedImportInfo info)
+    {
+        try
+        {
+            File.WriteAllText(markerPath,
+                $"dataDir={info.DataDir}\n" +
+                $"stagingRoot={info.StagingRoot}\n" +
+                $"quarantineRoot={info.QuarantineRoot}\n" +
+                $"preimportZip={info.PreimportZip}\n" +
+                $"startedUtc={info.StartedUtc}\n",
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.Restore", $"Failed writing import-in-progress marker {markerPath}", ex);
+        }
+    }
+
+    static void DeleteImportInProgressMarker(string markerPath)
+    {
+        try
+        {
+            if (File.Exists(markerPath))
+                File.Delete(markerPath);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.Restore", $"Failed deleting import-in-progress marker {markerPath}", ex);
+        }
+    }
+
+    /// <summary>
+    /// 启动期检测：读取并解析当前数据目录的导入进行中标记（基于 AppPaths.DataDir）。
+    /// 标记存在说明上次导入被强杀或回滚有滞留；用 Error 级别把全部路径写进日志，返回记录供界面提示。
+    /// </summary>
+    public static InterruptedImportInfo? FindInterruptedImport() => ReadInterruptedImport(AppPaths.DataDir);
+
+    internal static InterruptedImportInfo? ReadInterruptedImport(string dataDir)
+    {
+        var markerPath = GetImportInProgressMarkerPath(dataDir);
+        if (!File.Exists(markerPath)) return null;
+        try
+        {
+            string? dataDirValue = null, staging = null, quarantine = null, preimport = null, started = null;
+            foreach (var line in File.ReadAllLines(markerPath))
+            {
+                var eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var value = line[(eq + 1)..];
+                switch (line[..eq])
+                {
+                    case "dataDir": dataDirValue = value; break;
+                    case "stagingRoot": staging = value; break;
+                    case "quarantineRoot": quarantine = value; break;
+                    case "preimportZip": preimport = value; break;
+                    case "startedUtc": started = value; break;
+                }
+            }
+            var info = new InterruptedImportInfo(dataDirValue ?? dataDir,
+                NullIfEmpty(staging), NullIfEmpty(quarantine), NullIfEmpty(preimport), NullIfEmpty(started));
+            AppLog.Error("DataBackup.InterruptedImport", DescribeInterruptedImport(info));
+            return info;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.InterruptedImport", $"Failed reading import-in-progress marker {markerPath}", ex);
+            return null;
+        }
+
+        static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    static string DescribeInterruptedImport(InterruptedImportInfo info) =>
+        $"Last backup import did not complete. Data dir: {info.DataDir}; staging: {info.StagingRoot ?? "-"} " +
+        $"quarantine (original files from before the import, keep it): {info.QuarantineRoot ?? "-"} " +
+        $"pre-import safety copy: {info.PreimportZip ?? "-"}; started (UTC): {info.StartedUtc ?? "-"}";
+
+    /// <summary>启动期提示文案：列出各路径，并提示可用「导入恢复」重新导入安全副本。</summary>
+    internal static string BuildInterruptedImportPrompt(InterruptedImportInfo info)
+    {
+        var startedLocal = DateTime.TryParse(info.StartedUtc, null, DateTimeStyles.RoundtripKind, out var startedUtc)
+            ? startedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : "-";
+        return Loc.F("Backup.ImportInterruptedMsg",
+            info.DataDir, info.StagingRoot ?? "-", info.QuarantineRoot ?? "-", info.PreimportZip ?? "-", startedLocal);
+    }
+
+    /// <summary>
+    /// 用户确认后：删除标记文件与暂存目录（它只是用户手里那个 zip 的一次解压，可以放心删）；
+    /// 保留隔离目录与导入前安全副本（它们可能是原数据的唯一一份）。
+    /// </summary>
+    internal static void ResolveInterruptedImport(InterruptedImportInfo info)
+    {
+        DeleteImportInProgressMarker(GetImportInProgressMarkerPath(info.DataDir));
+        // 只删形如 jb-staging-* 的目录：标记文件可被篡改，不能按任意路径递归删除
+        if (info.StagingRoot is { } staging &&
+            Path.GetFileName(staging).StartsWith("jb-staging-", StringComparison.Ordinal))
+            TryDeleteDirectory(staging);
+    }
 
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
     public static void Export(string zipPath)
@@ -149,6 +278,7 @@ public static class DataBackup
         }
 
         Export(path);
+        CurrentPreimportCopy = path; // 导入中断标记里要记下这份安全副本的位置
         CleanupOldPreimports(targetDir, keepCount);
         return path;
     }
@@ -453,7 +583,14 @@ public static class DataBackup
 
         // 整目录回滚，但跳过源 zip，并保留包里没有对应核心文件的那一份本地数据。
         // 多余文件先移到临时目录，失败时放回，避免解压没发生却已经删掉用户文件。
-        RemoveEntriesMissingFromBackup(dir, keep, Path.GetFullPath(zipPath));
+        try
+        {
+            RemoveEntriesMissingFromBackup(dir, keep, Path.GetFullPath(zipPath));
+        }
+        finally
+        {
+            CurrentPreimportCopy = null; // 安全副本的位置只在本次导入期间有意义，不留给下一次
+        }
     }
 
     static string NormalizeArchivePath(string fullName)
@@ -510,8 +647,14 @@ public static class DataBackup
         }
 
         var quarantineRoot = Path.Combine(Path.GetTempPath(), "jb-restore-" + Guid.NewGuid().ToString("N"));
-        // 留痕：进程在导入窗口被强杀时，可从日志里的隔离目录找回被移走的原文件
+        // 留痕：进程在导入窗口被强杀时，可从日志里的隔离目录找回被移走的原文件。
+        // crash.log 自己随后也会被移进隔离目录，所以线索另写进数据目录之外的标记文件（启动期据此提示）
         AppLog.Warn("DataBackup.Restore", $"Import quarantine directory (rollback files): {quarantineRoot}");
+        // 标记在整包解压成功之后、数据目录里任何文件被移动之前写入；导入以一致状态结束时删除，
+        // 回滚有滞留或进程被强杀时保留
+        var markerPath = GetImportInProgressMarkerPath(dataDir);
+        WriteImportInProgressMarker(markerPath, new InterruptedImportInfo(
+            dataDir, stagingRoot, quarantineRoot, CurrentPreimportCopy, DateTime.UtcNow.ToString("O")));
         var moved = new List<(string Original, string Quarantined)>();
         var written = new List<string>();
         var createdDirs = new List<string>();
@@ -587,6 +730,7 @@ public static class DataBackup
             }
 
             TryDeleteDirectory(quarantineRoot);
+            DeleteImportInProgressMarker(markerPath); // 全部放回：数据目录回到导入前的一致状态
             throw;
         }
 
@@ -594,6 +738,7 @@ public static class DataBackup
         {
             TryDeleteDirectory(quarantineRoot);
             TryDeleteDirectory(stagingRoot);
+            DeleteImportInProgressMarker(markerPath);
         }
     }
 

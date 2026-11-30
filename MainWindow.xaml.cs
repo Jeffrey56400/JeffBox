@@ -168,6 +168,13 @@ public partial class MainWindow : Window
             if (!_settings.FirstRunGuideShown && !AppSettings.LastLoadFailed)
                 ShowFirstRunGuide();
 
+            // 上次备份导入被强杀 / 回滚有滞留：提示用户隔离目录与安全副本的位置（各路径已以 Error 级别写进日志）；
+            // 用户确认后删标记与暂存目录，隔离目录与安全副本保留
+            if (DataBackup.FindInterruptedImport() is { } interruptedImport &&
+                await Views.ThemeDialog.ConfirmAsync(DataBackup.BuildInterruptedImportPrompt(interruptedImport),
+                    okText: Loc.Get("Backup.ImportInterruptedAction")))
+                DataBackup.ResolveInterruptedImport(interruptedImport);
+
             if (AppSettings.LastLoadFailed)
                 await HandleSettingsCorruptionPromptAsync();
 

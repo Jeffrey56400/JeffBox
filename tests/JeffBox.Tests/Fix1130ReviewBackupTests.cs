@@ -249,6 +249,154 @@ public class Fix1130ReviewBackupTests
         }
     }
 
+    // ---------- R3：导入被强杀后的标记文件与启动期检测 ----------
+
+    [Fact]
+    public void Restore_MarkerExistsDuringQuarantine_AndRemovedAfterSuccess()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var markerPath = DataBackup.GetImportInProgressMarkerPath(sb.DataDir);
+        Assert.Equal(sb.DataDir + ".import-inprogress", markerPath); // 在数据目录之外、可由数据目录推出
+
+        string? markerDuringQuarantine = null;
+        DataBackup.OnRemovingExtra = _ =>
+        {
+            markerDuringQuarantine ??= File.Exists(markerPath) ? File.ReadAllText(markerPath) : null;
+        };
+        var zipPath = TempZip("jb-marker-success");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+
+            DataBackup.Restore(zipPath);
+
+            // 隔离阶段标记已经写好（强杀后靠它找回线索），导入一致结束后删除
+            Assert.NotNull(markerDuringQuarantine);
+            Assert.Contains("dataDir=" + sb.DataDir, markerDuringQuarantine);
+            Assert.Contains("stagingRoot=", markerDuringQuarantine);
+            Assert.Contains("jb-staging-", markerDuringQuarantine);
+            Assert.Contains("quarantineRoot=", markerDuringQuarantine);
+            Assert.Contains("jb-restore-", markerDuringQuarantine);
+            Assert.Contains("startedUtc=", markerDuringQuarantine);
+            Assert.False(File.Exists(markerPath));
+            Assert.Null(DataBackup.FindInterruptedImport());
+        }
+        finally
+        {
+            DataBackup.OnRemovingExtra = null;
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void Restore_MarkerRemovedAfterFullRollback()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        File.WriteAllText(sb.PathInData("extra.txt"), "多余文件");
+        var markerPath = DataBackup.GetImportInProgressMarkerPath(sb.DataDir);
+
+        var zipPath = TempZip("jb-marker-rollback");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+
+            DataBackup.OnRemovingExtra = _ => throw new IOException("injected");
+            try
+            {
+                Assert.Throws<IOException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnRemovingExtra = null;
+            }
+
+            Assert.False(File.Exists(markerPath)); // 全部放回：一致状态，标记删除
+            Assert.Null(DataBackup.FindInterruptedImport());
+        }
+        finally
+        {
+            DeleteFileIfExists(zipPath);
+        }
+    }
+
+    [Fact]
+    public void InterruptedImport_DetectedFromMarker_PromptListsPaths_AndResolveKeepsQuarantineAndPreimport()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "本地待办" }]);
+        var keepPath = sb.PathInData("keep.txt");
+        File.WriteAllText(keepPath, "原文件");
+        var preimportDir = Path.Combine(Path.GetTempPath(), "jb-preimport-" + Guid.NewGuid().ToString("N"));
+        var markerPath = DataBackup.GetImportInProgressMarkerPath(sb.DataDir);
+
+        // 先留一份导入前安全副本（真实流程里 MainWindow 在 Restore 之前这么做），再制造回滚不完整
+        DataBackup.OnMovingStagedFile = target =>
+        {
+            if (target.EndsWith("last.txt", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("injected commit failure");
+        };
+        DataBackup.OnRestoringQuarantined = original =>
+        {
+            if (string.Equals(original, keepPath, StringComparison.OrdinalIgnoreCase))
+                Directory.CreateDirectory(original);
+        };
+        var zipPath = TempZip("jb-marker-stranded");
+        try
+        {
+            var preimportCopy = DataBackup.ExportToTemp(preimportDir);
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", """[{"Id":"00000000-0000-0000-0000-000000000001","Text":"备份待办"}]""");
+                WriteEntry(z, "newdir/last.txt", "移到这个文件时注入失败");
+            }
+            var ex = Assert.Throws<ImportRollbackIncompleteException>(() => DataBackup.Restore(zipPath));
+
+            // 回滚有滞留：标记保留，并指向仍持有原文件的隔离目录
+            Assert.True(File.Exists(markerPath));
+            var marker = File.ReadAllText(markerPath);
+            Assert.Contains("quarantineRoot=" + ex.QuarantineRoot, marker);
+            Assert.Contains("preimportZip=" + preimportCopy, marker);
+
+            // 启动期检测：返回记录，提示文案列出各路径
+            var info = DataBackup.FindInterruptedImport();
+            Assert.NotNull(info);
+            Assert.Equal(ex.QuarantineRoot, info!.QuarantineRoot);
+            Assert.Equal(preimportCopy, info.PreimportZip);
+            Assert.Equal(sb.DataDir, info.DataDir);
+            var prompt = DataBackup.BuildInterruptedImportPrompt(info);
+            foreach (var p in new[] { sb.DataDir, info.StagingRoot!, ex.QuarantineRoot, preimportCopy })
+                Assert.Contains(p, prompt);
+            Assert.Contains(Loc.Get("BackupImport"), prompt); // 提示可以用「导入恢复」重新导入安全副本
+            var log = File.ReadAllText(AppLog.LogPath);
+            Assert.Contains(ex.QuarantineRoot, log); // Error 级别把路径写进日志
+
+            // 用户确认：删标记与暂存目录，保留隔离目录与安全副本
+            Directory.CreateDirectory(info.StagingRoot!);
+            File.WriteAllText(Path.Combine(info.StagingRoot!, "todos.json"), "只是那个 zip 的一次解压");
+            DataBackup.ResolveInterruptedImport(info);
+
+            Assert.False(File.Exists(markerPath));
+            Assert.False(Directory.Exists(info.StagingRoot));
+            Assert.True(Directory.Exists(ex.QuarantineRoot));
+            Assert.Equal("原文件", File.ReadAllText(Path.Combine(ex.QuarantineRoot, "keep.txt")));
+            Assert.True(File.Exists(preimportCopy));
+        }
+        finally
+        {
+            DataBackup.OnMovingStagedFile = null;
+            DataBackup.OnRestoringQuarantined = null;
+            DeleteFileIfExists(zipPath);
+            foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"))
+                Directory.Delete(d, true);
+            if (Directory.Exists(preimportDir)) Directory.Delete(preimportDir, true);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     static string TempZip(string prefix) =>
