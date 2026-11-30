@@ -1423,8 +1423,19 @@ public partial class LaunchToolView : UserControl
         {
             e.Handled = true;
             SearchBox.Focus();
-            SearchBox.Text = SearchBox.Text[..^1];
-            SearchBox.CaretIndex = SearchBox.Text.Length;
+            // 按搜索框记录的光标位置删除光标前字符（有选区时删选区），而不是总删末字符
+            if (SearchBox.SelectionLength > 0)
+            {
+                var selStart = SearchBox.SelectionStart;
+                SearchBox.Text = SearchBox.Text.Remove(selStart, SearchBox.SelectionLength);
+                SearchBox.CaretIndex = selStart;
+            }
+            else if (SearchBox.CaretIndex > 0)
+            {
+                var caret = SearchBox.CaretIndex;
+                SearchBox.Text = SearchBox.Text.Remove(caret - 1, 1);
+                SearchBox.CaretIndex = caret - 1;
+            }
         }
     }
 

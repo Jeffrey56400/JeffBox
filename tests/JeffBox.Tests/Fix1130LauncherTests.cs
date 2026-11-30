@@ -534,4 +534,71 @@ public class Fix1130LauncherTests
             }
         });
     }
+
+    // ---------- 修复项 7：磁贴聚焦时 Backspace 总删搜索词末字符 ----------
+
+    [Fact]
+    public async Task LaunchToolView_TileBackspace_DeletesBeforeRecordedCaret()
+    {
+        using var scope = new LauncherUiScope();
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "Cmd", Path = "cmd.exe", Arguments = "/c exit 0" }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(() =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var searchBox = FindControl<TextBox>(view, "SearchBox");
+
+                // 1) 光标停在搜索词中间：删除光标前字符而非末字符，光标保持位置
+                searchBox.Text = "abcdef";
+                searchBox.CaretIndex = 3;
+                tiles.Focus();
+                WpfStaHost.Pump();
+                RaiseKey(tiles, UIElement.KeyDownEvent, Key.Back);
+                WpfStaHost.Pump();
+                Assert.Equal("abdef", searchBox.Text);
+                Assert.Equal(2, searchBox.CaretIndex);
+                Assert.True(searchBox.IsKeyboardFocusWithin);
+
+                // 2) 有选区时删除选区
+                searchBox.Text = "abcdef";
+                searchBox.Select(1, 2);
+                tiles.Focus();
+                WpfStaHost.Pump();
+                RaiseKey(tiles, UIElement.KeyDownEvent, Key.Back);
+                WpfStaHost.Pump();
+                Assert.Equal("adef", searchBox.Text);
+                Assert.Equal(1, searchBox.CaretIndex);
+
+                // 3) 光标已在开头：不删字符，仅回到搜索框
+                searchBox.Text = "abc";
+                searchBox.CaretIndex = 0;
+                tiles.Focus();
+                WpfStaHost.Pump();
+                RaiseKey(tiles, UIElement.KeyDownEvent, Key.Back);
+                WpfStaHost.Pump();
+                Assert.Equal("abc", searchBox.Text);
+                Assert.True(searchBox.IsKeyboardFocusWithin);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+            return Task.CompletedTask;
+        });
+    }
 }
