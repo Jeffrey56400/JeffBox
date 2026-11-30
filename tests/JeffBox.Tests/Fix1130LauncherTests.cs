@@ -1,0 +1,216 @@
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using TodoApp.Services;
+using TodoApp.Views;
+using Application = System.Windows.Application;
+using Button = System.Windows.Controls.Button;
+using Point = System.Windows.Point;
+using TextBox = System.Windows.Controls.TextBox;
+
+namespace JeffBox.Tests;
+
+/// <summary>发布前修复（快捷启动器组）的回归测试。</summary>
+public class Fix1130LauncherTests
+{
+    sealed class LauncherUiScope : IDisposable
+    {
+        readonly SandboxScope _sandbox = new();
+        readonly string _prevTheme;
+        readonly string _prevLang;
+
+        public string DataDir => _sandbox.DataDir;
+        public string PathInData(string rel) => _sandbox.PathInData(rel);
+
+        public LauncherUiScope(string lang = "zh", string theme = Theme.Light)
+        {
+            _prevTheme = Theme.Current;
+            _prevLang = Loc.Lang;
+            LauncherStorage.ResetForTests();
+            IconExtract.ResetForTests();
+            Loc.Init(lang);
+            WpfStaHost.Run(() => Theme.Apply(theme));
+        }
+
+        public void Dispose()
+        {
+            WpfStaHost.Run(() =>
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                Theme.Apply(_prevTheme);
+                WpfStaHost.Pump();
+            });
+            Loc.Init(_prevLang);
+            LauncherStorage.ResetForTests();
+            IconExtract.ResetForTests();
+            _sandbox.Dispose();
+        }
+    }
+
+    static Task RunOnWpfStaAsync(Func<Task> work)
+    {
+        WpfStaHost.Run(() => { });
+        return Application.Current.Dispatcher.InvokeAsync(work).Task.Unwrap();
+    }
+
+    static Window CreateHostWindow(LaunchToolView view)
+    {
+        var win = new Window
+        {
+            Width = 620,
+            Height = 680,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000,
+            Top = -20000,
+            Content = new Grid(),
+        };
+        ((Grid)win.Content).Children.Add(view);
+        Application.Current.MainWindow = win;
+        win.Show();
+        WpfStaHost.Pump();
+        view.UpdateLayout();
+        return win;
+    }
+
+    static void CloseHostWindow(Window win)
+    {
+        while (ThemeDialog.TryHandleEscape()) { }
+        win.Close();
+        WpfStaHost.Pump();
+    }
+
+    static void PumpUntil(Func<bool> condition, int timeoutMs = 3000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline)
+                throw new TimeoutException("Timed out waiting for condition on WPF STA dispatcher.");
+            WpfStaHost.Pump();
+            Thread.Sleep(15);
+        }
+        WpfStaHost.Pump();
+    }
+
+    static T FindControl<T>(LaunchToolView view, string name) where T : class
+    {
+        var obj = view.FindName(name) as T;
+        Assert.NotNull(obj);
+        return obj!;
+    }
+
+    static object? GetField(LaunchToolView view, string name) =>
+        typeof(LaunchToolView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(view);
+
+    static void SetArgProp(object args, string name, object value)
+    {
+        var type = args.GetType();
+        var prop = type.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (prop?.GetSetMethod(true) != null)
+        {
+            prop.SetValue(args, value);
+            return;
+        }
+        // OriginalSource 等 WPF 参数属性没有 setter，退回写支持字段（基类私有字段需沿层级查找）
+        var fieldName = $"_{char.ToLowerInvariant(name[0])}{name[1..]}";
+        for (var t = type; t != null; t = t.BaseType)
+        {
+            var field = t.GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance);
+            if (field != null)
+            {
+                field.SetValue(args, value);
+                return;
+            }
+        }
+        throw new MissingFieldException(type.Name, fieldName);
+    }
+
+    /// <summary>模拟真实输入：在 target（路由根）上引发鼠标事件，OriginalSource 指向命中测试元素。</summary>
+    static void RaiseMouseButton(UIElement target, RoutedEvent routedEvent, MouseButton button,
+        UIElement? originalSource = null, int clickCount = 1)
+    {
+        _ = PresentationSource.FromVisual(target) ?? throw new InvalidOperationException("Element has no PresentationSource");
+        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button)
+        {
+            RoutedEvent = routedEvent,
+        };
+        SetArgProp(args, "ClickCount", clickCount);
+        if (originalSource != null) SetArgProp(args, "OriginalSource", originalSource);
+        target.RaiseEvent(args);
+    }
+
+    static void RaiseKey(UIElement target, RoutedEvent routedEvent, Key key, bool isRepeat = false)
+    {
+        var src = PresentationSource.FromVisual(target) ?? throw new InvalidOperationException("Element has no PresentationSource");
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, src, Environment.TickCount, key)
+        {
+            RoutedEvent = routedEvent,
+        };
+        SetArgProp(args, "IsRepeat", isRepeat);
+        target.RaiseEvent(args);
+    }
+
+    // ---------- 修复项 1：磁贴拖拽状态机残留 _dragTile/_potentialDrag ----------
+
+    [Fact]
+    public async Task LaunchToolView_TilePressState_ResetsOnEveryMouseUpPath()
+    {
+        using var scope = new LauncherUiScope();
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory
+                {
+                    Id = "c1",
+                    Name = "常用",
+                    Items = [new LaunchItem { Name = "Cmd", Path = "cmd.exe", Arguments = "/c exit 0" }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(() =>
+        {
+            var view = new LaunchToolView();
+            var launched = new List<bool>();
+            view.Launched += keep => launched.Add(keep);
+            var win = CreateHostWindow(view);
+            try
+            {
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+                var lbi = (System.Windows.Controls.ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(0);
+                Assert.NotNull(lbi);
+
+                // 1) 按下磁贴：进入拖拽预备态
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonDownEvent, MouseButton.Left, lbi);
+                Assert.Equal("Cmd", ((LaunchToolView.TileVm?)GetField(view, "_dragTile"))?.Name);
+                Assert.True((bool?)GetField(view, "_potentialDrag"));
+
+                // 2) 在磁贴间隙/磁贴区背景上抬起（Up 命中 Tiles 背景，HitTile==null）：状态必须复位且不启动
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left);
+                Assert.Null((LaunchToolView.TileVm?)GetField(view, "_dragTile"));
+                Assert.False((bool?)GetField(view, "_potentialDrag"));
+                Assert.False((bool?)GetField(view, "_tilePressActive"));
+                Assert.Empty(launched);
+
+                // 3) 单击磁贴正常启动：启动一次且抬起后状态同样复位
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonDownEvent, MouseButton.Left, lbi);
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi);
+                PumpUntil(() => launched.Count == 1);
+                Assert.Null((LaunchToolView.TileVm?)GetField(view, "_dragTile"));
+                Assert.False((bool?)GetField(view, "_potentialDrag"));
+                Assert.False((bool?)GetField(view, "_tilePressActive"));
+                Assert.False((bool?)GetField(view, "_wasDragging"));
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+            return Task.CompletedTask;
+        });
+    }
+}

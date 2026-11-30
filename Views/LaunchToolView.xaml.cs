@@ -125,6 +125,7 @@ public partial class LaunchToolView : UserControl
     // 磁贴拖拽状态
     Point _dragStart;
     TileVm? _dragTile;
+    bool _tilePressActive;           // 本次按下确实命中磁贴；发起拖拽的前置条件
     bool _potentialDrag;
     bool _wasDragging;
 
@@ -1228,6 +1229,7 @@ public partial class LaunchToolView : UserControl
         _ctxTile = null;
         _wasDragging = false;
         _potentialDrag = false;
+        _tilePressActive = false;
         var vm = HitTile(e.OriginalSource, out _);
         if (vm == null)
         {
@@ -1237,11 +1239,20 @@ public partial class LaunchToolView : UserControl
         _dragTile = vm;
         _dragStart = e.GetPosition(Tiles);
         _potentialDrag = true;
+        _tilePressActive = true;
+    }
+
+    /// <summary>无论鼠标在哪里抬起都复位按下状态，避免残留状态在下一次移动时发起"幽灵拖动"</summary>
+    void ResetTilePressState()
+    {
+        _dragTile = null;
+        _potentialDrag = false;
+        _tilePressActive = false;
     }
 
     void Tiles_PreviewMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_potentialDrag || e.LeftButton != MouseButtonState.Pressed || _dragTile == null) return;
+        if (!_tilePressActive || !_potentialDrag || e.LeftButton != MouseButtonState.Pressed || _dragTile == null) return;
         var pos = e.GetPosition(Tiles);
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
             Math.Abs(pos.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
@@ -1257,6 +1268,7 @@ public partial class LaunchToolView : UserControl
         finally
         {
             _dragTile = null;
+            _tilePressActive = false;
             // 拖到页签的场景已在 CatTab_Drop 处理；这里统一把当前磁贴顺序防抖落盘
             SyncTilesOrderToItems();
             SaveData();
@@ -1265,6 +1277,8 @@ public partial class LaunchToolView : UserControl
 
     void Tiles_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        // 任何抬起路径都先复位按下状态（磁贴间隙、点别处后扫过磁贴区都不再残留拖拽状态）
+        ResetTilePressState();
         if (_wasDragging) { _wasDragging = false; return; } // 刚完成拖动，不当作单击
         var vm = HitTile(e.OriginalSource, out var lbi);
         if (vm == null) return;
