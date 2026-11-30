@@ -47,5 +47,6 @@ public sealed partial class Loc
         new("Shell.PendingDraftTitle", ("发现未恢复的笔记草稿", "Unsaved note draft found")),
         new("Shell.PendingDraftMsg", ("检测到上次异常退出前自动保存的笔记草稿，是否立即切换到笔记页查看并恢复？", "An auto-saved note draft from an unexpected exit was found. Switch to Notes to review and recover it?")),
         new("Shell.PendingDraftAction", ("前往笔记恢复", "Go to Notes")),
+        new("Shell.BackupRestoredRestartFailed", ("数据已恢复为备份内容，但自动重新启动失败。\n请手动重新打开 JeffBox。", "Your data has been restored from the backup, but JeffBox could not restart automatically.\nPlease reopen JeffBox manually.")),
     ];
 }

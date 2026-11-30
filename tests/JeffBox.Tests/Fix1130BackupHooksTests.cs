@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -126,7 +127,10 @@ public class Fix1130BackupHooksTests
         return m.Invoke(target, args);
     }
 
-    /// <summary>取当前打开的 ThemeDialog 正文（遮罩层是主窗口根网格的最后一个 Grid 子元素）。</summary>
+    /// <summary>
+    /// 取当前打开的 ThemeDialog 全部文字（标题 + 正文）。遮罩层是主窗口根网格的最后一个 Grid 子元素；
+    /// 正文藏在 ScrollViewer 里，弹窗刚挂上时模板尚未展开，所以沿逻辑树而非视觉树取。
+    /// </summary>
     static IReadOnlyList<string> DialogTexts(Window win)
     {
         if (win.Content is not Grid root) return [];
@@ -141,12 +145,10 @@ public class Fix1130BackupHooksTests
 
         static void CollectTexts(DependencyObject parent, List<string> list)
         {
-            var n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
-            for (var i = 0; i < n; i++)
+            foreach (var child in LogicalTreeHelper.GetChildren(parent))
             {
-                var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
                 if (child is TextBlock tb) list.Add(tb.Text);
-                CollectTexts(child, list);
+                if (child is DependencyObject d) CollectTexts(d, list);
             }
         }
     }
@@ -369,6 +371,65 @@ public class Fix1130BackupHooksTests
         }
         finally
         {
+            if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+        }
+    }
+
+    // ---------- 修复项 2：恢复成功但拉起新进程失败时给出明确提示并仍然退出 ----------
+
+    [Fact]
+    public void ImportBackup_RestoreSucceededButRestartFailed_AlertsAndStillExits()
+    {
+        using var sb = new SandboxScope();
+        WriteSettings(sb);
+        TodoStorage.Save([new TodoItem { Text = "导入前的待办" }]);
+        var workDir = Path.Combine(Path.GetTempPath(), "jb-hooks-" + Guid.NewGuid().ToString("N"));
+        var startCalls = 0;
+        var shutdownCalls = 0;
+        // 注入：新实例拉不起来（杀软拦截 / exe 被占用）；退出动作只计数，不能真的关掉测试共享的 Dispatcher
+        MainWindow.StartNewInstanceForTests = _ =>
+        {
+            startCalls++;
+            throw new Win32Exception(5, "拒绝访问（注入）");
+        };
+        MainWindow.ShutdownAppForTests = () => shutdownCalls++;
+        try
+        {
+            var zipPath = WriteBackupZip(workDir, TodosJson(new TodoItem { Text = BackupTodoText }));
+
+            WpfStaHost.Run(() =>
+            {
+                var win = CreateShownWindow();
+                try
+                {
+                    var importTask = StartImport(win, zipPath, shutdownApp: true);
+
+                    // 恢复已经完成：磁盘是备份内容，提示的是「已恢复、请手动重开」而不是「导入失败」
+                    Assert.Equal(BackupTodoText, Assert.Single(TodoStorage.Load()).Text);
+                    Assert.True(ThemeDialog.IsOpen);
+                    var texts = DialogTexts(win);
+                    Assert.Contains(texts, t => t == Loc.Get("Shell.BackupRestoredRestartFailed"));
+                    Assert.DoesNotContain(texts, t => t.Contains(Loc.Get("ImportFailed")));
+                    // 提示期间抑制位保持：不能走失败回滚，否则关窗会把恢复前的内存数据写回
+                    Assert.True(GetField<bool>(win, "_suppressSaveOnClose"));
+                    Assert.True(GetField<bool>(win, "_saveSuppressedByRestore"));
+                    Assert.Equal(0, shutdownCalls);
+
+                    Assert.True(DismissAndAwait(importTask)); // 导入本身是成功的
+                    Assert.Equal(1, startCalls);
+                    Assert.Equal(1, shutdownCalls); // 提示后仍然退出，不带着旧内存数据继续运行
+                    Assert.Equal(BackupTodoText, Assert.Single(TodoStorage.Load()).Text);
+                }
+                finally
+                {
+                    CleanupWindow(win);
+                }
+            });
+        }
+        finally
+        {
+            MainWindow.StartNewInstanceForTests = null;
+            MainWindow.ShutdownAppForTests = null;
             if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
         }
     }

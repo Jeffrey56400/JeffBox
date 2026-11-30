@@ -9,6 +9,12 @@ public partial class MainWindow
 {
     // ---------- 数据备份 ----------
 
+    /// <summary>测试注入点：替换「拉起新实例」的实现（自动化环境不能真的 spawn 进程）；正常流程为 null</summary>
+    internal static Func<ProcessStartInfo, Process>? StartNewInstanceForTests;
+
+    /// <summary>测试注入点：替换「退出本实例」的实现（自动化环境不能关掉共享的 Dispatcher）；正常流程为 null</summary>
+    internal static Action? ShutdownAppForTests;
+
     void BackupExportBtn_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -70,17 +76,35 @@ public partial class MainWindow
             if (System.Windows.Application.Current is App app)
                 app.ReleaseSingleInstanceForRestart();
             var exe = Environment.ProcessPath ?? "";
+            var restartFailed = false;
             if (shutdownApp && !string.IsNullOrEmpty(exe))
             {
-                Process.Start(new ProcessStartInfo
+                var psi = new ProcessStartInfo
                 {
                     FileName = exe,
                     Arguments = $"--wait-pid {Environment.ProcessId}",
                     UseShellExecute = false,
-                });
+                };
+                try
+                {
+                    if (StartNewInstanceForTests is { } startForTests) startForTests(psi);
+                    else Process.Start(psi);
+                }
+                catch (Exception startEx)
+                {
+                    // 数据已恢复为备份，但新实例没拉起来：不能带着恢复前的内存数据继续运行
+                    // （之后的任何编辑都会把旧数据写回、覆盖刚恢复的文件），提示用户手动重开后照常退出
+                    restartFailed = true;
+                    AppLog.Error("BackupImport", startEx, $"Failed to start new instance: {exe}");
+                }
             }
+            if (restartFailed)
+                await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("Shell.BackupRestoredRestartFailed"));
             if (shutdownApp)
-                System.Windows.Application.Current.Shutdown();
+            {
+                if (ShutdownAppForTests is { } shutdownForTests) shutdownForTests();
+                else System.Windows.Application.Current.Shutdown();
+            }
             return true;
         }
         catch (Exception ex)
