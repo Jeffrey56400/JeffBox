@@ -41,7 +41,11 @@ public class LauncherData
     public bool SortByCount { get; set; }
 }
 
-[JsonSourceGenerationOptions(WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSourceGenerationOptions(
+    WriteIndented = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    // 与 Todo/AppSettings 两个上下文保持一致：camelCase 的 tools.json（手工编辑或版本回滚）不得静默清空数据
+    PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(LauncherData))]
 [JsonSerializable(typeof(List<LaunchItem>))]
 internal partial class LauncherJsonContext : JsonSerializerContext { }
