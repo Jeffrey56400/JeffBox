@@ -85,6 +85,85 @@ public class Fix1130ReminderTests
         Remind = true,
     });
 
+    // ---------- 修复项 2：MoveTaskTo 重建 VM 后同步横幅/队列 ----------
+
+    [Fact]
+    public void Snooze_AfterMoveTaskTo_RearmsReminderOnTheNewVm()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var notified = GetField<HashSet<Guid>>(win, "_notified");
+                var task = DueTask("Movable due", 3);
+                AddTask(win, all, task);
+                Invoke(win, "CheckReminders");
+                var bannerHost = (Grid)win.FindName("BannerHost");
+                Assert.Equal(Visibility.Visible, bannerHost.Visibility);
+
+                // 移动到新父任务下 → VM 重建，旧 VM 失联
+                var parent = new TodoViewModel(new TodoItem { Text = "Parent" });
+                AddTask(win, all, parent);
+                Invoke(win, "MoveTaskTo", task, parent);
+                var moved = parent.Children.Single();
+                Assert.NotSame(task, moved);
+
+                // 横幅必须换成新对象
+                Assert.Same(moved, GetFieldOrNull<TodoViewModel>(win, "_bannerVm"));
+
+                // 点横幅「推迟1小时」：须对新 VM 生效并解除已通知标记，让提醒能再次触发
+                var snooze1h = (Button)win.FindName("BannerSnooze1hBtn");
+                snooze1h.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(moved.DueAt > DateTime.Now.AddMinutes(50));
+                Assert.DoesNotContain(moved.Id, notified);
+                Assert.False(GetField<bool>(win, "_reminderShowing"));
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MoveTaskTo_ReplacesStaleVmInPendingReminderQueue()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                var queue = GetField<Queue<TodoViewModel>>(win, "_pendingReminders");
+                AddTask(win, all, DueTask("Alpha due", 3));
+                var beta = DueTask("Beta due", 1);
+                AddTask(win, all, beta);
+                Invoke(win, "CheckReminders"); // 横幅 Alpha，队列里是 Beta
+                Assert.Single(queue);
+
+                var parent = new TodoViewModel(new TodoItem { Text = "Parent" });
+                AddTask(win, all, parent);
+                Invoke(win, "MoveTaskTo", beta, parent);
+                var moved = parent.Children.Single();
+
+                // 队列里的旧对象要换成新对象，保证后续出队/推迟操作的是活 VM
+                Assert.Single(queue);
+                Assert.Same(moved, queue.Peek());
+                Invoke(win, "HideBanner"); // 推进后仍能正常显示该任务
+                var bannerMsg = (TextBlock)win.FindName("BannerMsg");
+                Assert.Contains("Beta due", bannerMsg.Text);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 1：删除/撤回后清理提醒队列与横幅 ----------
 
     [Fact]

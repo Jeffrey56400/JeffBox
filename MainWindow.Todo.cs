@@ -1476,6 +1476,7 @@ public partial class MainWindow
             _all.Insert(0, moved);
         }
         _suppressSave = false;
+        RemapReminderVms(source, moved); // 队列与当前横幅里的旧 VM 同步换成重建后的新 VM
 
         if (_detailVm != null)
             SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";

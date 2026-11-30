@@ -218,6 +218,28 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// MoveTaskTo 为被移子树重建 VM 后，把待提醒队列与当前横幅里按引用保存的旧对象按 Id 换成新对象，
+    /// 否则对存活任务的「推迟」落在已 Detach 的旧 VM 上，提醒永远不再触发。
+    /// </summary>
+    internal void RemapReminderVms(TodoViewModel oldSubtree, TodoViewModel newSubtree)
+    {
+        Dictionary<Guid, TodoViewModel> map = new();
+        foreach (var node in newSubtree.Flatten())
+            map[node.Id] = node;
+
+        if (_pendingReminders.Any(vm => map.ContainsKey(vm.Id)))
+        {
+            var remapped = _pendingReminders.Select(vm => map.TryGetValue(vm.Id, out var nw) ? nw : vm).ToList();
+            _pendingReminders.Clear();
+            foreach (var vm in remapped)
+                _pendingReminders.Enqueue(vm);
+        }
+
+        if (_bannerVm != null && map.TryGetValue(_bannerVm.Id, out var newVm))
+            _bannerVm = newVm;
+    }
+
     void PresentNextReminder()
     {
         if (_reminderShowing) return;
