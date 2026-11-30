@@ -41,7 +41,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppLog.Error("BackupExport", ex, zipPath);
-            _ = Views.ThemeDialog.AlertAsync(Loc.Get("BackupExport"), Loc.Get("ImportFailed") + " · " + zipPath);
+            _ = Views.ThemeDialog.AlertAsync(Loc.Get("BackupExport"), Loc.Get("Shell.BackupExportFailed") + " · " + zipPath);
         }
     }
 

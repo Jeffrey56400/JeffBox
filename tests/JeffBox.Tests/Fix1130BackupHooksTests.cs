@@ -484,4 +484,39 @@ public class Fix1130BackupHooksTests
             if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
         }
     }
+
+    // ---------- 修复项 4：导出失败弹窗不再错用「导入失败」文案 ----------
+
+    [Fact]
+    public void ExportBackup_FailureAlertUsesExportFailedText()
+    {
+        using var sb = new SandboxScope();
+        WriteSettings(sb);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow();
+            try
+            {
+                // 导出目标在数据目录内：DataBackup.Export 必然拒绝，弹窗标题「导出备份」正文应报导出失败
+                var target = sb.PathInData("should-fail.zip");
+                win.ExportBackup(target);
+
+                Assert.True(ThemeDialog.IsOpen);
+                var texts = DialogTexts(win);
+                Assert.Contains(texts, t => t == Loc.Get("BackupExport"));
+                Assert.Contains(texts, t => t.StartsWith(Loc.Get("Shell.BackupExportFailed")) && t.EndsWith(target));
+                Assert.DoesNotContain(texts, t => t.Contains(Loc.Get("ImportFailed")));
+                Assert.False(File.Exists(target));
+
+                Assert.True(ThemeDialog.TryHandleEscape());
+                WpfStaHost.Pump();
+                Assert.False(ThemeDialog.IsOpen);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
 }
