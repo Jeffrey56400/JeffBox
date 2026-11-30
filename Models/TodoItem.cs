@@ -49,6 +49,13 @@ public class TodoItem
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public Guid? SpawnedNextId { get; set; }
 
+    /// <summary>
+    /// 每月重复的锚日（1-31，0=未记录，旧数据自然兼容并沿用按上一期截止日推算的行为）。
+    /// 下一期按「锚日与当月天数取小」计算，短月钳制到月末后仍能回到锚日（31 日 → 2 月 28 日 → 3 月 31 日）。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int MonthlyAnchorDay { get; set; }
+
     /// <summary>子任务是否处于收起状态（默认 false=展开，向后兼容缺省 JSON 字段）</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsCollapsed { get; set; }

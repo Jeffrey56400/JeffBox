@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Reflection;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -540,6 +541,92 @@ public class Fix1130TodoTests
                 CleanupWindow(win);
             }
         });
+    }
+
+    // ---------- 修复项 6：每月重复任务保留原始锚日 ----------
+
+    [Fact]
+    public void MonthlyTask_CreatedOn31St_StaysOnAnchorDayAfterShortMonth()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var newDatePicker = (DateField)win.FindName("NewDatePicker");
+                var newRecurrenceCombo = (ComboBox)win.FindName("NewRecurrenceCombo");
+                Assert.Equal((int)TodoRecurrence.Monthly, newRecurrenceCombo.Items.Count - 1);
+                newRecurrenceCombo.SelectedIndex = (int)TodoRecurrence.Monthly;
+                newDatePicker.SelectedDate = new DateTime(2026, 1, 31);
+                ((TextBox)win.FindName("InputBox")).Text = "Pay rent";
+                ((Button)win.FindName("AddBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var created = Assert.Single(AllOf(win));
+                Assert.Equal(TodoRecurrence.Monthly, created.Recurrence);
+                Assert.Equal(new DateTime(2026, 1, 31, 9, 0, 0), created.DueAt);
+
+                // 1 月 31 日 → 2 月 28 日（钳制正确）→ 3 月 31 日（要回到锚日，而不是永久退化为 28 日）
+                var feb = TodoQuery.CreateNextOccurrence(created.Item, new DateTime(2026, 1, 31));
+                Assert.Equal(new DateTime(2026, 2, 28, 9, 0, 0), feb.DueAt);
+                var mar = TodoQuery.CreateNextOccurrence(feb, new DateTime(2026, 2, 28));
+                Assert.Equal(new DateTime(2026, 3, 31, 9, 0, 0), mar.DueAt);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MonthlyTask_SetToMonthlyOnExistingDueDate_StaysOnAnchorDayAfterShortMonth()
+    {
+        var item = new TodoItem { Text = "Report", DueAt = new DateTime(2026, 1, 31, 9, 0, 0) };
+        var vm = new TodoViewModel(item);
+
+        vm.Recurrence = TodoRecurrence.Monthly; // 详情下拉/右键菜单设置重复周期
+
+        var feb = TodoQuery.CreateNextOccurrence(item, new DateTime(2026, 1, 31));
+        Assert.Equal(new DateTime(2026, 2, 28, 9, 0, 0), feb.DueAt);
+        var mar = TodoQuery.CreateNextOccurrence(feb, new DateTime(2026, 2, 28));
+        Assert.Equal(new DateTime(2026, 3, 31, 9, 0, 0), mar.DueAt);
+    }
+
+    static DateTime D(string iso) => DateTime.Parse(iso, System.Globalization.CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData("2026-01-31T09:00:00", 31, "2026-01-31", "2026-02-28T09:00:00")] // 短月钳制到月末
+    [InlineData("2026-02-28T09:00:00", 31, "2026-02-28", "2026-03-31T09:00:00")] // 下一期回到锚日
+    [InlineData("2026-01-29T09:00:00", 29, "2026-01-29", "2026-02-28T09:00:00")]
+    [InlineData("2028-01-29T09:00:00", 29, "2028-01-29", "2028-02-29T09:00:00")] // 闰年
+    [InlineData("2026-01-15T10:30:00", 15, "2026-03-20", "2026-04-15T10:30:00")] // 拖了两个月才完成
+    [InlineData("2026-02-28T09:00:00", 0, "2026-02-28", "2026-03-28T09:00:00")]  // 旧数据无锚日：保持既有行为
+    public void ComputeNextDue_Monthly_ByAnchorDay(string due, int anchorDay, string today, string expected)
+    {
+        Assert.Equal(D(expected), TodoQuery.ComputeNextDue(D(due), TodoRecurrence.Monthly, D(today), anchorDay));
+    }
+
+    [Fact]
+    public void CreateNextOccurrence_InheritsMonthlyAnchor_AndDefaultAnchorIsNotSerialized()
+    {
+        var completed = new TodoItem
+        {
+            Text = "Rent",
+            DueAt = new DateTime(2026, 1, 31, 9, 0, 0),
+            Recurrence = TodoRecurrence.Monthly,
+            MonthlyAnchorDay = 31,
+            IsDone = true,
+        };
+        var feb = TodoQuery.CreateNextOccurrence(completed, new DateTime(2026, 1, 31));
+        Assert.Equal(31, feb.MonthlyAnchorDay);
+        Assert.Equal(new DateTime(2026, 3, 31, 9, 0, 0), TodoQuery.CreateNextOccurrence(feb, new DateTime(2026, 2, 28)).DueAt);
+
+        // 锚日为默认值 0 时不写入 JSON，旧数据自然兼容
+        var legacy = new TodoItem { Text = "legacy", Recurrence = TodoRecurrence.Monthly };
+        Assert.DoesNotContain("MonthlyAnchorDay", JsonSerializer.Serialize(legacy, TodoJsonContext.Default.TodoItem));
+        Assert.Contains("MonthlyAnchorDay", JsonSerializer.Serialize(completed, TodoJsonContext.Default.TodoItem));
     }
 
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------

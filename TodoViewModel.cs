@@ -225,6 +225,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             if (Item.DueAt != value)
             {
                 Item.DueAt = value;
+                TodoQuery.SyncMonthlyAnchorDay(Item);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(DueText));
                 OnPropertyChanged(nameof(IsOverdue));
@@ -247,6 +248,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             if (Item.Recurrence != value)
             {
                 Item.Recurrence = value;
+                TodoQuery.SyncMonthlyAnchorDay(Item);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasRecurrence));
                 OnPropertyChanged(nameof(RecurrenceText));

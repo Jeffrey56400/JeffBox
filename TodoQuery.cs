@@ -156,8 +156,8 @@ public static class TodoQuery
         string? search,
         DateTime now) => CountStats(roots, static item => item, quick, search, now);
 
-    /// <summary>计算重复待办的下一期截止时间</summary>
-    public static DateTime ComputeNextDue(DateTime? currentDue, TodoRecurrence recurrence, DateTime today)
+    /// <summary>计算重复待办的下一期截止时间；monthlyAnchorDay 为每月重复的锚日（0=未记录，沿用旧行为）</summary>
+    public static DateTime ComputeNextDue(DateTime? currentDue, TodoRecurrence recurrence, DateTime today, int monthlyAnchorDay = 0)
     {
         var baseDay = today.Date;
         var anchor = currentDue ?? baseDay.AddHours(9);
@@ -189,6 +189,9 @@ public static class TodoQuery
                 while (next.Date <= baseDay);
                 return next;
             }
+            case TodoRecurrence.Monthly when monthlyAnchorDay > 0:
+                // 以原始锚日为准，而不是以被短月钳制过的上一期截止日为锚
+                return NextMonthlyByAnchor(anchor, Math.Min(monthlyAnchorDay, 31), time, baseDay);
             case TodoRecurrence.Monthly:
             {
                 int k = 1;
@@ -205,6 +208,33 @@ public static class TodoQuery
         }
     }
 
+    /// <summary>按锚日推算每月重复的下一期：目标月取「锚日与当月天数取小」，一直推到今天之后</summary>
+    static DateTime NextMonthlyByAnchor(DateTime anchor, int anchorDay, TimeSpan time, DateTime baseDay)
+    {
+        var monthStart = anchor.Date.AddDays(1 - anchor.Day);
+        for (int k = 1; ; k++)
+        {
+            var target = monthStart.AddMonths(k);
+            var next = target.AddDays(Math.Min(anchorDay, DateTime.DaysInMonth(target.Year, target.Month)) - 1).Add(time);
+            if (next.Date > baseDay) return next;
+        }
+    }
+
+    /// <summary>
+    /// 同步每月重复的锚日：首次同时具备「每月」周期与截止日期时记下 DueAt.Day（之后不再改动，短月钳制过的下一期沿用原锚日）；
+    /// 换成其它周期则清掉。旧数据没有锚日时保持既有行为，除非用户重新设置周期或截止时间。
+    /// </summary>
+    public static void SyncMonthlyAnchorDay(TodoItem item)
+    {
+        if (item.Recurrence != TodoRecurrence.Monthly)
+        {
+            item.MonthlyAnchorDay = 0;
+            return;
+        }
+        if (item.MonthlyAnchorDay == 0 && item.DueAt is { } d)
+            item.MonthlyAnchorDay = d.Day;
+    }
+
     /// <summary>生成下一期未完成待办（保留文本、详情、优先级、提醒与子任务结构）</summary>
     public static TodoItem CreateNextOccurrence(TodoItem completed, DateTime today)
     {
@@ -215,10 +245,11 @@ public static class TodoQuery
             Details = completed.Details,
             IsDone = false,
             Priority = completed.Priority,
-            DueAt = ComputeNextDue(completed.DueAt, completed.Recurrence, today),
+            DueAt = ComputeNextDue(completed.DueAt, completed.Recurrence, today, completed.MonthlyAnchorDay),
             Remind = completed.Remind,
             Recurrence = completed.Recurrence,
             RecurrenceSpawned = false,
+            MonthlyAnchorDay = completed.MonthlyAnchorDay,
             CreatedAt = DateTime.Now,
             CompletedAt = null,
             Children = completed.Children.Select(CloneSubtaskReset).ToList(),

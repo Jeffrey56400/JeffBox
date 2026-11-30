@@ -757,6 +757,7 @@ public partial class MainWindow
             item.DueAt = dd.Date.AddHours(h).AddMinutes(m);
             item.Remind = NewRemindToggle.IsChecked == true;
         }
+        TodoQuery.SyncMonthlyAnchorDay(item); // 每月重复：记下锚日（绕过了 VM 的属性 setter）
         foreach (var s in _newSubs)
             item.Children.Add(new TodoItem { Text = s.Text.Trim(), IsDone = s.IsDone });
 
