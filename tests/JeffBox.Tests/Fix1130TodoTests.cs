@@ -629,6 +629,44 @@ public class Fix1130TodoTests
         Assert.Contains("MonthlyAnchorDay", JsonSerializer.Serialize(completed, TodoJsonContext.Default.TodoItem));
     }
 
+    // ---------- 修复项 11：日期时间显示格式显式传 IFormatProvider，不随系统区域变化 ----------
+
+    [Fact]
+    public void DueText_And_CreatedText_IgnoreCurrentCultureTimeSeparator()
+    {
+        var prevLang = Loc.Lang;
+        var prevCulture = System.Globalization.CultureInfo.CurrentCulture;
+        // 系统区域的时间分隔符为「.」（如 fi-FI），应用语言保持中/英
+        var dotCulture = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        dotCulture.DateTimeFormat.TimeSeparator = ".";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = dotCulture;
+            var later = new TodoViewModel(new TodoItem
+            {
+                Text = "later",
+                DueAt = DateTime.Today.AddDays(2).AddHours(9).AddMinutes(5),
+                CreatedAt = new DateTime(2026, 1, 2, 8, 7, 0),
+            });
+            var today = new TodoViewModel(new TodoItem { Text = "today", DueAt = DateTime.Today.AddHours(9) });
+            var tomorrow = new TodoViewModel(new TodoItem { Text = "tomorrow", DueAt = DateTime.Today.AddDays(1).AddHours(10).AddMinutes(30) });
+
+            foreach (var lang in new[] { "en", "zh" })
+            {
+                Loc.Init(lang);
+                Assert.Contains("09:05", later.DueText);
+                Assert.Contains("08:07", later.CreatedText);
+                Assert.Contains("09:00", today.DueText);
+                Assert.Contains("10:30", tomorrow.DueText);
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = prevCulture;
+            Loc.Init(prevLang);
+        }
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

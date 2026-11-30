@@ -282,16 +282,21 @@ public partial class TodoViewModel : INotifyPropertyChanged
         }
     }
 
+    // 日期时间显示一律显式指定区域：中文用 zh-CN、英文用 InvariantCulture，不随系统区域出现本地化分隔符/数字
+    static readonly System.Globalization.CultureInfo ZhCulture = new("zh-CN");
+    static System.Globalization.CultureInfo DisplayCulture =>
+        Loc.Lang == "en" ? System.Globalization.CultureInfo.InvariantCulture : ZhCulture;
+
     public string DueText
     {
         get
         {
             if (Item.DueAt is not { } d) return "";
-            if (d.Date == DateTime.Today) return Loc.F("DueTodayFmt", d.ToString("HH:mm"));
-            if (d.Date == DateTime.Today.AddDays(1)) return Loc.F("DueTomorrowFmt", d.ToString("HH:mm"));
+            if (d.Date == DateTime.Today) return Loc.F("DueTodayFmt", d.ToString("HH:mm", DisplayCulture));
+            if (d.Date == DateTime.Today.AddDays(1)) return Loc.F("DueTomorrowFmt", d.ToString("HH:mm", DisplayCulture));
             return Loc.Lang == "en"
                 ? d.ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-                : d.ToString("M月d日 HH:mm");
+                : d.ToString("M月d日 HH:mm", ZhCulture);
         }
     }
 
@@ -353,7 +358,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
 
     public string CreatedText => Loc.Lang == "en"
         ? Item.CreatedAt.ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-        : Item.CreatedAt.ToString("M月d日 HH:mm");
+        : Item.CreatedAt.ToString("M月d日 HH:mm", ZhCulture);
 
     public string ChevronTip => HasSubs ? Loc.Get("ChevronTipSubs") : Loc.Get("ChevronTipDetail");
 
