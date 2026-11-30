@@ -14,6 +14,9 @@ public static class AtomicFile
     static readonly int[] ReadRetryDelaysMs = [30, 60, 100, 150, 200];
     static readonly TimeSpan DefaultStaleTempMaxAge = TimeSpan.FromHours(1);
 
+    /// <summary>测试钩子：非 null 时在 File.Replace 前调用（可抛 IOException 模拟 FAT/exFAT 等卷不支持 ReplaceFile API）</summary>
+    internal static Action? ReplaceFailureHookForTests;
+
     /// <summary>
     /// 清理目录及其子目录下超过指定时长（默认 1 小时）的残留 .*.tmp 临时文件。
     /// 适用于启动时清扫上次异常中断留下的原子写临时文件。
@@ -150,18 +153,22 @@ public static class AtomicFile
 
     static void CommitWithRetry(string tmp, string target)
     {
+        var skipReplace = false;
         for (var i = 0; ; i++)
         {
+            var attemptedReplace = !skipReplace && File.Exists(target);
             try
             {
-                if (File.Exists(target))
+                if (attemptedReplace)
                 {
                     try
                     {
+                        ReplaceFailureHookForTests?.Invoke();
                         File.Replace(tmp, target, null, ignoreMetadataErrors: true);
                     }
                     catch (FileNotFoundException)
                     {
+                        // 目标在替换瞬间被外部并发删除：退回带覆盖的 Move
                         File.Move(tmp, target, overwrite: true);
                     }
                 }
@@ -174,6 +181,13 @@ public static class AtomicFile
             catch (IOException ex) when (IsTransientIo(ex) && i < CommitRetryDelaysMs.Length)
             {
                 Thread.Sleep(CommitRetryDelaysMs[i]);
+            }
+            catch (IOException ex) when (attemptedReplace && IsTransientIo(ex))
+            {
+                // File.Replace 重试耗尽仍失败（如 FAT32/exFAT 卷不支持 ReplaceFile API）：
+                // 退回带覆盖的 File.Move，Move 自身再失败才上抛
+                AppLog.Warn("AtomicFile.Commit", $"File.Replace kept failing on {target}, falling back to File.Move", ex);
+                skipReplace = true;
             }
         }
     }

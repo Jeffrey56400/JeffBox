@@ -27,6 +27,31 @@ public class Fix1130PersistenceTests
         }
     }
 
+    // ---------- 修复项 3：File.Replace 持续失败时退回带覆盖的 File.Move ----------
+
+    [Fact]
+    public void AtomicFile_WriteAllText_FallsBackToMoveOverwriteWhenReplaceKeepsFailing()
+    {
+        using var scope = new PersistenceScope();
+        var target = scope.PathInData("fat.json");
+        AtomicFile.WriteAllText(target, "old 内容");
+
+        AtomicFile.ReplaceFailureHookForTests = () =>
+            throw new IOException("模拟 FAT/exFAT 卷不支持 File.Replace");
+        try
+        {
+            AtomicFile.WriteAllText(target, "new 内容");
+        }
+        finally
+        {
+            AtomicFile.ReplaceFailureHookForTests = null;
+        }
+
+        // Replace 重试耗尽后退回 Move 覆盖：内容更新且无残留 tmp
+        Assert.Equal("new 内容", File.ReadAllText(target));
+        Assert.Empty(Directory.GetFiles(scope.DataDir, "*.tmp"));
+    }
+
     // ---------- 修复项 2：CorruptBackups 剪枝顺序以文件名时间戳为主键 ----------
 
     [Fact]
