@@ -432,6 +432,76 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 5：筛选/搜索状态下新建任务必须可见并被选中 ----------
+
+    [Fact]
+    public void AddTodo_WhileSearching_ClearsSearchSoNewTaskIsVisibleAndSelected()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var searchBox = (TextBox)win.FindName("SearchBox");
+                searchBox.Text = "foo";
+                WpfStaHost.Pump();
+                Assert.Equal("foo", GetField<string>(win, "_searchQuery"));
+
+                ((TextBox)win.FindName("InputBox")).Text = "bar 采购";
+                ((Button)win.FindName("AddBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var created = Assert.Single(AllOf(win));
+                Assert.Equal("", searchBox.Text);
+                Assert.Equal("", GetField<string>(win, "_searchQuery"));
+                Assert.Contains(created, ViewOf(win));
+                Assert.Same(created, ((ListBox)win.FindName("ListItems")).SelectedItem);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void AddTodo_UnderDoneAndTodayFilters_ResetsToAllSoNewTaskIsVisibleAndSelected()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                ((RadioButton)win.FindName("FilterDone")).IsChecked = true;
+                var todayBtn = (System.Windows.Controls.Primitives.ToggleButton)win.FindName("QuickTodayBtn");
+                todayBtn.IsChecked = true;
+                WpfStaHost.Pump();
+                Assert.Equal(TodoStatusFilter.Done, GetField<TodoStatusFilter>(win, "_filter"));
+                Assert.Equal(TodoQuickFilter.Today, GetField<TodoQuickFilter>(win, "_quickFilter"));
+
+                // 新任务未完成且没有截止日期：不命中「已完成」也不命中「今日」
+                ((TextBox)win.FindName("InputBox")).Text = "zzz fresh";
+                ((Button)win.FindName("AddBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var created = Assert.Single(AllOf(win));
+                Assert.Equal(TodoStatusFilter.All, GetField<TodoStatusFilter>(win, "_filter"));
+                Assert.Equal(TodoQuickFilter.None, GetField<TodoQuickFilter>(win, "_quickFilter"));
+                Assert.True(((RadioButton)win.FindName("FilterAll")).IsChecked);
+                Assert.False(todayBtn.IsChecked);
+                Assert.Contains(created, ViewOf(win));
+                Assert.Same(created, ((ListBox)win.FindName("ListItems")).SelectedItem);
+                Assert.Equal("all", AppSettings.Current.TodoFilter);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]

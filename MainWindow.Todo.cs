@@ -759,6 +759,7 @@ public partial class MainWindow
         Attach(vm);
         _all.Insert(0, vm);
         ApplyFilter();
+        RevealNewlyCreated(vm);
         ScheduleTodoSave();
         RescheduleReminderTimer();
 
@@ -784,6 +785,28 @@ public partial class MainWindow
     }
 
     void AddBtn_Click(object sender, RoutedEventArgs e) => AddTodo();
+
+    /// <summary>
+    /// 新任务不符合当前筛选/搜索时，清空搜索并切回「全部」并选中它：
+    /// 用户刚输入的任务必须看得到，否则输入框清空、列表照旧为空，会以为没创建成功而重复输入。
+    /// 日历模式不按筛选隐藏任务，无需处理。
+    /// </summary>
+    void RevealNewlyCreated(TodoViewModel vm)
+    {
+        if (_calMode || _view.Contains(vm)) return;
+
+        if (SearchBox.Text.Length > 0) SearchBox.Clear();                        // TextChanged → 清 _searchQuery 并重算
+        if (QuickTodayBtn.IsChecked == true) QuickTodayBtn.IsChecked = false;    // Checked/Unchecked → 复位 _quickFilter
+        if (QuickOverdueBtn.IsChecked == true) QuickOverdueBtn.IsChecked = false;
+        if (FilterAll.IsChecked != true) FilterAll.IsChecked = true;            // Filter_Checked → _filter = All
+        if (!_view.Contains(vm)) ApplyFilter();
+
+        if (_view.Contains(vm))
+        {
+            ListItems.SelectedItem = vm;
+            ListItems.ScrollIntoView(vm);
+        }
+    }
 
     void InputBox_KeyDown(object sender, KeyEventArgs e)
     {
