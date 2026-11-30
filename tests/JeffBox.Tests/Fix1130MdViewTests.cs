@@ -392,4 +392,44 @@ public class Fix1130MdViewTests
             }
         });
     }
+
+    // ---------- 修复项 5：自写盘后的抑制窗内到达的外部修改事件被直接丢弃 ----------
+
+    [Fact]
+    public void WatcherEventDuringSelfWriteSuppressWindow_IsRecheckedAfterWindowExpires()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("synced.md");
+        File.WriteAllText(path, "# T\nv1", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost();
+            var view = host.View;
+            var editor = host.Editor;
+            var banner = (Border)view.FindName("ExternalBanner")!;
+
+            InvokeNonPublic(view, "LoadFile", path, null);
+            SetField(view, "_loading", true);
+            editor.Text = "# T\nv2";
+            SetField(view, "_loading", false);
+            Assert.True((bool)InvokeNonPublic(view, "WriteTo", path)!);
+            Assert.True(GetField<long>(view, "_suppressWatchUntil") > Environment.TickCount64);
+            // 只验证事件处理逻辑本身：停掉真实监听器、把抑制窗缩短，不依赖真实 FSW 时序也不等满 1.5 秒
+            GetField<FileSystemWatcher?>(view, "_watcher")!.EnableRaisingEvents = false;
+            SetField(view, "_suppressWatchUntil", Environment.TickCount64 + 150);
+
+            // 同步客户端在抑制窗内把远端新版本写回，watcher 事件落在抑制窗内
+            File.WriteAllText(path, "# T\nremote v3", MdFileIo.Utf8NoBom);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));
+            InvokeNonPublic(view, "OnWatcherEvent", null,
+                new FileSystemEventArgs(WatcherChangeTypes.Changed, sb.DataDir, Path.GetFileName(path)));
+            Assert.NotEqual(Visibility.Visible, banner.Visibility); // 窗内不弹
+
+            // 窗口过期后补做一次外部修改检查 → 横幅出现
+            WaitFor(() => banner.Visibility == Visibility.Visible);
+            Assert.Equal(Visibility.Visible, banner.Visibility);
+            Assert.Equal(Loc.Get("Md.ExternalModified"), ((TextBlock)view.FindName("ExternalBannerMsgTb")!).Text);
+        });
+    }
 }

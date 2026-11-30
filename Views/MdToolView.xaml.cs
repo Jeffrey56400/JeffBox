@@ -76,6 +76,8 @@ public partial class MdToolView : UserControl
     readonly DispatcherTimer _splitRenderTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     readonly DispatcherTimer _draftTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DispatcherTimer _watcherTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    // 自写盘抑制窗内到达的外部修改事件：窗口过期后补查一次（Interval 按剩余抑制时间动态设置）
+    readonly DispatcherTimer _suppressRecheckTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DispatcherTimer _folderSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
 
     FileSystemWatcher? _watcher;
@@ -125,6 +127,11 @@ public partial class MdToolView : UserControl
         _watcherTimer.Tick += (_, _) =>
         {
             _watcherTimer.Stop();
+            CheckExternalChange();
+        };
+        _suppressRecheckTimer.Tick += (_, _) =>
+        {
+            _suppressRecheckTimer.Stop();
             CheckExternalChange();
         };
         _folderSearchTimer.Tick += (_, _) =>
@@ -232,6 +239,7 @@ public partial class MdToolView : UserControl
         _splitRenderTimer.Stop();
         _draftTimer.Stop();
         _watcherTimer.Stop();
+        _suppressRecheckTimer.Stop();
         ReleaseSearchAndImageCaches(clearFolderIndex: true);
     }
 
@@ -951,6 +959,7 @@ public partial class MdToolView : UserControl
     void PauseWatcher()
     {
         _watcherTimer.Stop();
+        _suppressRecheckTimer.Stop();
         if (_watcher != null && _watcher.EnableRaisingEvents)
         {
             try { _watcher.EnableRaisingEvents = false; }
@@ -980,6 +989,7 @@ public partial class MdToolView : UserControl
     void StopWatcher()
     {
         _watcherTimer.Stop();
+        _suppressRecheckTimer.Stop();
         if (_watcher == null) return;
         try
         {
@@ -999,13 +1009,27 @@ public partial class MdToolView : UserControl
 
     void OnWatcherEvent(object sender, FileSystemEventArgs e)
     {
-        if (Environment.TickCount64 < _suppressWatchUntil) return;
         Dispatcher.BeginInvoke(() =>
         {
-            if (_file == null || Environment.TickCount64 < _suppressWatchUntil) return;
+            if (_file == null) return;
+            if (Environment.TickCount64 < _suppressWatchUntil)
+            {
+                // 抑制窗内到达的事件可能是同步客户端在自写盘后写回的外部版本，不能丢：窗口过期后补查一次
+                ScheduleSuppressRecheck();
+                return;
+            }
             _watcherTimer.Stop();
             _watcherTimer.Start();
         });
+    }
+
+    /// <summary>自写盘抑制窗内收到事件 / 检查请求：窗口过期后补做一次外部修改检查，由戳比对裁决（自己写盘的戳必然一致）</summary>
+    void ScheduleSuppressRecheck()
+    {
+        var remaining = _suppressWatchUntil - Environment.TickCount64;
+        _suppressRecheckTimer.Stop();
+        _suppressRecheckTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(50, remaining) + 50);
+        _suppressRecheckTimer.Start();
     }
 
     void CheckExternalChange()
@@ -1016,7 +1040,12 @@ public partial class MdToolView : UserControl
             _pendingExternalCheck = true;
             return;
         }
-        if (Environment.TickCount64 < _suppressWatchUntil) return;
+        if (Environment.TickCount64 < _suppressWatchUntil)
+        {
+            // 保存后紧接着的可见性恢复 / 激活也可能撞上抑制窗：同样不丢弃，过期后补查
+            ScheduleSuppressRecheck();
+            return;
+        }
 
         if (!File.Exists(_file))
         {
