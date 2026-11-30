@@ -19,6 +19,10 @@ public static class DataBackup
     const int DefaultPreimportKeepCount = 3;
     static long _preimportSeq;
 
+    // 解压上限：防 zip 炸弹（单条目 512 MB、总量 2 GB），校验阶段超限即拒绝导入
+    const long MaxEntryBytes = 512L * 1024 * 1024;
+    const long MaxTotalBytes = 2L * 1024 * 1024 * 1024;
+
     /// <summary>
     /// 数据目录枚举一律跳过 ReparsePoint：junction/symlink 指向数据目录之外的真实文件，
     /// 跟随枚举会把外面的文件误打包进备份、或在导入时误移走甚至永久删除。
@@ -165,6 +169,7 @@ public static class DataBackup
         {
             using var zip = ZipFile.OpenRead(zipPath);
             var hasCoreFile = false;
+            var totalEntryBytes = 0L;
             var probeRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "jb-zip-probe"))
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -187,6 +192,19 @@ public static class DataBackup
                 var nameError = GetUnsafeEntryNameError(raw);
                 if (nameError != null)
                     return new BackupValidationResult(false, nameError, entry.FullName);
+
+                // 解压上限：单条目与总量超限直接拒绝（防 zip 炸弹撑爆内存/磁盘）
+                if (!raw.EndsWith('/') && entry.Length > 0)
+                {
+                    if (entry.Length > MaxEntryBytes)
+                        return new BackupValidationResult(false,
+                            $"Archive entry exceeds size limit ({MaxEntryBytes / (1024 * 1024)} MB): {entry.FullName}",
+                            entry.FullName);
+                    totalEntryBytes += entry.Length;
+                    if (totalEntryBytes > MaxTotalBytes)
+                        return new BackupValidationResult(false,
+                            $"Backup archive exceeds total size limit ({MaxTotalBytes / (1024 * 1024 * 1024)} GB).");
+                }
 
                 // 目录条目跳过内容检查
                 if (raw.EndsWith("/")) continue;
@@ -266,6 +284,10 @@ public static class DataBackup
 
     static string ReadEntryText(ZipArchiveEntry entry)
     {
+        // 读取条目文本前先按单条目上限做防御性检查（正常流程已在 ValidateBackup 阶段拒绝）
+        if (entry.Length > MaxEntryBytes)
+            throw new InvalidDataException(
+                $"Archive entry exceeds size limit ({MaxEntryBytes / (1024 * 1024)} MB): {entry.FullName}");
         using var s = entry.Open();
         using var sr = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return sr.ReadToEnd();

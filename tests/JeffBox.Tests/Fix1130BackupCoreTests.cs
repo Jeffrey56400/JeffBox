@@ -168,6 +168,80 @@ public class Fix1130BackupCoreTests
         }
     }
 
+    // ---------- 修复项 4：解压总量/单条目大小上限 ----------
+
+    [Fact]
+    public void ValidateBackup_RejectsOversizedEntry_BeforeTouchingDataDir()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Original" }]);
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-bigentry-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            // 实际数据很小，仅把中央目录的无压缩大小补丁成 600MB，超过单条目 512MB 上限
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+                WriteEntry(z, "attachments/big.bin", new string('x', 100));
+            }
+            PatchCentralDirectoryUncompressedSize(zipPath, entryIndex: 1, newSize: 600L * 1024 * 1024);
+
+            var check = DataBackup.ValidateBackup(zipPath);
+            Assert.False(check.IsValid);
+            Assert.Equal("attachments/big.bin", check.InvalidEntry);
+
+            // Restore 在预校验阶段就拒绝：连多余文件的隔离钩子都不该触发，本地数据原样
+            var hookFired = false;
+            DataBackup.OnRemovingExtra = _ => hookFired = true;
+            try
+            {
+                Assert.Throws<InvalidDataException>(() => DataBackup.Restore(zipPath));
+            }
+            finally
+            {
+                DataBackup.OnRemovingExtra = null;
+            }
+            Assert.False(hookFired);
+            Assert.Equal("Original", TodoStorage.Load()[0].Text);
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
+    public void ValidateBackup_RejectsTotalSizeOverLimit()
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Original" }]);
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-zipbomb-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            // 5 个各 450MB 的条目（各自低于单条目上限），总量 2250MB 超过 2GB 总上限
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+                for (var i = 1; i <= 5; i++)
+                    WriteEntry(z, $"attachments/part{i}.bin", new string('x', 100));
+            }
+            for (var i = 1; i <= 5; i++)
+                PatchCentralDirectoryUncompressedSize(zipPath, entryIndex: i, newSize: 450L * 1024 * 1024);
+
+            var check = DataBackup.ValidateBackup(zipPath);
+            Assert.False(check.IsValid);
+            Assert.Null(check.InvalidEntry); // 总量超限不指向单个条目，走通用错误文案
+            Assert.Throws<InvalidDataException>(() => DataBackup.Restore(zipPath));
+            Assert.Equal("Original", TodoStorage.Load()[0].Text);
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     /// <summary>递归快照数据目录：相对路径 -> 文本内容，用于前后一致性比较</summary>
@@ -198,6 +272,33 @@ public class Fix1130BackupCoreTests
         Assert.Equal(0, p.ExitCode);
         var attrs = new DirectoryInfo(linkPath).Attributes;
         Assert.True((attrs & FileAttributes.ReparsePoint) != 0, "junction was not created");
+    }
+
+    /// <summary>把中央目录中第 entryIndex 个条目的无压缩大小补丁成 newSize，模拟超大条目（不用真的写几 GB 数据）</summary>
+    static void PatchCentralDirectoryUncompressedSize(string zipPath, int entryIndex, long newSize)
+    {
+        var bytes = File.ReadAllBytes(zipPath);
+        var seen = 0;
+        for (var i = 0; i <= bytes.Length - 28; i++)
+        {
+            if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x01 && bytes[i + 3] == 0x02)
+            {
+                if (seen == entryIndex)
+                {
+                    // 中央目录文件头（PK\x01\x02）的无压缩大小位于签名后第 24 字节（小端 4 字节）
+                    var offset = i + 24;
+                    var value = unchecked((uint)newSize);
+                    bytes[offset] = (byte)value;
+                    bytes[offset + 1] = (byte)(value >> 8);
+                    bytes[offset + 2] = (byte)(value >> 16);
+                    bytes[offset + 3] = (byte)(value >> 24);
+                    File.WriteAllBytes(zipPath, bytes);
+                    return;
+                }
+                seen++;
+            }
+        }
+        throw new InvalidOperationException("central directory entry not found");
     }
 
     static void WriteEntry(ZipArchive zip, string name, string content)
