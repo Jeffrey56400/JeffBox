@@ -1599,16 +1599,26 @@ public partial class MainWindow
         _suppressSave = true;
         foreach (var entry in entries.OrderBy(x => x.Index))
         {
-            Attach(entry.Vm);
-            if (entry.Parent != null)
+            // 删除时记下的父 VM 可能在撤销窗口内被移动（MoveTaskTo 为同一 Item 重建整套 VM）或被撤回：
+            // 旧 VM 已脱离树，必须按 Id 找当前树上的活父对象再插回，否则数据靠共享 Item 保住、界面上却看不到
+            var liveParent = entry.Parent != null ? FindLiveAncestor(entry.Parent) : null;
+            if (FindVmById(entry.Vm.Id) != null) continue; // 树上已有同 Id 的活对象，不重复插回
+            var vm = entry.Vm;
+            if (!ReferenceEquals(liveParent, entry.Parent))
             {
-                int idx = Math.Clamp(entry.Index, 0, entry.Parent.Children.Count);
-                entry.Parent.Children.Insert(idx, entry.Vm);
+                // 父对象已换人（或已不在树上）：旧 VM 的 Parent/Level 失效，按同一 Item 重建整棵子树
+                vm = new TodoViewModel(entry.Vm.Item, liveParent, liveParent == null ? 0 : liveParent.Level + 1);
+            }
+            Attach(vm);
+            if (liveParent != null)
+            {
+                int idx = Math.Clamp(entry.Index, 0, liveParent.Children.Count);
+                liveParent.Children.Insert(idx, vm);
             }
             else
             {
                 int idx = Math.Clamp(entry.Index, 0, _all.Count);
-                _all.Insert(idx, entry.Vm);
+                _all.Insert(idx, vm);
             }
         }
         _suppressSave = false;
@@ -1619,6 +1629,17 @@ public partial class MainWindow
         ApplyFilter();
         ScheduleTodoSave();
         RescheduleReminderTimer();
+    }
+
+    /// <summary>撤销删除时定位活的父对象：先按记下的父 VM 的 Id 找，找不到（如被撤回）则沿祖先链上溯，都没有就返回 null（放回根级）</summary>
+    TodoViewModel? FindLiveAncestor(TodoViewModel recordedParent)
+    {
+        for (var p = recordedParent; p != null; p = p.Parent)
+        {
+            var live = FindVmById(p.Id);
+            if (live != null) return live;
+        }
+        return null;
     }
 
     void CommitPendingUndo()

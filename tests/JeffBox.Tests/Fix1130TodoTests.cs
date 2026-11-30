@@ -336,6 +336,102 @@ public class Fix1130TodoTests
         });
     }
 
+    // ---------- 修复项 2：撤销删除时父任务已被移动，子任务要插回活的父对象 ----------
+
+    [Fact]
+    public void UndoDelete_AfterParentMovedUnderAnotherRoot_ReinsertsUnderLiveParent()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                // 通过 Item.Children 构造，VM 的 Parent/Level 才是正确的
+                var parent = new TodoViewModel(new TodoItem
+                {
+                    Text = "P",
+                    Children = { new TodoItem { Text = "C" } },
+                });
+                var child = parent.Children[0];
+                var other = new TodoViewModel(new TodoItem { Text = "R" });
+                AddTask(win, parent);
+                AddTask(win, other);
+                Invoke(win, "ApplyFilter");
+
+                // 删除子任务（撤销 toast 出现），窗口内把父任务移到 R 下：P 的整棵子树 VM 被重建
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { child } });
+                Assert.Empty(parent.Children);
+                Invoke(win, "MoveTaskTo", parent, other);
+                var liveParent = Assert.Single(other.Children);
+                Assert.Equal(parent.Id, liveParent.Id);
+                Assert.NotSame(parent, liveParent);
+
+                ((Button)win.FindName("UndoBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                // 撤销后子任务必须挂在当前树上的活父对象，层级与界面都正确
+                var liveChild = (TodoViewModel?)Invoke(win, "FindVmById", child.Id);
+                Assert.NotNull(liveChild);
+                Assert.Same(liveParent, liveChild!.Parent);
+                Assert.Equal(2, liveChild.Level);
+                Assert.Contains(liveParent.Children, x => x.Id == child.Id);
+                Assert.Empty(parent.Children); // 不再插进已脱离树的旧 VM
+
+                win.FlushTodoOnClose();
+                var loadedR = TodoStorage.Load().Single(i => i.Id == other.Id);
+                var loadedP = Assert.Single(loadedR.Children);
+                Assert.Contains(loadedP.Children, i => i.Id == child.Id);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void UndoDelete_AfterParentPromotedToRoot_ReinsertsUnderLiveParentAtNewLevel()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                var root = new TodoViewModel(new TodoItem
+                {
+                    Text = "R",
+                    Children =
+                    {
+                        new TodoItem { Text = "P", Children = { new TodoItem { Text = "C" } } },
+                    },
+                });
+                var parent = root.Children[0];
+                var child = parent.Children[0];
+                AddTask(win, root);
+
+                Invoke(win, "DeleteWithUndo", new object[] { new[] { child } });
+                Invoke(win, "MoveTaskTo", parent, null); // 提升为根任务
+                var liveParent = Assert.Single(AllOf(win), v => v.Id == parent.Id);
+                Assert.Equal(0, liveParent.Level);
+
+                ((Button)win.FindName("UndoBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var liveChild = (TodoViewModel?)Invoke(win, "FindVmById", child.Id);
+                Assert.NotNull(liveChild);
+                Assert.Same(liveParent, liveChild!.Parent);
+                Assert.Equal(1, liveChild.Level);
+                Assert.Contains(liveParent.Children, x => x.Id == child.Id);
+            }
+            finally
+            {
+                CleanupWindow(win);
+            }
+        });
+    }
+
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
 
     [Fact]
