@@ -393,6 +393,8 @@ public partial class MdToolView : UserControl
 
             if (promptConfirm)
             {
+                var fileBefore = _file;
+                var textLenBefore = Editor.Text.Length;
                 var docName = string.IsNullOrEmpty(draft.FilePath)
                     ? Loc.Get("MdUntitled")
                     : Path.GetFileName(draft.FilePath);
@@ -406,6 +408,9 @@ public partial class MdToolView : UserControl
                     MdDraftStore.Clear();
                     return false;
                 }
+                // 确认框关闭后再次校验：期间若已经加载了别的文档（IPC / 拖拽 / 最近打开等程序化路径不受 _recoveringDraft 互斥），不再用草稿覆盖它
+                if (!ReferenceEquals(_file, fileBefore) || Editor.Text.Length != textLenBefore)
+                    return false;
             }
 
             RestoreDraft(draft);

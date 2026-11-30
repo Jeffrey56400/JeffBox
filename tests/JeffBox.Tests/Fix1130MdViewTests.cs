@@ -432,4 +432,43 @@ public class Fix1130MdViewTests
             Assert.Equal(Loc.Get("Md.ExternalModified"), ((TextBlock)view.FindName("ExternalBannerMsgTb")!).Text);
         });
     }
+
+    // ---------- 修复项 6：恢复确认框打开期间并发加载了别的文档，点「恢复」会覆盖刚加载的文档 ----------
+
+    [Fact]
+    public void RecoverDraft_DoesNotOverwriteDocumentLoadedWhilePromptWasOpen()
+    {
+        using var sb = new SandboxScope();
+        var aPath = sb.PathInData("a.md");
+        var bPath = sb.PathInData("b.md");
+        File.WriteAllText(aPath, "disk A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(bPath, "disk B", MdFileIo.Utf8NoBom);
+        MdDraftStore.Save(aPath, MdFileIo.Utf8NoBom, "unsaved A edits");
+
+        WpfStaHost.Run(() =>
+        {
+            using var host = new MdViewHost(needDialog: true);
+            var view = host.View;
+            var editor = host.Editor;
+
+            // 空视图弹出草稿恢复确认
+            var recoverTask = view.RecoverPendingDraftAsync(promptConfirm: true);
+            WaitFor(() => ThemeDialog.IsOpen);
+            Assert.True(ThemeDialog.IsOpen);
+
+            // 确认框打开期间，IPC / 拖拽等程序化打开加载了另一份文档（非脏 → 同步完成）
+            var openTask = view.OpenExternalAsync(bPath);
+            WaitFor(() => openTask.IsCompleted);
+            Assert.True(openTask.GetAwaiter().GetResult());
+            Assert.Equal("disk B", editor.Text);
+
+            // 用户点「恢复草稿」：不得用草稿覆盖刚加载的文档
+            ClickDialogButton(host.Root, Loc.Get("Md.RecoverBtn"));
+            WaitFor(() => recoverTask.IsCompleted);
+            Assert.False(recoverTask.GetAwaiter().GetResult());
+            Assert.Equal("disk B", editor.Text);
+            Assert.Equal(bPath, GetField<string?>(view, "_file"));
+            Assert.False(view.IsDirty);
+        });
+    }
 }
