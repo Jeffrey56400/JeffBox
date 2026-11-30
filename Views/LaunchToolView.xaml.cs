@@ -919,6 +919,8 @@ public partial class LaunchToolView : UserControl
         }
 
         var sessionId = _editSessionId;
+        // 新增磁贴的落点在进入 await 前捕获：慢校验（如 UNC 网络探测）期间切分类不会把新磁贴落进另一分类
+        var addCat = _editItem == null ? _curCat : null;
         _savingEdit = true;
         EditOkBtn.IsEnabled = false;
         try
@@ -973,7 +975,7 @@ public partial class LaunchToolView : UserControl
             else
             {
                 // 手动添加与拖入一样按同分类路径去重，避免出现两个重复磁贴
-                if (_curCat.Items.Any(i => SameLaunchPath(i.Path, normalizedPath)))
+                if (addCat!.Items.Any(i => SameLaunchPath(i.Path, normalizedPath)))
                 {
                     await WarnAsync(Loc.F("Launcher.DuplicateTarget", normalizedPath));
                     if (sessionId == _editSessionId) PathBox.Focus();
@@ -987,7 +989,7 @@ public partial class LaunchToolView : UserControl
                     WorkingDir = rawWorkDir,
                     IconPath = _editIconPath,
                 };
-                _curCat.Items.Add(item);
+                addCat.Items.Add(item);
                 if (IsSearching)
                 {
                     _suppressSearch = true;

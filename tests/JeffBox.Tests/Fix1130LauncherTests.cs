@@ -677,4 +677,64 @@ public class Fix1130LauncherTests
             return Task.CompletedTask;
         });
     }
+
+    // ---------- 修复项 9：慢校验期间切分类，新增磁贴落入另一分类 ----------
+
+    [Fact]
+    public async Task LaunchToolView_SaveEditSwitchCategoryDuringValidation_TileLandsInCategoryAtOkTime()
+    {
+        using var scope = new LauncherUiScope();
+        LauncherStorage.Save(new LauncherData
+        {
+            Categories =
+            [
+                new LaunchCategory { Id = "c1", Name = "常用", Items = [] },
+                new LaunchCategory
+                {
+                    Id = "c2",
+                    Name = "开发",
+                    Items = [new LaunchItem { Name = "VS Code", Path = "cmd.exe", Arguments = "/c exit 0" }],
+                },
+            ],
+        });
+
+        await RunOnWpfStaAsync(async () =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var addBtn = FindControl<Button>(view, "AddBtn");
+                var pathBox = FindControl<TextBox>(view, "PathBox");
+                var cats = FindControl<System.Windows.Controls.ListBox>(view, "Cats");
+
+                // 在分类 c1 打开「添加」面板
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = "notepad";
+
+                // SaveEditAsync 同步执行到 await（Task.Run 校验）；趁校验未回派发器，同步切到 c2
+                var saveTask = view.SaveEditAsync();
+                cats.SelectedIndex = 1;
+                WpfStaHost.Pump();
+                Assert.Equal(1, cats.SelectedIndex); // 校验期间已切到第二分类
+
+                PumpUntil(() => saveTask.IsCompleted);
+                Assert.True(await saveTask);
+
+                // 新磁贴应落入点击确定时的分类 c1，而不是校验完成时的 c2
+                LauncherStorage.Flush();
+                var reloaded = LauncherStorage.Load();
+                var c1 = reloaded.Categories.First(c => c.Id == "c1");
+                var c2 = reloaded.Categories.First(c => c.Id == "c2");
+                Assert.Single(c1.Items);
+                Assert.Equal("notepad", c1.Items[0].Path);
+                Assert.Single(c2.Items); // c2 保持原有内容
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+        });
+    }
 }
