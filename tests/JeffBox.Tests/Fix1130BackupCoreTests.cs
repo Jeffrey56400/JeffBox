@@ -327,6 +327,49 @@ public class Fix1130BackupCoreTests
         }
     }
 
+    // ---------- 修复项 7：Restore 内部同时取消启动器存储的待决防抖 ----------
+
+    [Fact]
+    public void Restore_CancelsLauncherDebouncedSave_Too()
+    {
+        using var sb = new SandboxScope();
+        LauncherStorage.ResetForTests();
+        try
+        {
+            TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+            var zipPath = Path.Combine(Path.GetTempPath(), "jb-launcher-debounce-" + Guid.NewGuid().ToString("N") + ".zip");
+            try
+            {
+                using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                {
+                    WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
+                    WriteEntry(z, "tools.json", """{"Categories":[{"Id":"c1","Name":"BackupCat","Items":[]}]}""");
+                }
+
+                // 磁盘上是本地 tools.json，防抖队列里挂着更旧的快照：
+                // Restore 若不取消启动器防抖，300ms 定时器随后会把 StaleCat 反手写回，覆盖恢复结果
+                File.WriteAllText(sb.PathInData("tools.json"), """{"Categories":[{"Id":"c1","Name":"LocalCat","Items":[]}]}""");
+                var stale = new LauncherData { Categories = [new LaunchCategory { Id = "c1", Name = "StaleCat" }] };
+                LauncherStorage.ScheduleSave(stale);
+
+                DataBackup.Restore(zipPath);
+
+                Thread.Sleep(700); // 越过 300ms 防抖窗口，确认待决写盘确实被取消
+                var tools = File.ReadAllText(sb.PathInData("tools.json"));
+                Assert.Contains("BackupCat", tools);
+                Assert.DoesNotContain("StaleCat", tools);
+            }
+            finally
+            {
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+            }
+        }
+        finally
+        {
+            LauncherStorage.ResetForTests();
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     /// <summary>递归快照数据目录：相对路径 -> 文本内容，用于前后一致性比较</summary>

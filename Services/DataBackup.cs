@@ -401,8 +401,10 @@ public static class DataBackup
             throw new InvalidDataException(check.ErrorMessage ?? "Invalid backup file.");
         }
 
-        // 防止待决防抖写盘在解压后覆写恢复出来的 todos.json
+        // 防止待决防抖写盘在解压后覆写恢复出来的 todos.json 与 tools.json
+        // （不依赖调用点各自取消，任何新调用点也不会漏掉）
         TodoStorage.CancelPendingSave();
+        LauncherStorage.CancelPendingSave();
 
         var dir = AppPaths.DataDir;
         Directory.CreateDirectory(dir);
