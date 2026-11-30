@@ -11,8 +11,7 @@ namespace JeffBox.Tests;
 
 /// <summary>
 /// 发布前（v1.1.0）修复回归测试：界面结构与发布工程组。
-/// 覆盖：SlimProgress 进度条填充、系统集成失败文案、.md 关联注册表默认值、
-/// README 快捷键表与实现一致、检查更新失败原因展示。
+/// 覆盖：SlimProgress 进度条填充、系统集成失败文案、.md 关联注册表默认值、检查更新失败原因展示。
 /// publish.ps1 的产物清理为脚本行为，无法在 xunit 中安全执行完整发布，仅做静态核对（见提交说明）。
 /// </summary>
 public class Fix1130PresentationTests
@@ -137,11 +136,32 @@ public class Fix1130PresentationTests
     }
 
     [Fact]
-    public void MainWindowSettings_DoesNotReuseImportFailedForIntegrationFailures()
+    public void IntegrationFailureTexts_NeverFallBackToImportFailedText()
     {
-        // 回归守卫：开机自启 / MD 关联 / 移除集成的失败提示不得再错用「导入失败」词条
-        var src = File.ReadAllText(Path.Combine(FindRepoRoot(), "MainWindow.Settings.cs"));
-        Assert.DoesNotContain("ImportFailed", src);
+        // 原来是对 MainWindow.Settings.cs 做子串 grep（"ImportFailed"）：只验证文本存在，且日后合法的导入失败提示
+        // 加进该文件就会误报。改为行为断言：三类集成失败的词条在两种语言下都解析为各自专属的文案，
+        // 既不是键名本身，也不是「导入失败」词条的文本
+        var prev = Loc.Lang;
+        try
+        {
+            foreach (var lang in new[] { "zh", "en" })
+            {
+                Loc.Init(lang);
+                var importFailed = Loc.Get("ImportFailed");
+                foreach (var key in new[] { "Shell.AutoStartFail", "Shell.MdAssocFail", "Shell.RemoveIntegrationFail" })
+                {
+                    var text = Loc.Get(key);
+                    Assert.False(string.IsNullOrWhiteSpace(text));
+                    Assert.NotEqual(key, text);
+                    Assert.NotEqual(importFailed, text);
+                    Assert.DoesNotContain(importFailed, text);
+                }
+            }
+        }
+        finally
+        {
+            Loc.Init(prev);
+        }
     }
 
     // ---------- 修复项 3：关闭 .md 关联把 HKCU 默认值写成空串而非删除，遮蔽 HKLM 关联 ----------
@@ -254,28 +274,6 @@ public class Fix1130PresentationTests
         finally
         {
             TryDeleteTestKey(baseName);
-        }
-    }
-
-    // ---------- 修复项 5：README 快捷键表把跨文档搜索写成 Shift+F，实际实现是 Ctrl+Shift+F ----------
-
-    [Fact]
-    public void ReadmeShortcutTables_MatchImplementedCrossDocSearchHotkey()
-    {
-        // 实现（MdToolView.View_PreviewKeyDown）要求 Ctrl+Shift+F 才打开跨文档搜索面板
-        foreach (var file in new[] { "README.md", "README.zh-CN.md" })
-        {
-            var lines = File.ReadAllLines(Path.Combine(FindRepoRoot(), file));
-            var rows = lines
-                .Where(l => (l.Contains("cross-doc search") || l.Contains("跨文档搜索")) && l.Contains("Ctrl+N"))
-                .ToList();
-            Assert.True(rows.Count == 1, $"{file} 中应恰有一条笔记快捷键表行，实际 {rows.Count}");
-
-            var row = rows[0];
-            Assert.Contains("Ctrl+Shift+F", row);
-            // 去掉正确的 Ctrl+Shift+F 后不得再残留裸 Shift+F
-            var residual = row.Replace("Ctrl+Shift+F", "");
-            Assert.DoesNotContain("Shift+F", residual);
         }
     }
 

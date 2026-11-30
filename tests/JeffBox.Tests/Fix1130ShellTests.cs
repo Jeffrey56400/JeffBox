@@ -207,7 +207,9 @@ public class Fix1130ShellTests
                 await c.ConnectAsync(2000);
                 idle.Add(c);
             }
-            await Task.Delay(500); // 等服务端把 8 条连接全部交给处理任务并计数
+            // 握手：等服务端把这 8 条连接全部交给处理任务并计数（原来是固定等 500ms，重载的 runner 上会抖动）
+            Assert.True(await WaitUntilAsync(() => server.ActiveClientsForTests == 8),
+                "Server did not pick up the 8 idle connections");
 
             // 第 9 条连接应被直接断开，其指令不得投递
             using (var extra = new NamedPipeClientStream(".", SingleInstanceIpc.GetPipeName(suffix), PipeDirection.Out))
@@ -226,8 +228,9 @@ public class Fix1130ShellTests
                     // 连接被服务端拒绝时写入可能失败，属合理路径
                 }
             }
-
-            await Task.Delay(1500);
+            // 握手：等第 9 条连接被服务端按并发上限拒绝并计入 dropped（原来是固定等 1500ms 再断言没收到）
+            Assert.True(await WaitUntilAsync(() => server.DroppedClientsForTests == 1),
+                "The 9th connection was not rejected by the concurrency limit");
             lock (received)
                 Assert.Empty(received);
         }
