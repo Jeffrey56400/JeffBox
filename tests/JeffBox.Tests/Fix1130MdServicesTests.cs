@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using TodoApp.Services;
 
 namespace JeffBox.Tests;
@@ -88,5 +89,83 @@ public class Fix1130MdServicesTests
         var (gbText, gbEnc) = MdFileIo.ReadSmart(gbPath);
         Assert.Equal("GB18030中文编码", gbText);
         Assert.Equal(gb.CodePage, gbEnc.CodePage);
+    }
+
+    // ---------- 修复项 2：损坏 draft.json 的备份清理与启动清理入口 ----------
+
+    [Fact]
+    public void DraftStore_CorruptJson_BackedUpAsCorruptAndCleared()
+    {
+        using var sb = new SandboxScope();
+        Directory.CreateDirectory(MdDraftStore.DraftDir);
+        Directory.CreateDirectory(MdDraftStore.DraftAssetsDir);
+        File.WriteAllBytes(Path.Combine(MdDraftStore.DraftAssetsDir, "img-keep.png"), [1, 2, 3, 4]);
+        const string corruptJson = "{ this is not json";
+        var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");
+        File.WriteAllText(draftFile, corruptJson, MdFileIo.Utf8NoBom);
+
+        // 损坏草稿不应被当作可恢复内容，也不应永久残留
+        Assert.False(MdDraftStore.HasPendingDraft());
+        Assert.False(File.Exists(draftFile));
+        Assert.False(Directory.Exists(MdDraftStore.DraftAssetsDir));
+
+        // 损坏内容按 .corrupt 策略留了底，可人工找回
+        var backups = Directory.GetFiles(MdDraftStore.DraftDir, "draft.json.corrupt-*");
+        Assert.Single(backups);
+        Assert.Equal(corruptJson, File.ReadAllText(backups[0]));
+
+        // 清理后不会反复进入损坏分支
+        Assert.False(MdDraftStore.HasPendingDraft());
+        Assert.Single(Directory.GetFiles(MdDraftStore.DraftDir, "draft.json.corrupt-*"));
+    }
+
+    [Fact]
+    public void DraftStore_LockedJson_NotCleared()
+    {
+        using var sb = new SandboxScope();
+        MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "fresh draft content");
+        var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");
+
+        using (new FileStream(draftFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            // 瞬时占用导致读不动：不提示恢复，也绝不误清草稿
+            Assert.False(MdDraftStore.HasPendingDraft());
+            Assert.True(File.Exists(draftFile));
+        }
+
+        // 解锁后恢复正常
+        Assert.True(MdDraftStore.HasPendingDraft());
+    }
+
+    [Fact]
+    public void DraftStore_EntryPointCleansExpiredDraft_AndOnceGuardKeepsExpiryWorking()
+    {
+        using var sb = new SandboxScope();
+        MdDraftStore.ResetStartupCleanupForTests(); // 触发入口处的一次性启动清理
+        Directory.CreateDirectory(MdDraftStore.DraftAssetsDir);
+        File.WriteAllBytes(Path.Combine(MdDraftStore.DraftAssetsDir, "img-old.png"), [1, 2, 3, 4]);
+        var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");
+
+        Assert.False(MdDraftStore.HasPendingDraft());
+        MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "expired draft");
+        BumpDraftAge(draftFile, days: 31);
+
+        // 31 天前的草稿连同 assets 在入口调用时被清理
+        Assert.False(MdDraftStore.HasPendingDraft());
+        Assert.False(File.Exists(draftFile));
+        Assert.False(Directory.Exists(MdDraftStore.DraftAssetsDir));
+
+        // 启动清理只执行一次：再次写入过期草稿仍由 TryLoad 自身的过期兜底清理
+        MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "expired again");
+        BumpDraftAge(draftFile, days: 31);
+        Assert.False(MdDraftStore.HasPendingDraft());
+        Assert.False(File.Exists(draftFile));
+    }
+
+    static void BumpDraftAge(string draftFile, int days)
+    {
+        var data = JsonSerializer.Deserialize(File.ReadAllText(draftFile), MdDraftJsonContext.Default.MdDraftData)!;
+        data.SavedAtUtcTicks = DateTime.UtcNow.AddDays(-days).Ticks;
+        File.WriteAllText(draftFile, JsonSerializer.Serialize(data, MdDraftJsonContext.Default.MdDraftData), MdFileIo.Utf8NoBom);
     }
 }
