@@ -120,7 +120,7 @@ public partial class MainWindow
                             {
                                 var name = Attachments.AddCopyBytes(id, bytes, ".png");
                                 if (name != null) InsertMdImage(box, name);
-                                return true;
+                                return name != null; // 写盘失败（磁盘满/只读）：不吞掉粘贴，放行默认行为
                             }
                         }
                     }
@@ -143,8 +143,9 @@ public partial class MainWindow
                     if (blank)
                         ShowTrayWarning($"{Loc.Get("PasteBlankTitle")}: {Loc.Get("PasteBlankHint")}");
                     InsertMdImage(box, name);
+                    return true;
                 }
-                return true;
+                return false; // 保存失败：不吞掉粘贴，放行默认行为
             }
             return true; // 有图但取不出来：不再当文本处理
         }

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
@@ -665,6 +666,89 @@ public class Fix1130TodoTests
             System.Globalization.CultureInfo.CurrentCulture = prevCulture;
             Loc.Init(prevLang);
         }
+    }
+
+    // ---------- 修复项 8：剪贴板图片写盘失败时不吞掉整个粘贴 ----------
+
+    /// <summary>在附件根目录的位置放一个同名文件，让 Attachments 的写盘必然失败（模拟磁盘满/只读）</summary>
+    static void BlockAttachmentsDir(SandboxScope sb)
+    {
+        CleanupAttachmentsDir(sb);
+        File.WriteAllText(sb.PathInData("attachments"), "block");
+    }
+
+    static void CleanupAttachmentsDir(SandboxScope sb)
+    {
+        var p = sb.PathInData("attachments");
+        if (File.Exists(p)) File.Delete(p);
+        else if (Directory.Exists(p)) Directory.Delete(p, recursive: true);
+    }
+
+    [Fact]
+    public void ClipboardPng_InsertsWhenWritable_ButAllowsDefaultPasteWhenSaveFails()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            var png = new MemoryStream(MinimalPng);
+            try
+            {
+                Clipboard.SetData("PNG", png);
+                WpfStaHost.Pump();
+                var draftId = GetField<Guid>(win, "_newDraftId");
+
+                // 对照：可写时正常插入
+                var box = new TextBox { Text = "note" };
+                Assert.True((bool)Invoke(win, "TryPasteClipboardImage", box, draftId)!);
+                Assert.Contains("![", box.Text);
+                Assert.Contains(".png)", box.Text);
+
+                // 写盘失败：不吞掉粘贴（返回 false 放行默认行为），文本框原样
+                BlockAttachmentsDir(sb);
+                var blocked = new TextBox { Text = "note" };
+                Assert.False((bool)Invoke(win, "TryPasteClipboardImage", blocked, draftId)!);
+                Assert.Equal("note", blocked.Text);
+            }
+            finally
+            {
+                try { Clipboard.Clear(); } catch { }
+                CleanupAttachmentsDir(sb);
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void ClipboardBitmap_AllowsDefaultPasteWhenSaveFails()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownTodoWindow();
+            try
+            {
+                Clipboard.SetImage(System.Windows.Media.Imaging.BitmapSource.Create(2, 2, 96, 96,
+                    System.Windows.Media.PixelFormats.Bgra32, null, new byte[16], 8));
+                WpfStaHost.Pump();
+                var draftId = GetField<Guid>(win, "_newDraftId");
+
+                var box = new TextBox { Text = "note" };
+                Assert.True((bool)Invoke(win, "TryPasteClipboardImage", box, draftId)!);
+                Assert.Contains(".png)", box.Text);
+
+                BlockAttachmentsDir(sb);
+                var blocked = new TextBox { Text = "note" };
+                Assert.False((bool)Invoke(win, "TryPasteClipboardImage", blocked, draftId)!);
+                Assert.Equal("note", blocked.Text);
+            }
+            finally
+            {
+                try { Clipboard.Clear(); } catch { }
+                CleanupAttachmentsDir(sb);
+                CleanupWindow(win);
+            }
+        });
     }
 
     // ---------- 修复项 7：截止时间排序下，优先级作为次键变化时要重算视图 ----------
