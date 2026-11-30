@@ -211,8 +211,16 @@ public class AppSettings
         s.HotkeyTodo ??= "";
         s.HotkeyMd ??= "";
         s.HotkeyLaunch ??= "";
-        s.Language = string.IsNullOrWhiteSpace(s.Language) ? "zh" : s.Language;
-        s.Theme = string.IsNullOrWhiteSpace(s.Theme) ? Services.Theme.Light : s.Theme;
+        // Language/Theme 归一到合法常量：界面语言判断与设置页单选都用精确等值比较，
+        // "zh-CN"/"en-US"/"Dark" 之类的手写值不归一会让两组单选全部落空
+        s.Language = string.IsNullOrWhiteSpace(s.Language)
+            ? "zh"
+            : s.Language.Trim().StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
+        s.Theme = string.IsNullOrWhiteSpace(s.Theme)
+            ? Services.Theme.Light
+            : s.Theme.Trim().Equals(Services.Theme.Dark, StringComparison.OrdinalIgnoreCase)
+                ? Services.Theme.Dark
+                : Services.Theme.Light;
         s.RecentMd ??= "";
         s.RecentFiles ??= new List<string>();
         s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);

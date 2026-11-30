@@ -29,6 +29,33 @@ public class Fix1130PersistenceTests
         }
     }
 
+    // ---------- 修复项 6：非规范 Language/Theme 值归一化 ----------
+
+    [Fact]
+    public void AppSettings_Load_NormalizesLanguageAndThemeVariants()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("settings.json");
+
+        // 区域变体 + 非规范大小写：必须归一到 zh/en 与 dark/light 常量，
+        // 否则界面语言判断与设置页语言/主题单选（精确等值比较）会全部落空
+        File.WriteAllText(path, """{"Language":"zh-CN","Theme":"Dark"}""");
+        var zh = AppSettings.Load();
+        Assert.Equal("zh", zh.Language);
+        Assert.Equal("dark", zh.Theme);
+
+        File.WriteAllText(path, """{"Language":"en-US","Theme":"LIGHT"}""");
+        var en = AppSettings.Load();
+        Assert.Equal("en", en.Language);
+        Assert.Equal("light", en.Theme);
+
+        // 未知值归一到安全默认值
+        File.WriteAllText(path, """{"Language":"fr","Theme":"blue"}""");
+        var fallback = AppSettings.Load();
+        Assert.Equal("zh", fallback.Language);
+        Assert.Equal("light", fallback.Theme);
+    }
+
     // ---------- 修复项 5：三存储写盘失败发出节流的 SaveFailed 通知 ----------
 
     [Fact]
