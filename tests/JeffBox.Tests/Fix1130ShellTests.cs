@@ -249,6 +249,7 @@ public class Fix1130ShellTests
         string? shownMessage = null;
         string? shownTitle = null;
         App.ShowSystemMessageBoxForTests = (msg, title) => { shownMessage = msg; shownTitle = title; };
+        var prevFiles = App.PendingOpenFiles.ToArray();
         try
         {
             // 修复前：发送失败被静默吞掉（不检查返回值、无日志、无提示）
@@ -257,6 +258,9 @@ public class Fix1130ShellTests
             Assert.True(notify != null,
                 "单实例落败方发送失败应有统一处理（写警告日志 + 用户可见提示），而不是静默 Shutdown");
 
+            // 本次确实有要打开的文件：提示要点明文件未被打开
+            App.PendingOpenFiles.Clear();
+            App.PendingOpenFiles.Add("C:\\notes\\a.md");
             notify!.Invoke(null, null);
 
             Assert.Equal(Loc.Get("Shell.IpcWakeFailed"), shownMessage);
@@ -267,6 +271,47 @@ public class Fix1130ShellTests
         }
         finally
         {
+            App.PendingOpenFiles.Clear();
+            foreach (var f in prevFiles) App.PendingOpenFiles.Add(f);
+            App.ShowSystemMessageBoxForTests = null;
+            Loc.Init(prevLang);
+        }
+    }
+
+    [Fact]
+    public void WakeFailedWithoutPendingFiles_DoesNotClaimFilesWereNotOpened()
+    {
+        using var sb = new SandboxScope();
+        var prevLang = Loc.Lang;
+        Loc.Init("zh");
+        string? shownMessage = null;
+        string? shownTitle = null;
+        App.ShowSystemMessageBoxForTests = (msg, title) => { shownMessage = msg; shownTitle = title; };
+        var prevFiles = App.PendingOpenFiles.ToArray();
+        try
+        {
+            var notify = typeof(App).GetMethod("NotifySendToRunningInstanceFailed",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+
+            // 裸 SHOW 唤醒失败（快捷方式二次启动等）：本次没有要打开的文件，不得说「文件未被打开」
+            App.PendingOpenFiles.Clear();
+            notify.Invoke(null, null);
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailedNoFiles"), shownMessage);
+            Assert.NotEqual(Loc.Get("Shell.IpcWakeFailed"), shownMessage);
+            Assert.DoesNotContain("文件", shownMessage);
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailedTitle"), shownTitle);
+
+            Loc.Init("en");
+            shownMessage = null;
+            notify.Invoke(null, null);
+            Assert.Equal(Loc.Get("Shell.IpcWakeFailedNoFiles"), shownMessage);
+            Assert.DoesNotContain("files you opened", shownMessage);
+            Assert.False(string.IsNullOrWhiteSpace(shownMessage));
+        }
+        finally
+        {
+            App.PendingOpenFiles.Clear();
+            foreach (var f in prevFiles) App.PendingOpenFiles.Add(f);
             App.ShowSystemMessageBoxForTests = null;
             Loc.Init(prevLang);
         }

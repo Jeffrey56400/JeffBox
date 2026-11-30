@@ -260,7 +260,9 @@ public partial class App : System.Windows.Application
     {
         Services.AppLog.Warn("App.SingleInstance",
             "Failed to send open request to the running instance; this instance will exit without opening files");
-        ShowWakeFailurePrompt(Services.Loc.Get("Shell.IpcWakeFailed"), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
+        // 裸 SHOW 唤醒（快捷方式二次启动等）时没有要打开的文件：不要说「文件未被打开」
+        var messageKey = PendingOpenFiles.Count > 0 ? "Shell.IpcWakeFailed" : "Shell.IpcWakeFailedNoFiles";
+        ShowWakeFailurePrompt(Services.Loc.Get(messageKey), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
     }
 
     /// <summary>
