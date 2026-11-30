@@ -20,6 +20,12 @@ public partial class MainWindow
     readonly Dictionary<DateTime, Border> _calCells = new();
     readonly Dictionary<DateTime, List<TodoViewModel>> _calMonthTasks = new();
 
+    // 日历详情区的行内新建框（按所选日期缓存）：到点 / 跨零点唤醒会经 BuildCalendar → UpdateCalDetail
+    // 重建详情区，选中日不变时复用原来的框，用户正在输入的文字与展开状态不被清掉
+    Grid? _calQuickAddGrid;
+    TextBox? _calQuickAddBox;
+    DateTime _calQuickAddDay;
+
     void ApplyCalendarLanguage()
     {
         CalendarViewBtn.Content = _calMode ? Loc.Get("FilterAll") : Loc.Get("CalView");
@@ -275,6 +281,9 @@ public partial class MainWindow
         }
         var tasks = TasksOn(day);
         CalDetailCard.Visibility = Visibility.Visible;
+        // 重建会把正在输入的行内新建框从树里摘掉：先记下复用时它是否持有键盘焦点，放回后还原
+        bool reuseQuickAdd = _calQuickAddGrid != null && _calQuickAddBox != null && _calQuickAddDay == day.Date;
+        bool quickBoxHadFocus = reuseQuickAdd && _calQuickAddBox!.IsKeyboardFocused;
         CalTaskList.Children.Clear();
 
         var header = new Grid { Margin = new Thickness(2, 0, 0, 6) };
@@ -308,55 +317,74 @@ public partial class MainWindow
         CalTaskList.Children.Add(header);
 
         // 行内新建框（点击「+ 在该日新建」展开，Enter 立即添加在该日 09:00）
-        var quickAddGrid = new Grid { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
-        var quickBox = new TextBox
+        Grid quickAddGrid;
+        TextBox quickBox;
+        if (reuseQuickAdd)
         {
-            Style = (Style)FindResource("SubAddBox"),
-            Tag = day,
-        };
-        var quickHint = new TextBlock
+            // 选中日不变（提醒到点、跨零点等唤醒触发的重建）：复用原来的框，展开状态与文字都保留
+            quickAddGrid = _calQuickAddGrid!;
+            quickBox = _calQuickAddBox!;
+        }
+        else
         {
-            Text = Loc.Get("Todo.CalNewPlaceholder"),
-            FontSize = 11.5,
-            Foreground = Theme.Brush("TextSub"),
-            IsHitTestVisible = false,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0),
-        };
-        quickBox.TextChanged += (_, _) =>
-            quickHint.Visibility = string.IsNullOrEmpty(quickBox.Text) ? Visibility.Visible : Visibility.Collapsed;
-        quickBox.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter)
+            quickAddGrid = new Grid { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
+            quickBox = new TextBox
             {
-                var txt = quickBox.Text.Trim();
-                if (txt.Length > 0)
+                Style = (Style)FindResource("SubAddBox"),
+                Tag = day,
+            };
+            var quickHint = new TextBlock
+            {
+                Text = Loc.Get("Todo.CalNewPlaceholder"),
+                FontSize = 11.5,
+                Foreground = Theme.Brush("TextSub"),
+                IsHitTestVisible = false,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+            };
+            quickBox.TextChanged += (_, _) =>
+                quickHint.Visibility = string.IsNullOrEmpty(quickBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            quickBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    var txt = quickBox.Text.Trim();
+                    if (txt.Length > 0)
+                    {
+                        e.Handled = true;
+                        // 添加后收起并清空：重建详情区现在会复用本框，不能再靠重建顺带折叠
+                        quickBox.Clear();
+                        quickAddGrid.Visibility = Visibility.Collapsed;
+                        var item = new TodoItem
+                        {
+                            Text = txt,
+                            DueAt = day.Date.AddHours(9),
+                        };
+                        var created = new TodoViewModel(item);
+                        Attach(created);
+                        _all.Insert(0, created);
+                        ApplyFilter();
+                        ScheduleTodoSave();
+                        BuildCalendar();
+                        RescheduleReminderTimer();
+                    }
+                }
+                else if (e.Key == Key.Escape)
                 {
                     e.Handled = true;
-                    var item = new TodoItem
-                    {
-                        Text = txt,
-                        DueAt = day.Date.AddHours(9),
-                    };
-                    var created = new TodoViewModel(item);
-                    Attach(created);
-                    _all.Insert(0, created);
-                    ApplyFilter();
-                    ScheduleTodoSave();
-                    BuildCalendar();
-                    RescheduleReminderTimer();
+                    quickBox.Clear();
+                    quickAddGrid.Visibility = Visibility.Collapsed;
                 }
-            }
-            else if (e.Key == Key.Escape)
-            {
-                e.Handled = true;
-                quickBox.Clear();
-                quickAddGrid.Visibility = Visibility.Collapsed;
-            }
-        };
-        quickAddGrid.Children.Add(quickBox);
-        quickAddGrid.Children.Add(quickHint);
+            };
+            quickAddGrid.Children.Add(quickBox);
+            quickAddGrid.Children.Add(quickHint);
+            _calQuickAddGrid = quickAddGrid;
+            _calQuickAddBox = quickBox;
+            _calQuickAddDay = day.Date;
+        }
         CalTaskList.Children.Add(quickAddGrid);
+        if (quickBoxHadFocus)
+            quickBox.Focus();
 
         newOnDayBtn.Click += (_, _) =>
         {
