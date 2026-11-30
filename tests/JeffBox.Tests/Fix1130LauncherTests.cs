@@ -850,15 +850,33 @@ public class Fix1130LauncherTests
                 var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
                 var vm = (LaunchToolView.TileVm)tiles.Items[0];
 
-                Assert.True(await view.LaunchCoreAsync(vm, keepOpen: false),
-                    "PATH 命令应能启动");
+                // 不能直接 await：启动失败会弹出模态提示且无人关闭，只能等 CI 的 25 秒挂起超时把整个测试宿主杀掉。
+                // 与同文件其它启动用例一致，先探测「完成或弹窗」；弹窗打开时关闭它并给出明确失败
+                var launchTask = view.LaunchCoreAsync(vm, keepOpen: false);
+                try
+                {
+                    PumpUntil(() => launchTask.IsCompleted || ThemeDialog.IsOpen, timeoutMs: 10000);
+                }
+                catch (TimeoutException)
+                {
+                    Assert.Fail("启动在 10 秒内既未完成也未弹出失败提示（Process.Start 挂起）");
+                }
+                if (!launchTask.IsCompleted)
+                {
+                    var texts = CollectTexts(win);
+                    Assert.True(ThemeDialog.TryHandleEscape(), "启动未完成但没有可关闭的弹窗");
+                    WpfStaHost.Pump();
+                    Assert.False(await launchTask, "启动失败后 LaunchCoreAsync 应返回 false");
+                    Assert.Fail($"PATH 命令启动失败：{string.Join(" | ", texts)}");
+                }
+                Assert.True(await launchTask, "PATH 命令应能启动");
                 Assert.Equal(1, vm.Item.LaunchCount);
 
-                // 等待被启动进程写出自身镜像路径（powershell 启动约 1~2 秒）
-                var deadline = Environment.TickCount64 + 15000;
+                // 等待被启动进程写出自身镜像路径（powershell 启动约 1~2 秒）；上限 10 秒，不占满 CI 的挂起预算
+                var deadline = Environment.TickCount64 + 10000;
                 while (!System.IO.File.Exists(marker) && Environment.TickCount64 < deadline)
-                    Thread.Sleep(100);
-                Assert.True(System.IO.File.Exists(marker), "被启动的进程未在超时内写出标记文件");
+                    Thread.Sleep(50);
+                Assert.True(System.IO.File.Exists(marker), $"被启动的进程未在 10 秒内写出标记文件：{marker}");
                 var launchedFrom = System.IO.File.ReadAllText(marker).Trim().Trim('\'', '"');
 
                 // 运行的必须是 PATH 解析到的绝对路径，而不是当前目录下的副本
