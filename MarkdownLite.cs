@@ -506,7 +506,9 @@ public static partial class MarkdownLite
             pos = nl + 1;
         }
 
-        if (inCode && codeBuf.Count > 0)
+        // 与中途闭合的围栏产出一致：文件尾未闭合的空围栏也产出一个空 Code 块，
+        // 避免同构输入因位置不同块数跳变、增量 diff 时空框出现/消失
+        if (inCode)
         {
             blocks.Add(new MdBlock
             {

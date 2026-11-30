@@ -320,4 +320,43 @@ public class Fix1130MdEngineTests
         enc.Save(ms);
         return ms.ToArray();
     }
+
+    // ---------- 修复项 5：空围栏在文件尾与文件中部产出一致 ----------
+
+    [Fact]
+    public void Parse_EmptyFence_AtEof_ProducesSameBlockAsMidClosed()
+    {
+        // 中途闭合的空围栏：一个空 Code 块（现状即如此）
+        var mid = MarkdownLite.Parse("```\n```");
+        var midBlock = Assert.Single(mid.Blocks);
+        Assert.Equal(MdBlockKind.Code, midBlock.Kind);
+        Assert.Equal("", midBlock.Text);
+        Assert.Equal(0, midBlock.StartLine);
+        Assert.Equal(1, midBlock.EndLine);
+
+        // 文件尾未闭合的空围栏：同样产出空 Code 块（修复前产出 EmptyHint，块结构随位置漂移）
+        var eof = MarkdownLite.Parse("```");
+        var eofBlock = Assert.Single(eof.Blocks);
+        Assert.Equal(MdBlockKind.Code, eofBlock.Kind);
+        Assert.Equal("", eofBlock.Text);
+        Assert.Equal(0, eofBlock.StartLine);
+        Assert.Equal(0, eofBlock.EndLine);
+
+        // 未闭合但有内容：与现状一致
+        var withText = MarkdownLite.Parse("```\nvar x = 1;");
+        var codeBlock = Assert.Single(withText.Blocks);
+        Assert.Equal(MdBlockKind.Code, codeBlock.Kind);
+        Assert.Equal("var x = 1;", codeBlock.Text);
+
+        // 混合文档：块结构不随空围栏位置漂移，行号单调不减
+        var mixed = MarkdownLite.Parse("# 标题\n```\n```\n正文\n```\ncode\n```");
+        Assert.Equal(MdBlockKind.Heading, mixed.Blocks[0].Kind);
+        Assert.Equal(MdBlockKind.Code, mixed.Blocks[1].Kind);
+        Assert.Equal("", mixed.Blocks[1].Text);
+        Assert.Equal(MdBlockKind.Paragraph, mixed.Blocks[2].Kind);
+        Assert.Equal(MdBlockKind.Code, mixed.Blocks[3].Kind);
+        Assert.Equal("code", mixed.Blocks[3].Text);
+        for (int i = 1; i < mixed.Blocks.Count; i++)
+            Assert.True(mixed.Blocks[i].StartLine >= mixed.Blocks[i - 1].StartLine, $"block {i} line not monotonic");
+    }
 }
