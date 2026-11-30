@@ -333,4 +333,63 @@ public class Fix1130MdViewTests
                 .SetValue(null, false);
         }
     }
+
+    // ---------- 修复项 4：OpenExternalAsync 把「视图忙」折叠成用户取消，IPC 批量打开队列被静默清空 ----------
+
+    [Fact]
+    public void OpenExternalFiles_ViewBusy_KeepsQueue_AndOpensWhenBusyEnds()
+    {
+        using var sb = new SandboxScope();
+        var first = sb.PathInData("a.md");
+        var second = sb.PathInData("b.md");
+        File.WriteAllText(first, "FILE-A", MdFileIo.Utf8NoBom);
+        File.WriteAllText(second, "FILE-B", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var prevMain = Application.Current.MainWindow;
+            var win = new MainWindow
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+            };
+            Application.Current.MainWindow = win;
+            win.Show();
+            WpfStaHost.Pump();
+            var md = (MdToolView)InvokeNonPublic(win, "EnsureMdView")!;
+            try
+            {
+                var editor = (TextBox)md.FindName("Editor")!;
+                // 模拟「打开」文件对话框 / 未保存确认框期间：视图持有 _fileActionBusy
+                SetField(md, "_fileActionBusy", true);
+
+                win.OpenExternalFiles([first, second]);
+                WpfStaHost.Pump();
+                // 视图忙不是用户取消：不出队、不清队列、不丢文件
+                Assert.Collection(GetField<Queue<string>>(win, "_openFileQueue"),
+                    q => Assert.Equal(first, q),
+                    q => Assert.Equal(second, q));
+                Assert.Equal("", editor.Text);
+
+                // 对话框关闭、视图空闲后：两份文件依次打开，最后一份留在界面上
+                SetField(md, "_fileActionBusy", false);
+                WaitFor(() => GetField<string?>(md, "_file") == second);
+                Assert.Equal("FILE-B", editor.Text);
+                Assert.Empty(GetField<Queue<string>>(win, "_openFileQueue"));
+            }
+            finally
+            {
+                while (ThemeDialog.TryHandleEscape()) { }
+                SetField(win, "_forceExit", true);
+                SetField(win, "_mdCloseConfirmed", true);
+                InvokeNonPublic(md, "SetDirty", false);
+                Application.Current.MainWindow = prevMain;
+                if (win.IsLoaded) win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
 }

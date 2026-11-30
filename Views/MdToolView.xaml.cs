@@ -329,11 +329,17 @@ public partial class MdToolView : UserControl
             RenderPreviewFull();
     }
 
+    /// <summary>视图正被其它文件操作占用（打开 / 另存为对话框、未保存确认、拖拽、清理图片等）</summary>
+    public bool IsFileActionBusy => _fileActionBusy;
+
     /// <summary>外部打开（双击 / 打开方式 / 拖入）：加载后进入阅读（预览）模式</summary>
-    /// <summary>返回 false 表示用户取消了未保存确认，调用方应停止这一批后续文件。</summary>
+    /// <summary>
+    /// 返回值语义：false 仅表示用户在未保存确认里点了取消，调用方应停止这一批后续文件；
+    /// true 表示可以继续下一份——包括本份因视图忙而跳过、或打开过程出错（已弹提示、已记日志）的情况，都不中断整批。
+    /// </summary>
     public async Task<bool> OpenExternalAsync(string path)
     {
-        if (_fileActionBusy) return false;
+        if (_fileActionBusy) return true;
         _fileActionBusy = true;
         _openingExternal = true;
         try
@@ -347,6 +353,7 @@ public partial class MdToolView : UserControl
         catch (Exception ex)
         {
             AppLog.Error("MdOpenExternal", ex, path);
+            _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.F("Md.OpenFailedFmt", path));
             return true;
         }
         finally
