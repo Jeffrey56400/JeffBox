@@ -119,6 +119,12 @@ public static partial class MarkdownLite
     static ControlTemplate? _codeScrollTemplate;
 
     /// <summary>
+    /// 已完成任务勾选符号（✓）的 Tag 标记：它是独立的 TextBlock 但不计入 GetBlockPlainText 的纯文本口径，
+    /// 预览搜索高亮（MdPreviewSelection.HighlightBlockRange）据此跳过它，避免命中偏移整体左移错位。
+    /// </summary>
+    public const string TaskCheckGlyphTag = "MdTaskCheckGlyph";
+
+    /// <summary>
     /// 附加属性：预览宿主列表设置的链接基目录（当前文档所在目录，如 MdToolView 在 PreviewList 上设置）。
     /// 相对链接仅在该目录下组合出的绝对路径是已存在的普通文件时才会成为可点击链接；
     /// 未设置时相对链接一律降级为纯文本（不交给 ShellExecute 按 PATH/进程 CWD 解析）。
@@ -878,6 +884,8 @@ public static partial class MarkdownLite
                 FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
+                // \u6807\u8bb0\u4e3a\u52fe\u9009\u7b26\u53f7\uff1a\u4e0d\u8ba1\u5165\u7eaf\u6587\u672c\u53e3\u5f84\uff0c\u641c\u7d22\u9ad8\u4eae\u5b9a\u4f4d\u65f6\u8df3\u8fc7
+                Tag = TaskCheckGlyphTag,
             };
             check.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
             box.Child = check;

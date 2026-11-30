@@ -394,4 +394,128 @@ public class Fix1130MdEngineTests
             Assert.True(pOver == null || pOver.CompareTo(tb.ContentEnd) == 0);
         });
     }
+
+    // ---------- 修复项 7：搜索高亮口径与渲染一致（勾选符号 / Image 块） ----------
+
+    [Fact]
+    public void Preview_Highlight_DoneTaskOffsetSkipsGlyph_AndImageBlockDegrades()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("task.md");
+        // 块序：[0]=已完成任务（含 ✓）、[1]=未完成任务、[2]=缺失图片
+        File.WriteAllText(path, "- [x] 完成接口文档\n- [ ] 待办事项\n![截图](missing123.png)", MdFileIo.Utf8NoBom);
+
+        WpfStaHost.Run(() =>
+        {
+            var view = new MdToolView();
+            var win = new Window { Width = 900, Height = 650, Content = view, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Opacity = 0 };
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                InvokeNonPublic(view, "LoadFile", path, null);
+                InvokeNonPublic(view, "EnterPreviewMode");
+                WpfStaHost.Pump();
+
+                var sel = GetField<MdPreviewSelection>(view, "_selection");
+                var previewList = (ItemsControl)view.FindName("PreviewList")!;
+
+                // 已完成任务块内搜「接口」（纯文本口径偏移 2）：高亮必须落在「接口」上，
+                // 不能被独立 TextBlock 的 ✓（长度 1）左移 2 个偏移
+                var container0 = (FrameworkElement)previewList.ItemContainerGenerator.ContainerFromIndex(0)!;
+                var rect = sel.HighlightBlockRange(container0, 2, 2);
+                Assert.NotNull(rect);
+                var findTb = GetField<TextBlock>(sel, "_findTb");
+                Assert.NotNull(findTb);
+                Assert.Contains("完成接口文档", GetText(findTb));
+                Assert.DoesNotContain("✓", GetText(findTb));
+                var start = (int)GetField<int>(sel, "_findStart");
+                var len = (int)GetField<int>(sel, "_findLength");
+                Assert.Equal(2, start);
+                Assert.Equal(2, len);
+                var gp = typeof(MdPreviewSelection).GetMethod("GetPointersByOffset",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.NotNull(gp);
+                var tuple = gp!.Invoke(null, new object?[] { findTb, start, len })!;
+                var p0 = (TextPointer)tuple.GetType().GetField("Item1")!.GetValue(tuple)!;
+                var p1 = (TextPointer)tuple.GetType().GetField("Item2")!.GetValue(tuple)!;
+                Assert.Equal("接口", new TextRange(p0, p1).Text);
+
+                // Image 块：纯文本口径是图片名，与渲染内容完全对不上 → 返回 null 走整块滚入视图降级
+                var container2 = (FrameworkElement)previewList.ItemContainerGenerator.ContainerFromIndex(2)!;
+                Assert.NotNull(container2);
+                var rectImg = sel.HighlightBlockRange(container2, 9, 1);
+                Assert.Null(rectImg);
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void RenderedTextBlocks_Match_GetBlockPlainText_AcrossBlockKinds()
+    {
+        var md = "- [x] 已完成任务\n- [ ] 未完成任务\n| 列A | 列B |\n| --- | --- |\n| a1 | b1 |\n> 引用内容\n- 列表项\n1. 有序列表\n[^1]: 脚注正文\n普通段落";
+        WpfStaHost.Run(() =>
+        {
+            Theme.EnsureRegistered();
+            Theme.Apply(Theme.Light);
+            var host = new StackPanel();
+            MarkdownLite.Render(host, md, _ => null);
+            var doc = MarkdownLite.Parse(md);
+            Assert.Equal(doc.Blocks.Count, host.Children.Count);
+
+            for (int i = 0; i < doc.Blocks.Count; i++)
+            {
+                var block = doc.Blocks[i];
+                var tbs = new List<TextBlock>();
+                CollectAllTextBlocks(host.Children[i], tbs);
+                // 勾选符号不参与纯文本口径（与 MarkdownLite.TaskCheckGlyphTag 保持一致；用字面量锁定契约）
+                var renderedSb = new StringBuilder();
+                for (int j = 0; j < tbs.Count; j++)
+                {
+                    if (Equals(tbs[j].Tag, "MdTaskCheckGlyph")) continue;
+                    if (renderedSb.Length > 0)
+                        renderedSb.Append(AreInSameTableRow(tbs[j - 1], tbs[j]) ? '\t' : '\n');
+                    renderedSb.Append(GetText(tbs[j]));
+                }
+                var rendered = renderedSb.ToString();
+                var plain = MarkdownLite.GetBlockPlainText(block);
+
+                if (block.Kind == MdBlockKind.Footnote)
+                {
+                    // 脚注：标签与正文之间的分隔（渲染为换行、口径为空格）长度一致
+                    Assert.True(plain.Length == rendered.Length,
+                        $"footnote len mismatch: plain={plain.Length} rendered={rendered.Length}");
+                }
+                else
+                {
+                    Assert.Equal(plain, rendered);
+                }
+            }
+        });
+    }
+
+    static void CollectAllTextBlocks(DependencyObject root, List<TextBlock> result)
+    {
+        if (root is TextBlock tb)
+        {
+            result.Add(tb);
+            return;
+        }
+        int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+            CollectAllTextBlocks(System.Windows.Media.VisualTreeHelper.GetChild(root, i), result);
+    }
+
+    static bool AreInSameTableRow(TextBlock a, TextBlock b)
+    {
+        if (a.Parent is Border ba && b.Parent is Border bb &&
+            ba.Parent is Grid ga && ReferenceEquals(ga, bb.Parent))
+            return System.Windows.Controls.Grid.GetRow(ba) == System.Windows.Controls.Grid.GetRow(bb);
+        return false;
+    }
 }

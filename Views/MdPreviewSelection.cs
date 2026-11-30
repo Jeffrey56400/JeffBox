@@ -183,6 +183,10 @@ public sealed class MdPreviewSelection
 
     public Rect? HighlightBlockRange(FrameworkElement blockElement, int charOffset, int length)
     {
+        // Image 块的纯文本口径（图片名）与渲染内容（成品图无文本 / 缺图占位文案）完全对不上，
+        // 任何偏移定位都必然错位：直接返回 null，调用方降级为整块滚入视图
+        if (blockElement.DataContext is MdBlock { Kind: MdBlockKind.Image }) return null;
+
         RefreshVisualTree();
         if (_panel == null) return null;
         var targets = new List<TextBlock>();
@@ -190,6 +194,9 @@ public sealed class MdPreviewSelection
         int remaining = charOffset;
         foreach (var tb in targets)
         {
+            // 已完成任务的勾选符号（✓）是独立 TextBlock，但 GetBlockPlainText 口径不含它：
+            // 跳过且不消费偏移，否则命中偏移整体左移、高亮画在错误的字符上
+            if (Equals(tb.Tag, MarkdownLite.TaskCheckGlyphTag)) continue;
             var plainLen = GetPlainTextLength(tb);
             if (remaining < plainLen)
             {
