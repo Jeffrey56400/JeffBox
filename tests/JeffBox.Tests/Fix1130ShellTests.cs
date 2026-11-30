@@ -2,8 +2,13 @@ using System.IO;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using TodoApp;
 using TodoApp.Services;
+using TodoApp.Views;
+using Application = System.Windows.Application;
 
 namespace JeffBox.Tests;
 
@@ -163,5 +168,154 @@ public class Fix1130ShellTests
             App.ShowSystemMessageBoxForTests = null;
             Loc.Init(prevLang);
         }
+    }
+
+    // ---------- 修复项 3：热键采集框在 LL 钩子被系统摘除后的健壮性 ----------
+
+    static Window CreateHotkeyHostWindow(out StackPanel host)
+    {
+        var win = new Window { Width = 620, Height = 200, ShowActivated = false };
+        host = new StackPanel();
+        win.Content = host;
+        Application.Current.MainWindow = win;
+        win.Show();
+        WpfStaHost.Pump();
+        return win;
+    }
+
+    static (bool Handled, KeyEventArgs Args) RaiseKey(Border box, Key key, RoutedEvent? routed = null)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromDependencyObject(box), 0, key)
+        {
+            RoutedEvent = routed ?? Keyboard.PreviewKeyDownEvent,
+        };
+        box.RaiseEvent(args);
+        return (args.Handled, args);
+    }
+
+    static (FieldInfo Hook, FieldInfo Pressed, MethodInfo Install) HotkeyBoxReflections() =>
+    (
+        typeof(HotkeyBox).GetField("_llHook", BindingFlags.NonPublic | BindingFlags.Instance)!,
+        typeof(HotkeyBox).GetField("_pressedVks", BindingFlags.NonPublic | BindingFlags.Instance)!,
+        typeof(HotkeyBox).GetMethod("InstallHook", BindingFlags.NonPublic | BindingFlags.Instance)!
+    );
+
+    [Fact]
+    public void HotkeyBox_EscExitsCapture_EvenWhenHookWasSilentlyRemoved()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateHotkeyHostWindow(out var host);
+            var hb = new HotkeyBox();
+            try
+            {
+                host.Children.Add(hb);
+                WpfStaHost.Pump();
+                var box = (Border)hb.FindName("Box")!;
+                Assert.True(box.Focus());
+                WpfStaHost.Pump();
+                Assert.True(box.IsKeyboardFocused);
+
+                // 模拟钩子被系统因回调超时静默摘除：句柄仍非零，但钩子已不存在
+                var (hookField, _, _) = HotkeyBoxReflections();
+                hookField.SetValue(hb, (IntPtr)0x515);
+
+                var (handled, _) = RaiseKey(box, Key.Escape);
+                WpfStaHost.Pump();
+
+                Assert.True(handled);
+                Assert.False(box.IsKeyboardFocused,
+                    "钩子失效后 Esc 也必须能退出采集（修复前被句柄非零的提前 return 挡住）");
+            }
+            finally
+            {
+                host.Children.Remove(hb);
+                WpfStaHost.Pump();
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void HotkeyBox_FallbackCapturesWhenHookDead_AndSkipsWhenHookSawTheKey()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateHotkeyHostWindow(out var host);
+            var hb = new HotkeyBox();
+            var (hookField, pressedField, installHook) = HotkeyBoxReflections();
+            try
+            {
+                host.Children.Add(hb);
+                WpfStaHost.Pump();
+                var box = (Border)hb.FindName("Box")!;
+                Assert.True(box.Focus());
+                WpfStaHost.Pump();
+
+                installHook.Invoke(hb, null);
+                Assert.NotEqual(IntPtr.Zero, (IntPtr)hookField.GetValue(hb)!);
+                var comboText = (TextBlock)hb.FindName("ComboText")!;
+                Assert.NotEqual("T", comboText.Text);
+
+                // 钩子健在且已处理过本键（普通放行的组合，键码在 _pressedVks 中）→ 兜底不得重复录入
+                var pressed = (HashSet<int>)pressedField.GetValue(hb)!;
+                pressed.Add(0x54); // VK_T
+                RaiseKey(box, Key.T);
+                WpfStaHost.Pump();
+                Assert.NotEqual("T", comboText.Text);
+
+                // WPF 收到键起后清掉键码（钩子随后死亡也绝不残留旧键码）
+                RaiseKey(box, Key.T, routed: Keyboard.PreviewKeyUpEvent);
+                WpfStaHost.Pump();
+                Assert.DoesNotContain(0x54, pressed);
+
+                // 钩子已失效（收不到按键、句柄仍非零）→ 兜底采集必须生效
+                RaiseKey(box, Key.T);
+                WpfStaHost.Pump();
+                Assert.Equal("T", comboText.Text);
+            }
+            finally
+            {
+                host.Children.Remove(hb);
+                WpfStaHost.Pump();
+                Assert.Equal(IntPtr.Zero, (IntPtr)hookField.GetValue(hb)!);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void HotkeyBox_InstallHookClearsStaleHandleBeforeReinstall()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateHotkeyHostWindow(out var host);
+            var hb = new HotkeyBox();
+            try
+            {
+                host.Children.Add(hb);
+                WpfStaHost.Pump();
+
+                var (hookField, _, installHook) = HotkeyBoxReflections();
+                installHook.Invoke(hb, null);
+                var firstHandle = (IntPtr)hookField.GetValue(hb)!;
+                Assert.NotEqual(IntPtr.Zero, firstHandle);
+
+                installHook.Invoke(hb, null); // 重装钩子
+                Assert.NotEqual(IntPtr.Zero, (IntPtr)hookField.GetValue(hb)!);
+                // 旧句柄必须已被卸载：再次 Unhook 应失败（修复前第二次 InstallHook 直接 return，旧句柄仍挂着）
+                Assert.False(Native.UnhookWindowsHookEx(firstHandle),
+                    "重装前必须先卸掉旧钩子句柄");
+            }
+            finally
+            {
+                host.Children.Remove(hb);
+                WpfStaHost.Pump();
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
     }
 }

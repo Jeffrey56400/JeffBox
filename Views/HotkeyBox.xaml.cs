@@ -49,6 +49,7 @@ public partial class HotkeyBox : UserControl
         InitializeComponent();
         _responderTimer.Tick += (_, _) => CheckResponder();
         Unloaded += (_, _) => ForceStopCapture();
+        Box.PreviewKeyUp += Box_PreviewKeyUp;
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is false) ForceStopCapture();
@@ -145,15 +146,26 @@ public partial class HotkeyBox : UserControl
         SetHotkey(Hotkey, _lastRegistered);
     }
 
-    // 无钩子时的兜底（正常场景 LL 钩子先处理）
+    // 兜底采集：LL 钩子可能被系统因回调超时静默摘除（句柄不会清零），此时这里是唯一采集路径。
+    // 钩子健在时它已先处理过本键（键码在 _pressedVks 中），跳过以免重复录入
     void Box_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         e.Handled = true;
-        if (_llHook != IntPtr.Zero || e.IsRepeat) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key == Key.Escape) { ExitCapture(); return; }
-        if (IsModifier(key)) return;
+        // Esc 永远放行给退出捕获：钩子失效时不能连退出都做不到
+        if (!e.IsRepeat && key == Key.Escape) { ExitCapture(); return; }
+        if (e.IsRepeat || IsModifier(key)) return;
+        var vk = KeyInterop.VirtualKeyFromKey(key);
+        if (_llHook != IntPtr.Zero && _pressedVks.Contains(vk)) return;
         ApplyCaptured(HotkeyInfo.Format(Keyboard.Modifiers, key), 0);
+    }
+
+    // WPF 收到键起也清掉键码：钩子被系统摘除后收不到 KEYUP，
+    // 残留的键码会让兜底误判"钩子已处理过本键"而放弃采集
+    void Box_PreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        _pressedVks.Remove(KeyInterop.VirtualKeyFromKey(key));
     }
 
     static bool IsModifier(Key k) =>
@@ -181,7 +193,14 @@ public partial class HotkeyBox : UserControl
 
     void InstallHook()
     {
-        if (_llHook != IntPtr.Zero) return;
+        // 重装前先卸掉旧句柄：钩子可能已被系统静默摘除但句柄仍非零，
+        // 沿用旧句柄会让采集在本次聚焦内永久失效
+        if (_llHook != IntPtr.Zero)
+        {
+            Native.UnhookWindowsHookEx(_llHook);
+            _llHook = IntPtr.Zero;
+            _llProc = null;
+        }
         _captureGen++;
         _pressedVks.Clear();
         _swallowedVks.Clear();
