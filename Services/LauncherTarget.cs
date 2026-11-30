@@ -98,8 +98,11 @@ public static class LauncherTarget
         // 排除 host:port 形式误判（如 localhost:8080）
         if (uri.Scheme.Equals("localhost", StringComparison.OrdinalIgnoreCase))
             return false;
+        // 纯数字载荷只有在 scheme 部分形如主机名（含点）时才按 host:port 误判排除；
+        // tel:10086 / itms:123456 这类纯数字载荷的协议要允许保存
         var afterColon = text[(colon + 1)..];
-        if (afterColon.Length > 0 && int.TryParse(afterColon, out _))
+        if (afterColon.Length > 0 && int.TryParse(afterColon, out _) &&
+            (schemePart.Contains('.') || schemePart.Equals("localhost", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         return true;

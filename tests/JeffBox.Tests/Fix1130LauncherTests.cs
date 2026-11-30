@@ -357,4 +357,59 @@ public class Fix1130LauncherTests
             return Task.CompletedTask;
         });
     }
+
+    // ---------- 修复项 4：纯数字载荷的自定义协议目标被判 Invalid ----------
+
+    [Theory]
+    [InlineData("tel:10086")]
+    [InlineData("itms:123456")]
+    public void LauncherTarget_NumericPayloadProtocol_ClassifiesAsProtocol(string target)
+    {
+        Assert.Equal(LaunchTargetKind.Protocol, LauncherTarget.Classify(target, out _, out _));
+    }
+
+    [Theory]
+    [InlineData("localhost:8080")]
+    [InlineData("example.com:8080")]
+    public void LauncherTarget_HostPortForm_StillInvalid(string target)
+    {
+        Assert.Equal(LaunchTargetKind.Invalid, LauncherTarget.Classify(target, out _, out _));
+    }
+
+    [Fact]
+    public async Task LaunchToolView_SaveNumericPayloadProtocol_Succeeds()
+    {
+        using var scope = new LauncherUiScope();
+
+        await RunOnWpfStaAsync(async () =>
+        {
+            var view = new LaunchToolView();
+            var win = CreateHostWindow(view);
+            try
+            {
+                var addBtn = FindControl<Button>(view, "AddBtn");
+                var pathBox = FindControl<TextBox>(view, "PathBox");
+                var tiles = FindControl<System.Windows.Controls.ListBox>(view, "Tiles");
+
+                addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                pathBox.Text = "tel:10086";
+
+                // 若被判 Invalid 会弹「目标无效」并停留编辑态；先探测弹窗避免无限等待
+                var saveTask = view.SaveEditAsync();
+                Assert.False(TryPumpDialog(rounds: 20), "tel:10086 不应被判为无效目标而弹出提示");
+                Assert.True(await saveTask);
+                WpfStaHost.Pump();
+                Assert.Single(tiles.Items);
+                Assert.Equal("tel:10086", ((LaunchToolView.TileVm)tiles.Items[0]).Item.Path);
+
+                LauncherStorage.Flush();
+                Assert.Equal("tel:10086", LauncherStorage.Load().Categories[0].Items[0].Path);
+            }
+            finally
+            {
+                CloseHostWindow(win);
+            }
+        });
+    }
 }
