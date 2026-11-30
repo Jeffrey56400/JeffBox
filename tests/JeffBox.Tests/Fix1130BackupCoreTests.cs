@@ -97,6 +97,77 @@ public class Fix1130BackupCoreTests
         }
     }
 
+    // ---------- 修复项 3：条目名归一化口径统一 ----------
+
+    [Theory]
+    [InlineData("settings.json.", "GARBAGE")] // 尾随点：绕过根层 JSON 校验，落盘仍覆盖 settings.json
+    [InlineData(" todos.json", "[{\"Text\":\"x\"}]")] // 前导空白：归一化后与字面不一致
+    [InlineData("todos.json ", "{}")] // 尾随空白：Windows 会剥掉，校验却按原名放行
+    [InlineData("x/../settings.json", "{\"a\":1}")] // 非越界的中间上级目录段
+    [InlineData("a//b.json", "[]")] // 空路径段
+    public void ValidateBackup_RejectsEntryNamesInconsistentWithLiteral(string trickyName, string payload)
+    {
+        using var sb = new SandboxScope();
+        TodoStorage.Save([new TodoItem { Text = "Keep" }]);
+        File.WriteAllText(sb.PathInData("settings.json"), "Local");
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-tricky-entry-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+                WriteEntry(z, trickyName, payload);
+            }
+
+            var check = DataBackup.ValidateBackup(zipPath);
+            Assert.False(check.IsValid);
+            Assert.Equal(trickyName, check.InvalidEntry);
+            Assert.Throws<InvalidDataException>(() => DataBackup.Restore(zipPath));
+
+            // 本地数据未被任何一步改动，也不留暂存目录残留
+            Assert.Equal("Local", File.ReadAllText(sb.PathInData("settings.json")));
+            Assert.Equal("Keep", TodoStorage.Load()[0].Text);
+            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
+    public void ValidateBackup_AcceptsCleanEntryNames_AndRestoreMirrorsNormalizedPaths()
+    {
+        using var sb = new SandboxScope();
+
+        var zipPath = Path.Combine(Path.GetTempPath(), "jb-clean-entry-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(z, "todos.json", "[]");
+                WriteEntry(z, "tools.json", """{ "Categories": [] }""");
+                WriteEntry(z, "attachments/sub/pic.png", "png");
+                WriteEntry(z, "md-drafts\\draft.json", "{}"); // 反斜杠分隔与正斜杠同义
+                _ = z.CreateEntry("empty-dir/"); // 目录条目仍合法
+            }
+
+            Assert.True(DataBackup.ValidateBackup(zipPath).IsValid);
+            DataBackup.Restore(zipPath);
+
+            Assert.True(File.Exists(sb.PathInData("todos.json")));
+            Assert.True(File.Exists(sb.PathInData("tools.json")));
+            Assert.True(File.Exists(sb.PathInData("attachments/sub/pic.png")));
+            Assert.True(File.Exists(sb.PathInData("md-drafts/draft.json")));
+            Assert.True(Directory.Exists(sb.PathInData("empty-dir")));
+        }
+        finally
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+        }
+    }
+
     // ---------- 测试辅助 ----------
 
     /// <summary>递归快照数据目录：相对路径 -> 文本内容，用于前后一致性比较</summary>

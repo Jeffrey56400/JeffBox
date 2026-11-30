@@ -170,19 +170,29 @@ public static class DataBackup
 
             foreach (var entry in zip.Entries)
             {
-                var norm = entry.FullName.Replace('\\', '/');
-                if (string.IsNullOrEmpty(norm)) continue;
+                var raw = entry.FullName.Replace('\\', '/');
+                if (string.IsNullOrEmpty(raw)) continue;
 
                 // 防 Zip Slip：拒绝绝对路径或越界相对路径
-                if (norm.StartsWith("/") || Path.IsPathRooted(norm))
+                if (raw.StartsWith("/") || Path.IsPathRooted(raw))
                     return new BackupValidationResult(false, $"Unsafe archive entry path: {entry.FullName}", entry.FullName);
 
-                var resolved = Path.GetFullPath(Path.Combine(probeRoot, norm));
+                var resolved = Path.GetFullPath(Path.Combine(probeRoot, raw));
                 if (!resolved.StartsWith(probeRoot, StringComparison.OrdinalIgnoreCase))
                     return new BackupValidationResult(false, $"Unsafe archive entry traversal: {entry.FullName}", entry.FullName);
 
+                // 统一条目名口径：拒绝归一化后与字面不一致的条目（首尾空白、空路径段、
+                // 段以点或空白结尾、中间上级目录段）。Windows 落盘会剥掉尾随的点和空白，
+                // 不拒绝的话「校验看到的路径」与「keep/解压落盘的路径」会不一致，可绕过核心文件校验与保护。
+                var nameError = GetUnsafeEntryNameError(raw);
+                if (nameError != null)
+                    return new BackupValidationResult(false, nameError, entry.FullName);
+
                 // 目录条目跳过内容检查
-                if (norm.EndsWith("/")) continue;
+                if (raw.EndsWith("/")) continue;
+
+                // 与保留集合/保护判定同口径的归一化结果（含反斜杠转斜杠、去首尾空白与斜杠）
+                var norm = NormalizeArchivePath(entry.FullName);
 
                 // 仅校验根层配置文件（不包含子目录中可能的用户文件）
                 if (norm.Contains('/')) continue;
@@ -226,6 +236,32 @@ public static class DataBackup
             AppLog.Error("DataBackup.ValidateBackup", ex, $"Unexpected error validating {zipPath}");
             return new BackupValidationResult(false, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 条目名统一口径检查：字面名必须与归一化结果语义一致。
+    /// 首尾空白、空路径段、以点或空白结尾的段、中间上级目录段都会让「校验时看到的路径」
+    /// 与「解压实际落盘的路径」不一致（Windows 会剥掉尾随的点和空白），返回错误信息；合法时返回 null。
+    /// </summary>
+    static string? GetUnsafeEntryNameError(string raw)
+    {
+        // 目录条目允许以单个斜杠结尾，先去掉再分段检查
+        var probe = raw.EndsWith('/') ? raw[..^1] : raw;
+        if (probe.Length == 0) return null;
+
+        if (probe != probe.Trim())
+            return $"Unsafe archive entry name (leading/trailing whitespace): {raw}";
+
+        foreach (var seg in probe.Split('/'))
+        {
+            if (seg.Length == 0)
+                return $"Unsafe archive entry name (empty path segment): {raw}";
+            if (seg == "..")
+                return $"Unsafe archive entry name (parent directory segment): {raw}";
+            if (seg != seg.Trim() || seg.EndsWith('.'))
+                return $"Unsafe archive entry name (segment ends with dot or whitespace): {raw}";
+        }
+        return null;
     }
 
     static string ReadEntryText(ZipArchiveEntry entry)
