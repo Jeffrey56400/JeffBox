@@ -52,13 +52,15 @@ public partial class App : System.Windows.Application
         bool StartMinimized,
         bool Unregister,
         int WaitPid,
-        IReadOnlyList<string> OpenFiles);
+        IReadOnlyList<string> OpenFiles,
+        bool Quit = false);
 
     internal static StartupOptions ParseStartupArgs(string[] args, Func<string, bool>? fileExists = null)
     {
         var exists = fileExists ?? File.Exists;
         bool startMinimized = false;
         bool unregister = false;
+        bool quit = false;
         int waitPid = 0;
         var files = new List<string>();
 
@@ -73,6 +75,11 @@ public partial class App : System.Windows.Application
             if (a.Equals("--unregister", StringComparison.OrdinalIgnoreCase))
             {
                 unregister = true;
+                continue;
+            }
+            if (a.Equals("--quit", StringComparison.OrdinalIgnoreCase))
+            {
+                quit = true;
                 continue;
             }
             if (a.Equals("--wait-pid", StringComparison.OrdinalIgnoreCase))
@@ -90,7 +97,43 @@ public partial class App : System.Windows.Application
                 files.Add(Path.GetFullPath(a));
         }
 
-        return new StartupOptions(startMinimized, unregister, waitPid, files);
+        return new StartupOptions(startMinimized, unregister, waitPid, files, quit);
+    }
+
+    /// <summary>
+    /// 若已有单实例持有互斥体则向其发送 QUIT 并等待其优雅退出释放互斥体；无实例运行时直接返回 false。
+    /// </summary>
+    internal static bool QuitRunningInstanceIfPresent(string mutexName, string sandboxSuffix, int waitExitMs = 5000)
+    {
+        using var probe = new Mutex(true, mutexName, out bool createdNew);
+        if (createdNew)
+        {
+            try { probe.ReleaseMutex(); } catch { }
+            return false;
+        }
+
+        var sent = Services.SingleInstanceIpc.SendQuitToRunningInstance(sandboxSuffix);
+        if (sent && waitExitMs > 0)
+        {
+            bool acquired = false;
+            try
+            {
+                acquired = probe.WaitOne(waitExitMs);
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+            catch { }
+            finally
+            {
+                if (acquired)
+                {
+                    try { probe.ReleaseMutex(); } catch { }
+                }
+            }
+        }
+        return sent;
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -102,6 +145,16 @@ public partial class App : System.Windows.Application
         }
 
         var opts = ParseStartupArgs(e.Args);
+        if (opts.Quit)
+        {
+            try { QuitRunningInstanceIfPresent(MutexName, SandboxSuffix); }
+            catch (Exception ex) { LogCrash("Quit", ex); }
+            if (!opts.Unregister)
+            {
+                Shutdown(0);
+                return;
+            }
+        }
         if (opts.Unregister)
         {
             try { Services.SystemIntegration.RemoveAllIntegration(); }
@@ -233,6 +286,22 @@ public partial class App : System.Windows.Application
                     win.OpenExternalFiles(files);
             });
         });
+        _ipcServer.QuitRequested += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    Services.TodoStorage.Flush();
+                    Services.LauncherStorage.Flush();
+                }
+                catch (Exception ex)
+                {
+                    LogCrash("QuitRequested", ex);
+                }
+                Shutdown(0);
+            });
+        };
 
         base.OnStartup(e);
 

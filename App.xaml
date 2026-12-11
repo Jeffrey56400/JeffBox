@@ -159,10 +159,12 @@
             </Setter>
         </Style>
 <Style x:Key="ChipBtn" TargetType="Button">
-            <Setter Property="Background" Value="{DynamicResource HoverBg}" />
+            <Setter Property="Background" Value="{DynamicResource ChipBg}" />
             <Setter Property="Foreground" Value="{DynamicResource Accent}" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Padding" Value="10,5" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
@@ -170,7 +172,8 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 CornerRadius="8" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                               TextElement.FontWeight="Medium" />
                         </Border>
                         <ControlTemplate.Triggers>

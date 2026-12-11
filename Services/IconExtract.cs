@@ -132,38 +132,45 @@ public static class IconExtract
         }
     }
 
+    static string NormalizeExtensionToken(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return ".bin";
+        var trimmed = ext.Trim();
+        return trimmed.StartsWith('.') ? trimmed : "." + trimmed;
+    }
+
+    static BitmapSource? ExtractShellIcon(string pszPath, uint attrs, uint extraFlags)
+    {
+        EnsureShellInitialized();
+        var info = new SHFILEINFO();
+        var res = SHGetFileInfo(pszPath, attrs, ref info,
+            (uint)Marshal.SizeOf<SHFILEINFO>(),
+            SHGFI_ICON | SHGFI_LARGEICON | extraFlags);
+        if (res == IntPtr.Zero || info.hIcon == IntPtr.Zero) return null;
+
+        try
+        {
+            var bs = Imaging.CreateBitmapSourceFromHIcon(info.hIcon,
+                Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            bs.Freeze(); // 跨线程/缓存安全
+            return bs;
+        }
+        finally
+        {
+            DestroyIcon(info.hIcon); // 任何路径都不泄漏 GDI 句柄
+        }
+    }
+
     /// <summary>取 32x32 图标；folder=true 时 path 为目录。文件不存在时回退为按扩展名的通用图标。</summary>
     public static BitmapSource? Get(string path, bool folder = false)
     {
         try
         {
-            EnsureShellInitialized();
-            var info = new SHFILEINFO();
-            var attrs = folder ? FILE_ATTRIBUTE_DIRECTORY : 0u;
-            var flags = SHGFI_ICON | SHGFI_LARGEICON | (folder ? SHGFI_USEFILEATTRIBUTES : 0u);
-            var res = SHGetFileInfo(path, attrs, ref info,
-                (uint)Marshal.SizeOf<SHFILEINFO>(), flags);
-            if ((res == IntPtr.Zero || info.hIcon == IntPtr.Zero) && !folder)
-            {
-                // 程序被移动/卸载：用扩展名对应的通用图标，避免磁贴空白
-                info = new SHFILEINFO();
-                res = SHGetFileInfo(path, 0u, ref info,
-                    (uint)Marshal.SizeOf<SHFILEINFO>(),
-                    SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
-            }
-            if (res == IntPtr.Zero || info.hIcon == IntPtr.Zero) return null;
+            if (folder)
+                return ExtractShellIcon(path, FILE_ATTRIBUTE_DIRECTORY, SHGFI_USEFILEATTRIBUTES);
 
-            try
-            {
-                var bs = Imaging.CreateBitmapSourceFromHIcon(info.hIcon,
-                    Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                bs.Freeze(); // 跨线程/缓存安全
-                return bs;
-            }
-            finally
-            {
-                DestroyIcon(info.hIcon); // 任何路径都不泄漏 GDI 句柄
-            }
+            return ExtractShellIcon(path, 0u, 0u)
+                   ?? ExtractShellIcon(NormalizeExtensionToken(Path.GetExtension(path)), 0u, SHGFI_USEFILEATTRIBUTES);
         }
         catch (Exception ex)
         {
@@ -172,9 +179,51 @@ public static class IconExtract
         }
     }
 
-    /// <summary>按扩展名取系统通用图标（不触碰目标磁盘/网络路径）</summary>
-    public static BitmapSource? GetByExtension(string ext) =>
-        Get(string.IsNullOrEmpty(ext) ? ".bin" : ext, folder: false);
+    /// <summary>按扩展名取系统通用图标（直接传 SHGFI_USEFILEATTRIBUTES，绝不触碰当前工作目录或网络路径）</summary>
+    public static BitmapSource? GetByExtension(string ext)
+    {
+        try
+        {
+            return ExtractShellIcon(NormalizeExtensionToken(ext), 0u, SHGFI_USEFILEATTRIBUTES);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("IconExtract.GetByExtension", $"Failed extracting extension icon for {ext}", ex);
+            return null;
+        }
+    }
+
+    static BitmapSource? GetByExtensionCached(string? ext)
+    {
+        var norm = NormalizeExtensionToken(ext).ToLowerInvariant();
+        var key = "ext:" + norm;
+        if (TryGetFromCache(key, out var cached)) return cached;
+        var icon = GetByExtension(norm);
+        if (icon != null) PutInCache(key, icon);
+        return icon;
+    }
+
+    static string NormalizeCustomIconPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        return Environment.ExpandEnvironmentVariables(LauncherTarget.UnwrapOuterQuotes(path.Trim()));
+    }
+
+    static long SafeGetLastWriteUtcTicks(string resolvedPath)
+    {
+        try { return File.GetLastWriteTimeUtc(resolvedPath).Ticks; }
+        catch { return 0; }
+    }
+
+    static string? BuildCustomCacheKey(string? rawPath, bool allowUncStat)
+    {
+        var resolved = NormalizeCustomIconPath(rawPath);
+        if (resolved.Length == 0) return null;
+        if (!allowUncStat && resolved.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+        var ticks = SafeGetLastWriteUtcTicks(resolved);
+        return $"custom:{resolved.ToLowerInvariant()}|{ticks}";
+    }
 
     /// <summary>
     /// 用户指定的自定义图标：png/jpg/bmp/webp 限 DecodePixelWidth=64 解码，
@@ -182,12 +231,14 @@ public static class IconExtract
     /// </summary>
     public static BitmapSource? GetCustom(string path)
     {
+        var resolved = NormalizeCustomIconPath(path);
+        if (resolved.Length == 0) return null;
         try
         {
-            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var ext = Path.GetExtension(resolved).ToLowerInvariant();
             if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp" or ".gif")
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var fs = new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var bi = new BitmapImage();
                 bi.BeginInit();
                 bi.CacheOption = BitmapCacheOption.OnLoad;
@@ -198,26 +249,29 @@ public static class IconExtract
                 return bi;
             }
             // .ico / .exe / .dll / 其他 → Shell 图标
-            return Get(path, folder: false);
+            return Get(resolved, folder: false);
         }
         catch (Exception ex)
         {
-            AppLog.Warn("IconExtract.GetCustom", $"Failed loading custom icon {path}", ex);
+            AppLog.Warn("IconExtract.GetCustom", $"Failed loading custom icon {resolved}", ex);
             return null;
         }
     }
 
     public static bool TryGetCustomCached(string path, out BitmapSource? icon)
     {
-        var key = "custom:" + path.ToLowerInvariant();
-        return TryGetFromCache(key, out icon);
+        icon = null;
+        var key = BuildCustomCacheKey(path, allowUncStat: false);
+        return key != null && TryGetFromCache(key, out icon);
     }
 
     public static BitmapSource? GetCustomCached(string path)
     {
-        var key = "custom:" + path.ToLowerInvariant();
+        var resolved = NormalizeCustomIconPath(path);
+        if (resolved.Length == 0) return null;
+        var key = BuildCustomCacheKey(resolved, allowUncStat: true)!;
         if (TryGetFromCache(key, out var cached)) return cached;
-        var icon = GetCustom(path);
+        var icon = GetCustom(resolved);
         if (icon != null) PutInCache(key, icon);
         return icon;
     }
@@ -237,24 +291,38 @@ public static class IconExtract
         return icon;
     }
 
-    static string TileCacheKey(string targetPath, string iconPath) =>
-        "tile:" + iconPath.Trim().ToLowerInvariant() + "|" + targetPath.Trim().ToLowerInvariant();
+    static string? BuildTileCacheKey(string targetPath, string iconPath, bool allowUncStat)
+    {
+        var normTarget = (targetPath ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(iconPath))
+            return "tile:|" + normTarget;
 
-    /// <summary>纯内存缓存查询（零磁盘/Shell IO，可在 UI 线程直接调用）</summary>
-    public static bool TryGetTileIconCached(string targetPath, string iconPath, out BitmapSource? icon) =>
-        TryGetFromCache(TileCacheKey(targetPath, iconPath), out icon);
+        var resolvedIcon = NormalizeCustomIconPath(iconPath);
+        if (!allowUncStat && resolvedIcon.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+        var ticks = SafeGetLastWriteUtcTicks(resolvedIcon);
+        return $"tile:{resolvedIcon.ToLowerInvariant()}@{ticks}|{normTarget}";
+    }
+
+    /// <summary>纯内存缓存查询（对无自定义图标零 IO，对本地自定义图标按修改时间命中，UNC 自定义图标交后台 STA）</summary>
+    public static bool TryGetTileIconCached(string targetPath, string iconPath, out BitmapSource? icon)
+    {
+        icon = null;
+        var key = BuildTileCacheKey(targetPath, iconPath, allowUncStat: false);
+        return key != null && TryGetFromCache(key, out icon);
+    }
 
     /// <summary>同步解析磁贴图标（包含 Directory.Exists/PATH/协议探测，请在后台 STA 线程调用）</summary>
     public static BitmapSource? GetTileIcon(string targetPath, string iconPath)
     {
-        var tileKey = TileCacheKey(targetPath, iconPath);
+        var tileKey = BuildTileCacheKey(targetPath, iconPath, allowUncStat: true)!;
         if (TryGetFromCache(tileKey, out var hit)) return hit;
 
         BitmapSource? icon = null;
 
         if (!string.IsNullOrWhiteSpace(iconPath))
         {
-            var expandedIcon = Environment.ExpandEnvironmentVariables(LauncherTarget.UnwrapOuterQuotes(iconPath.Trim()));
+            var expandedIcon = NormalizeCustomIconPath(iconPath);
             if (File.Exists(expandedIcon))
                 icon = GetCustomCached(expandedIcon);
         }
@@ -268,8 +336,8 @@ public static class IconExtract
                 LaunchTargetKind.File => GetCached(resolvedExec ?? normalized, folder: false),
                 LaunchTargetKind.PathCommand => resolvedExec != null
                     ? GetCached(resolvedExec, folder: false)
-                    : GetCached(".exe", folder: false),
-                LaunchTargetKind.WebUrl => GetCached(".url", folder: false),
+                    : GetByExtensionCached(".exe"),
+                LaunchTargetKind.WebUrl => GetByExtensionCached(".url"),
                 LaunchTargetKind.Protocol => ResolveProtocolIcon(normalized),
                 _ => ExtractFallbackForUnreachable(normalized),
             };
@@ -292,14 +360,15 @@ public static class IconExtract
                 if (icon != null) return icon;
             }
         }
-        return GetCached(".url", folder: false);
+        return GetByExtensionCached(".url");
     }
 
     static BitmapSource? ExtractFallbackForUnreachable(string path)
     {
         if (string.IsNullOrEmpty(path)) return null;
+        // 绝不将不可达的原始 UNC/离线路径传给不带 SHGFI_USEFILEATTRIBUTES 的调用，避免第 3 次 SMB 超时耗尽 STA 池
         var ext = Path.GetExtension(path);
-        return string.IsNullOrEmpty(ext) ? GetCached(path, folder: false) : GetCached(ext, folder: false);
+        return GetByExtensionCached(string.IsNullOrEmpty(ext) ? ".bin" : ext);
     }
 
     // ---------- 后台 STA 工作池：防止 UNC/离线盘卡住 UI 线程，且满足 SHGetFileInfo 的 STA 要求 ----------

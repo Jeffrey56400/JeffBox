@@ -10,8 +10,13 @@
     <RootNamespace>TodoApp</RootNamespace>
     <AssemblyName>JeffBox</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.2.0</Version>
     <Product>JeffBox</Product>
+    <Authors>Jeffrey56400</Authors>
+    <Company>Jeffrey56400</Company>
+    <Copyright>Copyright (c) 2026 Jeffrey56400</Copyright>
+    <Description>JeffBox — Lightweight native Windows desktop toolbox (Todo, Markdown Notes &amp; Quick Launcher)</Description>
     <SatelliteResourceLanguages>en;zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
 

@@ -44,8 +44,10 @@ public class LauncherData
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    // 与 Todo/AppSettings 两个上下文保持一致：camelCase 的 tools.json（手工编辑或版本回滚）不得静默清空数据
-    PropertyNameCaseInsensitive = true)]
+    // 与 Todo/AppSettings 两个上下文保持一致：camelCase、注释与尾随逗号的 tools.json 不得静默清空或误判损坏
+    PropertyNameCaseInsensitive = true,
+    AllowTrailingCommas = true,
+    ReadCommentHandling = JsonCommentHandling.Skip)]
 [JsonSerializable(typeof(LauncherData))]
 [JsonSerializable(typeof(List<LaunchItem>))]
 internal partial class LauncherJsonContext : JsonSerializerContext { }
@@ -62,8 +64,22 @@ public static class LauncherStorage
     static string FilePath =>
         System.IO.Path.Combine(AppPaths.DataDir, "tools.json");
 
+    static int _lastLoadFailed;
+    static int _suppressSaveForRestore;
+
     /// <summary>是否处于「上次加载失败」状态：为 true 时进入只读保护，绝不覆盖磁盘损坏文件</summary>
-    public static bool LastLoadFailed { get; private set; }
+    public static bool LastLoadFailed
+    {
+        get => Volatile.Read(ref _lastLoadFailed) != 0;
+        private set => Volatile.Write(ref _lastLoadFailed, value ? 1 : 0);
+    }
+
+    /// <summary>备份恢复期间抑制旧内存数据写回磁盘，防止覆盖刚恢复的 tools.json</summary>
+    public static bool SuppressSaveForRestore
+    {
+        get => Volatile.Read(ref _suppressSaveForRestore) != 0;
+        set => Volatile.Write(ref _suppressSaveForRestore, value ? 1 : 0);
+    }
 
     static long _lastSaveFailedNotifyTickMs;
 
@@ -203,8 +219,14 @@ public static class LauncherStorage
             if (trimmed.Length == 0)
                 throw new JsonException("tools.json is empty");
 
-            // 旧版格式：平铺数组 [ {Name,Path}, ... ] → 迁移进默认分类
-            if (trimmed.StartsWith('['))
+            using var doc = JsonDocument.Parse(raw, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+
+            // 旧版格式：平铺数组 [ {Name,Path}, ... ] → 迁移进默认分类（支持前置注释）
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
             {
                 var legacy = JsonSerializer.Deserialize(raw, LauncherJsonContext.Default.ListLaunchItem)
                              ?? throw new JsonException("Null legacy launcher list");
@@ -215,6 +237,9 @@ public static class LauncherStorage
                     Categories = { new LaunchCategory { Name = "", Items = legacy } },
                 };
             }
+
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new JsonException("tools.json root must be a JSON object or array");
 
             var data = JsonSerializer.Deserialize(raw, LauncherJsonContext.Default.LauncherData)
                        ?? throw new JsonException("Null LauncherData");
@@ -259,11 +284,12 @@ public static class LauncherStorage
     /// <summary>防抖后台写盘（约 300ms 合并频繁变更，不阻塞 UI 线程）</summary>
     public static void ScheduleSave(LauncherData data)
     {
-        if (LastLoadFailed) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return;
         var snapshot = CloneData(data);
         var targetPath = FilePath;
         lock (PendingLock)
         {
+            if (LastLoadFailed || SuppressSaveForRestore) return;
             _pendingData = snapshot;
             _pendingPath = targetPath;
             _debounceTimer ??= new System.Threading.Timer(_ => FlushInternal(), null, Timeout.Infinite, Timeout.Infinite);
@@ -291,7 +317,7 @@ public static class LauncherStorage
     /// <summary>同步原子保存（用于显式立即落盘场景）</summary>
     public static void Save(LauncherData data)
     {
-        if (LastLoadFailed) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return;
         var snapshot = CloneData(data);
         var targetPath = FilePath;
         lock (WriteLock)
@@ -302,7 +328,7 @@ public static class LauncherStorage
                 _pendingData = null;
                 _pendingPath = null;
             }
-            if (!LastLoadFailed)
+            if (!LastLoadFailed && !SuppressSaveForRestore)
                 WriteAtomic(snapshot, targetPath);
         }
     }
@@ -321,7 +347,7 @@ public static class LauncherStorage
                 _pendingData = null;
                 _pendingPath = null;
             }
-            if (data != null && path != null && !LastLoadFailed)
+            if (data != null && path != null && !LastLoadFailed && !SuppressSaveForRestore)
                 WriteAtomic(data, path);
         }
     }
@@ -352,6 +378,7 @@ public static class LauncherStorage
         CancelPendingSave();
         DetachExitHook();
         LastLoadFailed = false;
+        SuppressSaveForRestore = false;
         Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 

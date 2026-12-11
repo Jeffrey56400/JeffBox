@@ -1,7 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$OutputDir = (Join-Path $env:TEMP "jeffbox-publish"),
-    [switch]$IncludeBuildServers
+    [switch]$IncludeBuildServers,
+    [switch]$RefreshRepoArtifacts
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,11 @@ $resolvedOut = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 }
 
 $trimmedOut = $resolvedOut.TrimEnd('\', '/')
+$trimmedRepoRoot = $repoRoot.TrimEnd('\', '/')
+if ($trimmedOut.Equals($trimmedRepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to write directly to repository root: $resolvedOut"
+}
+
 $forbiddenDirs = @(
     [System.IO.Path]::GetFullPath((Join-Path $repoRoot "publish")).TrimEnd('\', '/'),
     [System.IO.Path]::GetFullPath((Join-Path $repoRoot "publish-sc")).TrimEnd('\', '/'),
@@ -116,6 +122,16 @@ try {
     $sumsPath = Join-Path $resolvedOut "SHA256SUMS.txt"
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+
+    if ($RefreshRepoArtifacts) {
+        $repoPublishDir = Join-Path $repoRoot "publish"
+        $repoPublishScDir = Join-Path $repoRoot "publish-sc"
+        New-Item -ItemType Directory -Force -Path $repoPublishDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $repoPublishScDir | Out-Null
+        Copy-Item -LiteralPath (Join-Path $resolvedOut "JeffBox.exe") -Destination (Join-Path $repoPublishDir "JeffBox.exe") -Force
+        Copy-Item -LiteralPath (Join-Path $resolvedOut "JeffBox-SelfContained.exe") -Destination (Join-Path $repoPublishScDir "JeffBox.exe") -Force
+        Write-Host "Refreshed repository binaries: publish\JeffBox.exe and publish-sc\JeffBox.exe"
+    }
 
     Write-Host ""
     Write-Host "Output directory: $resolvedOut"

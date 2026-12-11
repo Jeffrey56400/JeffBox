@@ -20,9 +20,14 @@ public static class HotkeyInfo
     // ---------- 解析 / 格式化 ----------
 
     /// <summary>"Ctrl+Alt+T" 之类文本 → RegisterHotKey 参数；识别失败返回 false</summary>
-    public static bool TryParse(string text, out uint mods, out uint vk)
+    public static bool TryParse(string text, out uint mods, out uint vk) =>
+        TryParseInternal(text, out _, out mods, out _, out vk);
+
+    static bool TryParseInternal(string text, out ModifierKeys wpfMods, out uint mods, out Key parsedKey, out uint vk)
     {
+        wpfMods = ModifierKeys.None;
         mods = 0;
+        parsedKey = Key.None;
         vk = 0;
         if (string.IsNullOrWhiteSpace(text)) return false;
         var sawKey = false;
@@ -32,17 +37,30 @@ public static class HotkeyInfo
             if (t.Length == 0) return false;
             if (t.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) ||
                 t.Equals("Control", StringComparison.OrdinalIgnoreCase))
+            {
                 mods |= MOD_CONTROL;
+                wpfMods |= ModifierKeys.Control;
+            }
             else if (t.Equals("Alt", StringComparison.OrdinalIgnoreCase))
+            {
                 mods |= MOD_ALT;
+                wpfMods |= ModifierKeys.Alt;
+            }
             else if (t.Equals("Shift", StringComparison.OrdinalIgnoreCase))
+            {
                 mods |= MOD_SHIFT;
+                wpfMods |= ModifierKeys.Shift;
+            }
             else if (t.Equals("Win", StringComparison.OrdinalIgnoreCase) ||
                      t.Equals("Windows", StringComparison.OrdinalIgnoreCase) ||
                      t.Equals("Meta", StringComparison.OrdinalIgnoreCase))
+            {
                 mods |= MOD_WIN;
+                wpfMods |= ModifierKeys.Windows;
+            }
             else if (!sawKey && TryParseKey(t, out var key))
             {
+                parsedKey = key;
                 vk = (uint)KeyInterop.VirtualKeyFromKey(key);
                 sawKey = true;
             }
@@ -68,6 +86,8 @@ public static class HotkeyInfo
     {
         ["Space"] = Key.Space,
         ["Tab"] = Key.Tab,
+        ["Esc"] = Key.Escape,
+        ["Escape"] = Key.Escape,
         ["Enter"] = Key.Return,
         ["Return"] = Key.Return,
         ["Backspace"] = Key.Back,
@@ -134,7 +154,7 @@ public static class HotkeyInfo
         [";"] = Key.OemSemicolon,
         ["'"] = Key.OemQuotes,
         ["`"] = Key.OemTilde,
-        ["\\"] = Key.OemBackslash,
+        ["\\"] = Key.OemPipe,
         [","] = Key.OemComma,
         ["."] = Key.OemPeriod,
         ["/"] = Key.OemQuestion,
@@ -164,10 +184,10 @@ public static class HotkeyInfo
             or Key.Add or Key.Subtract or Key.Multiply or Key.Divide or Key.Decimal
             or Key.Up or Key.Down or Key.Left or Key.Right
             or Key.Home or Key.End or Key.PageUp or Key.PageDown
-            or Key.Insert or Key.Delete or Key.Back or Key.Return or Key.Pause
+            or Key.Insert or Key.Delete or Key.Back or Key.Return or Key.Pause or Key.Escape
             or Key.Space or Key.Tab or Key.PrintScreen
             or Key.OemMinus or Key.OemPlus or Key.OemOpenBrackets or Key.OemCloseBrackets
-            or Key.OemSemicolon or Key.OemQuotes or Key.OemTilde or Key.OemBackslash
+            or Key.OemSemicolon or Key.OemQuotes or Key.OemTilde or Key.OemPipe or Key.OemBackslash
             or Key.OemComma or Key.OemPeriod or Key.OemQuestion;
 
     static string KeyName(Key k) =>
@@ -181,6 +201,7 @@ public static class HotkeyInfo
             Key.Divide => "NumDiv",
             Key.Decimal => "NumDot",
             Key.Return => "Enter",
+            Key.Escape => "Esc",
             Key.Back => "Backspace",
             Key.Insert => "Ins",
             Key.Delete => "Del",
@@ -196,7 +217,7 @@ public static class HotkeyInfo
             Key.OemSemicolon => ";",
             Key.OemQuotes => "'",
             Key.OemTilde => "`",
-            Key.OemBackslash => "\\",
+            Key.OemPipe or Key.OemBackslash => "\\",
             Key.OemComma => ",",
             Key.OemPeriod => ".",
             Key.OemQuestion => "/",
@@ -205,14 +226,18 @@ public static class HotkeyInfo
 
     // ---------- 校验（注册前） ----------
 
-    /// <summary>返回 (是否允许尝试注册, 拒绝原因)；拦截系统保留组合和纯 Win 组合</summary>
+    /// <summary>返回 (是否允许尝试注册, 拒绝原因)；先归一化再拦截系统保留组合和纯 Win 组合</summary>
     public static (bool Ok, string? Reason) Validate(string text)
     {
-        if (!TryParse(text, out var mods, out _))
+        if (!TryParseInternal(text, out var wpfMods, out var mods, out var key, out _))
             return (false, Loc.Get("HotkeyBadKey"));
 
-        if (Reserved.TryGetValue(text, out var why))
-            return (false, Loc.F("HotkeyReservedFmt", text, En ? why.en : why.zh));
+        var canonical = Format(wpfMods, key);
+        if (canonical == null)
+            return (false, Loc.Get("HotkeyBadKey"));
+
+        if (Reserved.TryGetValue(canonical, out var why))
+            return (false, Loc.F("HotkeyReservedFmt", canonical, En ? why.en : why.zh));
 
         var hasCtrl = (mods & MOD_CONTROL) != 0;
         var hasAlt = (mods & MOD_ALT) != 0;
@@ -256,18 +281,22 @@ public static class HotkeyInfo
         new() { Combo = "Ctrl+Space", ZhApp = "输入法", EnApp = "the IME", ZhDesc = "中英文切换", EnDesc = "Chinese/English toggle" },
     };
 
-    /// <summary>RegisterHotKey 失败后调用：结合知识库与正在运行的进程，给出人话原因</summary>
+    /// <summary>RegisterHotKey 失败后调用：先按 TryParse+Format 归一化，再结合知识库与运行进程给出人话原因</summary>
     public static string ConflictHint(string text)
     {
+        var normalized = TryParseInternal(text, out var wpfMods, out _, out var key, out _)
+            ? (Format(wpfMods, key) ?? (text ?? "").Trim())
+            : (text ?? "").Trim();
+
         var kb = Knowledge.FirstOrDefault(k =>
-            k.Combo.Equals(text, StringComparison.OrdinalIgnoreCase));
+            k.Combo.Equals(normalized, StringComparison.OrdinalIgnoreCase));
         if (kb != null)
         {
             var app = En ? kb.EnApp : kb.ZhApp;
             var desc = En ? kb.EnDesc : kb.ZhDesc;
             if (kb.Procs.Length > 0 && IsAnyRunning(kb.Procs))
-                return Loc.F("HotkeyConflictRunningFmt", text, app, desc);
-            return Loc.F("HotkeyConflictDefaultFmt", text, app, desc);
+                return Loc.F("HotkeyConflictRunningFmt", kb.Combo, app, desc);
+            return Loc.F("HotkeyConflictDefaultFmt", kb.Combo, app, desc);
         }
         return Loc.Get("HotkeyConflictUnknown");
     }

@@ -239,6 +239,7 @@ public class Round3ShellTests
     [Fact]
     public async Task UpdateChecker_CheckLatestAsync_HandlesSuccessAndFailures()
     {
+        using var sb = new SandboxScope();
         Assert.Equal(TimeSpan.FromSeconds(10), UpdateChecker.HttpTimeout);
 
         var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)

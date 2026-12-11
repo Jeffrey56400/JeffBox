@@ -43,9 +43,9 @@ public class Fix1130BackupCoreTests
             // 关键断言：失败后数据目录内容与导入前完全一致（旧实现会留下被覆盖的 todos.json）
             Assert.Equal(before, after);
 
-            // 暂存目录与隔离目录都不留残留
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            // 暂存目录与隔离目录都不留残留（仅检查当前测试沙箱作用域，绝不触碰宿主机全局 %TEMP%）
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -128,7 +128,7 @@ public class Fix1130BackupCoreTests
             // 本地数据未被任何一步改动，也不留暂存目录残留
             Assert.Equal("Local", File.ReadAllText(sb.PathInData("settings.json")));
             Assert.Equal("Keep", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(sb.GetStagingDirectories());
         }
         finally
         {

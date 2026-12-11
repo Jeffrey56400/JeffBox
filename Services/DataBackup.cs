@@ -41,6 +41,10 @@ public static class DataBackup
     const string PreimportPrefix = "JeffBox-preimport-";
     const string PreimportPattern = "JeffBox-preimport-*.zip";
     const int DefaultPreimportKeepCount = 3;
+    public const string BackupsSubdirName = "backups";
+    const string AutoBackupPrefix = "auto-";
+    const string AutoBackupPattern = "auto-*.zip";
+    public const int DefaultAutoBackupRetainCount = 7;
     static long _preimportSeq;
 
     // 解压上限：防 zip 炸弹（单条目 512 MB、总量 2 GB），校验阶段超限即拒绝导入
@@ -50,6 +54,13 @@ public static class DataBackup
     /// <summary>测试用：覆盖解压上限（单条目 / 累计），null 表示用默认值</summary>
     internal static long? MaxEntryBytesOverride;
     internal static long? MaxTotalBytesOverride;
+
+    /// <summary>测试用：覆盖临时根目录（隔离目录 / 安全副本 / 暂存回退目录），避免污染或误删宿主机共享 %TEMP%</summary>
+    internal static string? TempRootOverride;
+    internal static string TempRoot => TempRootOverride ?? Path.GetTempPath();
+
+    /// <summary>自动滚动备份存放目录（&lt;DataDir&gt;\backups）</summary>
+    public static string AutoBackupsDir => Path.Combine(AppPaths.DataDir, BackupsSubdirName);
 
     // 数据目录与暂存目录的枚举一律走 FsWalk（不跟随 junction/symlink；云同步占位符照常处理）：
     // 链接指向数据目录之外的真实文件，跟随枚举会把外面的文件误打包进备份、或在导入时误移走甚至永久删除。
@@ -84,7 +95,7 @@ public static class DataBackup
         var parent = Path.GetDirectoryName(full);
         // 数据目录直接位于卷根（没有父目录）时退回系统临时目录，保证标记始终写在数据目录之外
         return string.IsNullOrEmpty(parent)
-            ? Path.Combine(Path.GetTempPath(), Path.GetFileName(full) + ImportInProgressMarkerSuffix)
+            ? Path.Combine(TempRoot, Path.GetFileName(full) + ImportInProgressMarkerSuffix)
             : Path.Combine(parent, Path.GetFileName(full) + ImportInProgressMarkerSuffix);
     }
 
@@ -193,7 +204,10 @@ public static class DataBackup
     }
 
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
-    public static void Export(string zipPath)
+    public static void Export(string zipPath) =>
+        ExportCore(zipPath, allowAutoBackupsDir: false);
+
+    static void ExportCore(string zipPath, bool allowAutoBackupsDir)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
 
@@ -201,10 +215,12 @@ public static class DataBackup
         var dirFull = Path.GetFullPath(dir)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var dirPrefix = dirFull + Path.DirectorySeparatorChar;
+        var backupsPrefix = Path.Combine(dirFull, BackupsSubdirName) + Path.DirectorySeparatorChar;
         var zipFull = Path.GetFullPath(zipPath);
 
-        if (string.Equals(zipFull, dirFull, StringComparison.OrdinalIgnoreCase) ||
-            zipFull.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+        var insideDataDir = string.Equals(zipFull, dirFull, StringComparison.OrdinalIgnoreCase) ||
+                            zipFull.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase);
+        if (insideDataDir && !(allowAutoBackupsDir && zipFull.StartsWith(backupsPrefix, StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException("Export path cannot be inside the JeffBox data directory.");
         }
@@ -213,7 +229,7 @@ public static class DataBackup
         if (!string.IsNullOrEmpty(parent))
             Directory.CreateDirectory(parent);
 
-        var tmpZip = Path.Combine(parent ?? Path.GetTempPath(), $".{Path.GetFileName(zipFull)}.{Guid.NewGuid():N}.tmp");
+        var tmpZip = Path.Combine(parent ?? TempRoot, $".{Path.GetFileName(zipFull)}.{Guid.NewGuid():N}.tmp");
         try
         {
             using (var zip = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
@@ -222,7 +238,7 @@ public static class DataBackup
                 {
                     foreach (var file in FsWalk.EnumerateFiles(dir))
                     {
-                        if (ShouldExcludeFromExport(file))
+                        if (ShouldExcludeFromExport(file, dir))
                             continue;
 
                         var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
@@ -247,7 +263,10 @@ public static class DataBackup
         }
     }
 
-    internal static bool ShouldExcludeFromExport(string filePath)
+    internal static bool ShouldExcludeFromExport(string filePath) =>
+        ShouldExcludeFromExport(filePath, AppPaths.DataDir);
+
+    internal static bool ShouldExcludeFromExport(string filePath, string? dataDir)
     {
         var name = Path.GetFileName(filePath);
         if (string.IsNullOrEmpty(name)) return true;
@@ -255,12 +274,168 @@ public static class DataBackup
         if (name.Contains(".corrupt-", StringComparison.OrdinalIgnoreCase)) return true;
         if (name.StartsWith("crash.log", StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(name, "open_request.txt", StringComparison.OrdinalIgnoreCase)) return true;
+
+        var normSlash = filePath.Replace('\\', '/').TrimStart('/');
+        if (normSlash.StartsWith(BackupsSubdirName + "/", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(dataDir) && Path.IsPathRooted(filePath))
+        {
+            try
+            {
+                var root = Path.GetFullPath(dataDir)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var backupsPrefix = Path.Combine(root, BackupsSubdirName) + Path.DirectorySeparatorChar;
+                var full = Path.GetFullPath(filePath);
+                if (full.StartsWith(backupsPrefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            catch { }
+        }
+
         return false;
+    }
+
+    /// <summary>
+    /// 静默每日滚动自动备份：每日最多在 &lt;DataDir&gt;\backups\ 下创建一份 auto-yyyyMMdd.zip，
+    /// 仅当存在核心用户数据（todos.json 或 tools.json）且自最新一份自动备份以来用户数据文件发生修改时执行，
+    /// 并自动清理超出 retainCount 的旧 auto-*.zip。
+    /// </summary>
+    public static bool TryCreateDailyAutoBackup(int retainCount = DefaultAutoBackupRetainCount) =>
+        TryCreateDailyAutoBackup(retainCount, DateTime.Now, out _);
+
+    internal static bool TryCreateDailyAutoBackup(int retainCount, DateTime nowLocal, out string? createdZipPath)
+    {
+        createdZipPath = null;
+        try
+        {
+            if (TodoStorage.LastLoadFailed || AppSettings.LastLoadFailed || LauncherStorage.LastLoadFailed ||
+                TodoStorage.SuppressSaveForRestore || AppSettings.SuppressSaveForRestore || LauncherStorage.SuppressSaveForRestore)
+                return false;
+
+            var dir = AppPaths.DataDir;
+            if (!Directory.Exists(dir))
+                return false;
+
+            var hasCoreData = false;
+            var latestDataWriteUtc = DateTime.MinValue;
+            foreach (var file in FsWalk.EnumerateFiles(dir))
+            {
+                if (ShouldExcludeFromExport(file, dir))
+                    continue;
+
+                var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                if (rel.Equals("todos.json", StringComparison.OrdinalIgnoreCase) ||
+                    rel.Equals("tools.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasCoreData = true;
+                }
+
+                var writeUtc = File.GetLastWriteTimeUtc(file);
+                if (writeUtc > latestDataWriteUtc)
+                    latestDataWriteUtc = writeUtc;
+            }
+
+            if (!hasCoreData)
+                return false;
+
+            var backupsDir = Path.Combine(dir, BackupsSubdirName);
+            var todayZip = Path.Combine(backupsDir, $"{AutoBackupPrefix}{nowLocal:yyyyMMdd}.zip");
+            if (File.Exists(todayZip))
+            {
+                CleanupOldAutoBackups(backupsDir, retainCount);
+                return false;
+            }
+
+            if (Directory.Exists(backupsDir))
+            {
+                var latestExisting = OrderAutoBackupFiles(new DirectoryInfo(backupsDir).EnumerateFiles(AutoBackupPattern))
+                    .FirstOrDefault();
+                if (latestExisting != null && latestDataWriteUtc <= latestExisting.LastWriteTimeUtc)
+                {
+                    CleanupOldAutoBackups(backupsDir, retainCount);
+                    return false;
+                }
+            }
+
+            ExportCore(todayZip, allowAutoBackupsDir: true);
+            if (File.GetLastWriteTimeUtc(todayZip) < latestDataWriteUtc)
+                File.SetLastWriteTimeUtc(todayZip, latestDataWriteUtc);
+
+            CleanupOldAutoBackups(backupsDir, retainCount);
+            createdZipPath = todayZip;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.AutoBackup", "Silent daily auto-backup failed", ex);
+            return false;
+        }
+    }
+
+    /// <summary>按日期由新到旧列出当前数据目录下的全部自动快照路径</summary>
+    public static IReadOnlyList<string> ListAutoBackups()
+    {
+        try
+        {
+            var backupsDir = AutoBackupsDir;
+            if (!Directory.Exists(backupsDir))
+                return Array.Empty<string>();
+            return OrderAutoBackupFiles(new DirectoryInfo(backupsDir).EnumerateFiles(AutoBackupPattern))
+                .Select(f => f.FullName)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.AutoBackup", "Failed enumerating auto-backups", ex);
+            return Array.Empty<string>();
+        }
+    }
+
+    internal static void CleanupOldAutoBackups(string backupsDir, int retainCount)
+    {
+        try
+        {
+            if (!Directory.Exists(backupsDir)) return;
+            var keep = Math.Max(0, retainCount);
+            var toDelete = OrderAutoBackupFiles(new DirectoryInfo(backupsDir).EnumerateFiles(AutoBackupPattern))
+                .Skip(keep)
+                .ToList();
+            foreach (var f in toDelete)
+            {
+                try { f.Delete(); }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("DataBackup.AutoBackup", $"Failed pruning old auto-backup {f.FullName}", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DataBackup.AutoBackup", "Failed cleaning old auto-backups", ex);
+        }
+    }
+
+    static IEnumerable<FileInfo> OrderAutoBackupFiles(IEnumerable<FileInfo> files) =>
+        files.OrderByDescending(f => TryParseAutoBackupDateKey(f.Name))
+             .ThenByDescending(f => f.LastWriteTimeUtc)
+             .ThenByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase);
+
+    static int TryParseAutoBackupDateKey(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        if (stem.StartsWith(AutoBackupPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var datePart = stem[AutoBackupPrefix.Length..];
+            if (datePart.Length == 8 && int.TryParse(datePart, NumberStyles.None, CultureInfo.InvariantCulture, out var ymd))
+                return ymd;
+        }
+        return 0;
     }
 
     /// <summary>导出到临时目录（导入前对当前数据的安全副本，并自动清理仅保留最近 3 份）</summary>
     public static string ExportToTemp() =>
-        ExportToTemp(Path.GetTempPath(), DefaultPreimportKeepCount);
+        ExportToTemp(TempRoot, DefaultPreimportKeepCount);
 
     internal static string ExportToTemp(string targetDir, int keepCount = DefaultPreimportKeepCount)
     {
@@ -282,7 +457,7 @@ public static class DataBackup
 
     /// <summary>清理旧的 JeffBox-preimport-*.zip，按修改时间倒序保留最近 keepCount 个</summary>
     public static void CleanupOldPreimports(int keepCount = DefaultPreimportKeepCount) =>
-        CleanupOldPreimports(Path.GetTempPath(), keepCount);
+        CleanupOldPreimports(TempRoot, keepCount);
 
     internal static void CleanupOldPreimports(string targetDir, int keepCount)
     {
@@ -328,7 +503,7 @@ public static class DataBackup
             var totalEntryBytes = 0L;
             var maxEntry = MaxEntryBytesOverride ?? MaxEntryBytes;
             var maxTotal = MaxTotalBytesOverride ?? MaxTotalBytes;
-            var probeRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "jb-zip-probe"))
+            var probeRoot = Path.GetFullPath(Path.Combine(TempRoot, "jb-zip-probe"))
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
             foreach (var entry in zip.Entries)
@@ -487,12 +662,17 @@ public static class DataBackup
                 CommentHandling = JsonCommentHandling.Skip,
             });
             if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                var list = JsonSerializer.Deserialize(json, LauncherJsonContext.Default.ListLaunchItem);
+                if (list == null)
+                    return "tools.json deserialized to null.";
                 return null;
+            }
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                if (doc.RootElement.TryGetProperty("Categories", out var cats) &&
-                    cats.ValueKind is not JsonValueKind.Array and not JsonValueKind.Null)
-                    return "tools.json Categories must be a JSON array.";
+                var data = JsonSerializer.Deserialize(json, LauncherJsonContext.Default.LauncherData);
+                if (data == null)
+                    return "tools.json deserialized to null.";
                 return null;
             }
             return "tools.json root must be a JSON object or array.";
@@ -618,6 +798,9 @@ public static class DataBackup
         if (!keepRelative.Contains("settings.json") &&
             relativePath.Equals("settings.json", StringComparison.OrdinalIgnoreCase))
             return true;
+        if (!keepRelative.Contains(relativePath) &&
+            relativePath.StartsWith(BackupsSubdirName + "/", StringComparison.OrdinalIgnoreCase))
+            return true;
         return false;
     }
 
@@ -647,7 +830,7 @@ public static class DataBackup
             throw;
         }
 
-        var quarantineRoot = Path.Combine(Path.GetTempPath(), "jb-restore-" + Guid.NewGuid().ToString("N"));
+        var quarantineRoot = Path.Combine(TempRoot, "jb-restore-" + Guid.NewGuid().ToString("N"));
         // 留痕：进程在导入窗口被强杀时，可从日志里的隔离目录找回被移走的原文件。
         // crash.log 自己随后也会被移进隔离目录，所以线索另写进数据目录之外的标记文件（启动期据此提示）
         AppLog.Warn("DataBackup.Restore", $"Import quarantine directory (rollback files): {quarantineRoot}");
@@ -811,7 +994,7 @@ public static class DataBackup
                 AppLog.Warn("DataBackup.Restore", $"Data dir parent not writable, staging falls back to temp: {parent}", ex);
             }
         }
-        var fallback = Path.Combine(Path.GetTempPath(), "jb-staging-" + Guid.NewGuid().ToString("N"));
+        var fallback = Path.Combine(TempRoot, "jb-staging-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fallback);
         return fallback;
     }

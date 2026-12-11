@@ -4,7 +4,7 @@
 ;   iscc /DSourceDir="C:\path\to\fd" /DOutputDir="C:\path\to\out" installer\JeffBox.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #ifndef SourceDir
   #define SourceDir GetEnv("TEMP") + "\jeffbox-publish"
@@ -22,6 +22,9 @@ AppPublisher=Jeffrey56400
 AppPublisherURL=https://github.com/Jeffrey56400/JeffBox
 AppSupportURL=https://github.com/Jeffrey56400/JeffBox/issues
 AppUpdatesURL=https://github.com/Jeffrey56400/JeffBox/releases
+AppMutex=Local\JeffBox.SingleInstance
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 DefaultDirName={localappdata}\Programs\JeffBox
 DefaultGroupName=JeffBox
 DisableProgramGroupPage=yes
@@ -55,12 +58,19 @@ Name: "{autodesktop}\JeffBox"; Filename: "{app}\JeffBox.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JeffBox"; ValueData: """{app}\JeffBox.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+; Native uninstall fallback cleanup (works even if .NET 9 Desktop Runtime was removed before uninstall)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "JeffBox"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\JeffBox.exe"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\JeffBox.Markdown"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: none; ValueName: "JeffBox.Markdown"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: none; ValueName: "JeffBox.Markdown"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
 Filename: "{app}\JeffBox.exe"; Description: "{cm:LaunchProgram,JeffBox}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{app}\JeffBox.exe"; Parameters: "--unregister"; Flags: runhidden waituntilterminated; RunOnceId: "JeffBoxUnregister"
+Filename: "{app}\JeffBox.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "JeffBoxQuit"
+Filename: "{app}\JeffBox.exe"; Parameters: "--unregister"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "JeffBoxUnregister"
 
 [Code]
 function HasDotNet9DesktopInReg(const RootKey: Integer): Boolean;
@@ -106,20 +116,14 @@ function IsDotNet9DesktopInstalled(): Boolean;
 var
   Dir: String;
 begin
-  Result := HasDotNet9DesktopInReg(HKLM32);
-  if (not Result) and IsWin64 then
-    Result := HasDotNet9DesktopInReg(HKLM64);
+  Result := HasDotNet9DesktopInReg(HKLM64);
+  if not Result then
+    Result := HasDotNet9DesktopInReg(HKLM32);
   if not Result then
     Result := HasDotNet9DesktopInDir(GetEnv('DOTNET_ROOT'));
   if not Result then
   begin
     Dir := GetEnv('ProgramW6432');
-    if Dir <> '' then
-      Result := HasDotNet9DesktopInDir(AddBackslash(Dir) + 'dotnet');
-  end;
-  if not Result then
-  begin
-    Dir := GetEnv('ProgramFiles');
     if Dir <> '' then
       Result := HasDotNet9DesktopInDir(AddBackslash(Dir) + 'dotnet');
   end;
@@ -140,5 +144,43 @@ begin
     begin
       ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/9.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
     end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExistingExe: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  ExistingExe := ExpandConstant('{app}\JeffBox.exe');
+  if FileExists(ExistingExe) then
+  begin
+    Exec(ExistingExe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+procedure CleanupExtensionDefaultProgId(const Ext: String);
+var
+  KeyPath, CurVal: String;
+begin
+  KeyPath := 'Software\Classes\' + Ext;
+  if RegQueryStringValue(HKCU, KeyPath, '', CurVal) then
+  begin
+    if (CurVal = 'JeffBox.Markdown') or (CurVal = '') then
+      RegDeleteValue(HKCU, KeyPath, '');
+  end;
+  RegDeleteValue(HKCU, KeyPath + '\OpenWithProgids', 'JeffBox.Markdown');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'JeffBox');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\JeffBox.exe');
+    CleanupExtensionDefaultProgId('.md');
+    CleanupExtensionDefaultProgId('.markdown');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\JeffBox.Markdown');
   end;
 end;

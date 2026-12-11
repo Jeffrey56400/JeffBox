@@ -9,6 +9,7 @@ namespace TodoApp.Services;
 
 [JsonSourceGenerationOptions(
     WriteIndented = true,
+    MaxDepth = 256,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     PropertyNameCaseInsensitive = true,
     AllowTrailingCommas = true,

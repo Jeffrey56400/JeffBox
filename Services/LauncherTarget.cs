@@ -41,10 +41,11 @@ public static class LauncherTarget
             return isWebUrl ? LaunchTargetKind.WebUrl : LaunchTargetKind.Protocol;
         }
 
-        // 2. file:// URI 转本地路径（UNC 形式 file://server/share/... 的 LocalPath 即 \\server\share\...，一并探测）
-        if (Uri.TryCreate(normalized, UriKind.Absolute, out uri) && uri.IsFile)
+        // 2. file:// URI 转本地路径（仅当显式以 file: 开头时才进入，避免 C:\Users\%USERNAME%\... 被 Uri.IsFile 提前拦截跳过环境变量展开）
+        if (normalized.StartsWith("file:", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(normalized, UriKind.Absolute, out uri) && uri.IsFile)
         {
-            var local = uri.LocalPath;
+            var local = Environment.ExpandEnvironmentVariables(uri.LocalPath);
             if (Directory.Exists(local)) { resolvedExecutable = local; return LaunchTargetKind.Directory; }
             if (File.Exists(local)) { resolvedExecutable = local; return LaunchTargetKind.File; }
             return LaunchTargetKind.Invalid;
@@ -226,7 +227,7 @@ public static class LauncherTarget
         return File.Exists(candidate) ? candidate : null;
     }
 
-    /// <summary>当名称留空时，按目标自动推导默认展示名称</summary>
+    /// <summary>当名称留空时，按目标自动推导默认展示名称（文件夹保留含点完整目录名，如 v1.1.0 / .vscode）</summary>
     public static string SuggestName(string rawTarget)
     {
         var trimmed = UnwrapOuterQuotes((rawTarget ?? "").Trim());
@@ -236,8 +237,25 @@ public static class LauncherTarget
             if (isWeb && !string.IsNullOrEmpty(uri.Host)) return uri.Host;
             return trimmed.TrimEnd(':');
         }
-        var pathTrimmed = trimmed.TrimEnd('\\', '/');
+
+        var pathSource = trimmed;
+        if (trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(trimmed, UriKind.Absolute, out var fileUri) && fileUri.IsFile)
+        {
+            pathSource = fileUri.LocalPath;
+        }
+
+        var hasTrailingSep = pathSource.Length > 1 && (pathSource[^1] == '\\' || pathSource[^1] == '/');
+        var pathTrimmed = pathSource.TrimEnd('\\', '/');
+        var expandedTrimmed = Environment.ExpandEnvironmentVariables(pathTrimmed);
+        var isDir = hasTrailingSep || Directory.Exists(expandedTrimmed);
+        var fileName = Path.GetFileName(pathTrimmed);
+        if (isDir)
+            return string.IsNullOrEmpty(fileName) ? pathSource : fileName;
+
         var name = Path.GetFileNameWithoutExtension(pathTrimmed);
-        return string.IsNullOrEmpty(name) ? pathTrimmed : name;
+        if (!string.IsNullOrEmpty(name))
+            return name;
+        return string.IsNullOrEmpty(fileName) ? pathSource : fileName;
     }
 }

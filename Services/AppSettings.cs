@@ -23,8 +23,11 @@ public class AppSettings
     /// <summary>界面语言：zh / en</summary>
     public string Language { get; set; } = "zh";
 
-    /// <summary>主题：light / dark</summary>
+    /// <summary>主题：light / dark / system</summary>
     public string Theme { get; set; } = Services.Theme.Light;
+
+    /// <summary>窗口始终置顶（Pin / Always on Top）</summary>
+    public bool AlwaysOnTop { get; set; }
 
     /// <summary>MD 工具上次编辑的文件</summary>
     public string RecentMd { get; set; } = "";
@@ -85,12 +88,20 @@ public class AppSettings
     static AppSettings? _current;
     static string? _currentDir;
     static int _lastLoadFailed;
+    static int _suppressSaveForRestore;
 
     /// <summary>是否处于「上次加载失败」状态：为 true 时进入只读保护，禁止覆盖原 settings.json，直到用户确认重置</summary>
     public static bool LastLoadFailed
     {
         get => Volatile.Read(ref _lastLoadFailed) != 0;
         private set => Volatile.Write(ref _lastLoadFailed, value ? 1 : 0);
+    }
+
+    /// <summary>备份恢复期间抑制旧内存设置写回磁盘，防止覆盖刚恢复的 settings.json</summary>
+    public static bool SuppressSaveForRestore
+    {
+        get => Volatile.Read(ref _suppressSaveForRestore) != 0;
+        set => Volatile.Write(ref _suppressSaveForRestore, value ? 1 : 0);
     }
 
     /// <summary>最近一次因 JSON 损坏产生的 .corrupt 备份路径</summary>
@@ -152,10 +163,14 @@ public class AppSettings
         return culture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
     }
 
-    static AppSettings CreateFreshInstallDefaults() => new()
+    internal static AppSettings CreateFreshInstallDefaults(
+        string? exePath = null,
+        bool? isSandbox = null,
+        Microsoft.Win32.RegistryKey? root = null) => new()
     {
         MdAssociate = false,
         Language = DetectSystemLanguage(),
+        AutoStart = SystemIntegration.IsAutoStartRegistered(exePath, isSandbox, root),
     };
 
     static AppSettings LoadCore()
@@ -216,11 +231,14 @@ public class AppSettings
         s.Language = string.IsNullOrWhiteSpace(s.Language)
             ? "zh"
             : s.Language.Trim().StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
-        s.Theme = string.IsNullOrWhiteSpace(s.Theme)
+        var rawTheme = s.Theme?.Trim();
+        s.Theme = string.IsNullOrEmpty(rawTheme)
             ? Services.Theme.Light
-            : s.Theme.Trim().Equals(Services.Theme.Dark, StringComparison.OrdinalIgnoreCase)
+            : rawTheme.Equals(Services.Theme.Dark, StringComparison.OrdinalIgnoreCase)
                 ? Services.Theme.Dark
-                : Services.Theme.Light;
+                : rawTheme.Equals(Services.Theme.System, StringComparison.OrdinalIgnoreCase)
+                    ? Services.Theme.System
+                    : Services.Theme.Light;
         s.RecentMd ??= "";
         s.RecentFiles ??= new List<string>();
         s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);
@@ -234,11 +252,11 @@ public class AppSettings
 
     public void Save()
     {
-        if (LastLoadFailed) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return;
         Exception? saveFailure = null;
         lock (SyncLock)
         {
-            if (LastLoadFailed) return;
+            if (LastLoadFailed || SuppressSaveForRestore) return;
             try
             {
                 Directory.CreateDirectory(Dir);
@@ -293,6 +311,7 @@ public class AppSettings
             _current = null;
             _currentDir = null;
             LastLoadFailed = false;
+            SuppressSaveForRestore = false;
             LastLoadBackupPath = null;
         }
         Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);

@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - optimize
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - main
@@ -25,19 +27,30 @@ jobs:
           dotnet-version: '9.0.x'
 
       - name: Restore
-        run: dotnet restore TodoApp.csproj --disable-build-servers
+        run: |
+          dotnet restore TodoApp.csproj --disable-build-servers
+          dotnet restore tests/JeffBox.Tests/JeffBox.Tests.csproj --disable-build-servers
 
       - name: Build
-        run: dotnet build TodoApp.csproj -c Release --no-restore --disable-build-servers -nologo
+        run: |
+          dotnet build TodoApp.csproj -c Release --no-restore --disable-build-servers -nologo
+          dotnet build tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --no-restore --disable-build-servers -nologo
 
       - name: Test
-        run: dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --disable-build-servers --blame-hang-timeout 25s -nologo
+        run: dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --no-build --disable-build-servers --blame-hang-timeout 25s -nologo
 
       - name: "Publish release artifacts (PublishProfile: FrameworkDependent, SelfContained, SelfContainedFast)"
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP "jeffbox-release"
           & ./scripts/publish.ps1 -OutputDir $outDir
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($null -ne $iscc) {
+              & $iscc.Source "/DSourceDir=$outDir" "/DOutputDir=$outDir" installer/JeffBox.iss
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+              }
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

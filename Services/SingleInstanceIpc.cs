@@ -39,6 +39,9 @@ public sealed class SingleInstanceIpc : IDisposable
     /// <summary>测试用：载荷被整包丢弃的连接数（并发上限 / 超长行 / 超过 OPEN 上限）。</summary>
     internal int DroppedClientsForTests => Volatile.Read(ref _droppedClients);
 
+    /// <summary>收到客户端 QUIT 指令时触发（供安装升级/卸载优雅关闭常驻托盘实例）。</summary>
+    public event Action? QuitRequested;
+
     SingleInstanceIpc(string pipeName, Action<IReadOnlyList<string>> onWake)
     {
         _pipeName = pipeName;
@@ -123,10 +126,16 @@ public sealed class SingleInstanceIpc : IDisposable
                 var buf = new char[512];
                 string? line;
                 bool overflow = false;
-                // 只对 OPEN 行计数（SHOW 等控制行不占配额），读到 EOF 为止：
+                bool quitRequested = false;
+                // 只对 OPEN 行计数（SHOW / QUIT 等控制行不占配额），读到 EOF 为止：
                 // 超限时不半途断开，否则客户端会在写入中途报错并可能重发整包
                 while ((line = await ReadBoundedLineAsync(reader, pending, buf, readCts.Token).ConfigureAwait(false)) != null)
                 {
+                    if (line.Equals("QUIT", StringComparison.Ordinal))
+                    {
+                        quitRequested = true;
+                        continue;
+                    }
                     if (!line.StartsWith("OPEN\t", StringComparison.Ordinal))
                         continue;
                     if (files.Count >= MaxOpenFilesPerClient)
@@ -140,6 +149,11 @@ public sealed class SingleInstanceIpc : IDisposable
                 }
                 if (serverCt.IsCancellationRequested)
                     return;
+                if (quitRequested)
+                {
+                    QuitRequested?.Invoke();
+                    return;
+                }
                 if (overflow)
                 {
                     // 截断后部分投递等于「成功但少开了文件」，调用方无从得知：整包作废并留痕
@@ -213,6 +227,45 @@ public sealed class SingleInstanceIpc : IDisposable
     /// <summary>向已运行的主实例发送唤醒及待打开文件列表；重试等待服务端初始化/轮转。</summary>
     public static bool SendToRunningInstance(string sandboxSuffix, IReadOnlyList<string> files, int timeoutMs = 3000)
         => TrySendToRunningInstance(sandboxSuffix, files, timeoutMs) == IpcSendResult.Delivered;
+
+    /// <summary>向已运行的主实例发送优雅退出指令（供安装升级与卸载调用）。</summary>
+    public static bool SendQuitToRunningInstance(string sandboxSuffix, int timeoutMs = 3000)
+        => TrySendQuitToRunningInstance(sandboxSuffix, timeoutMs) == IpcSendResult.Delivered;
+
+    /// <summary>同 <see cref="SendQuitToRunningInstance"/>，返回投递状态。</summary>
+    public static IpcSendResult TrySendQuitToRunningInstance(string sandboxSuffix, int timeoutMs = 3000)
+    {
+        var pipeName = GetPipeName(sandboxSuffix);
+        var deadline = Environment.TickCount64 + timeoutMs;
+
+        while (true)
+        {
+            var remaining = (int)Math.Max(50, deadline - Environment.TickCount64);
+            try
+            {
+                using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.None);
+                client.Connect(Math.Min(remaining, 800));
+                using var writer = new StreamWriter(client, new UTF8Encoding(false), leaveOpen: true);
+                writer.WriteLine("QUIT");
+                writer.Flush();
+                return IpcSendResult.Delivered;
+            }
+            catch (TimeoutException)
+            {
+                if (Environment.TickCount64 >= deadline) return IpcSendResult.Unreachable;
+            }
+            catch (IOException)
+            {
+                if (Environment.TickCount64 >= deadline) return IpcSendResult.Unreachable;
+                Thread.Sleep(40);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("SingleInstanceIpc.SendQuit", "Failed sending IPC QUIT payload", ex);
+                return IpcSendResult.Unreachable;
+            }
+        }
+    }
 
     /// <summary>
     /// 同 <see cref="SendToRunningInstance"/>，但区分失败原因：文件数超过 <see cref="MaxOpenFilesPerClient"/> 时直接返回

@@ -18,12 +18,20 @@ public static class TodoStorage
     static string FilePath => Path.Combine(Dir, "todos.json");
 
     static int _lastLoadFailed;
+    static int _suppressSaveForRestore;
 
     /// <summary>是否处于「上次加载失败」状态：为 true 时禁止孤儿清理与覆盖保存，保护用户数据</summary>
     public static bool LastLoadFailed
     {
         get => Volatile.Read(ref _lastLoadFailed) != 0;
         private set => Volatile.Write(ref _lastLoadFailed, value ? 1 : 0);
+    }
+
+    /// <summary>备份恢复期间抑制旧内存数据写回磁盘，防止覆盖刚恢复的备份文件</summary>
+    public static bool SuppressSaveForRestore
+    {
+        get => Volatile.Read(ref _suppressSaveForRestore) != 0;
+        set => Volatile.Write(ref _suppressSaveForRestore, value ? 1 : 0);
     }
 
     /// <summary>最近一次因 JSON 损坏产生的 .corrupt 备份路径</summary>
@@ -77,6 +85,7 @@ public static class TodoStorage
     public static List<TodoItem> Load()
     {
         LastLoadFailed = false;
+        SuppressSaveForRestore = false;
         LastLoadBackupPath = null;
         var path = FilePath;
 
@@ -169,7 +178,7 @@ public static class TodoStorage
     public static void ScheduleSave(Func<IReadOnlyList<TodoItem>> snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (LastLoadFailed) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return;
 
         var dir = Dir;
         var dispatcher = Dispatcher.FromThread(Thread.CurrentThread);
@@ -177,7 +186,7 @@ public static class TodoStorage
 
         lock (QueueLock)
         {
-            if (LastLoadFailed) return;
+            if (LastLoadFailed || SuppressSaveForRestore) return;
             EnsureWriterThreadStarted();
             _pendingSnapshot = snapshot;
             _pendingDir = dir;
@@ -207,7 +216,7 @@ public static class TodoStorage
                 while (_writing)
                     Monitor.Wait(QueueLock);
 
-                if (LastLoadFailed)
+                if (LastLoadFailed || SuppressSaveForRestore)
                 {
                     ClearPendingLocked();
                     return;
@@ -251,7 +260,7 @@ public static class TodoStorage
                 {
                     WriteJsonToDisk(readyDir, readyJson);
                 }
-                else if (snapshot != null && snapshotDir != null && !LastLoadFailed)
+                else if (snapshot != null && snapshotDir != null && !LastLoadFailed && !SuppressSaveForRestore)
                 {
                     var items = snapshot();
                     var json = SerializeItems(items);
@@ -261,6 +270,7 @@ public static class TodoStorage
             catch (Exception ex)
             {
                 AppLog.Error("TodoStorage.Flush", ex);
+                RaiseSaveFailed(ex);
             }
             finally
             {
@@ -293,18 +303,28 @@ public static class TodoStorage
     public static void Save(IEnumerable<TodoItem> items)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (LastLoadFailed) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return;
 
         var dir = Dir;
-        var list = items as IReadOnlyList<TodoItem> ?? items.ToList();
-        var json = SerializeItems(list);
+        string json;
+        try
+        {
+            var list = items as IReadOnlyList<TodoItem> ?? items.ToList();
+            json = SerializeItems(list);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("TodoStorage.Save", ex, $"Failed to serialize todos.json in {dir}");
+            RaiseSaveFailed(ex);
+            return;
+        }
 
         lock (QueueLock)
         {
             while (_writing)
                 Monitor.Wait(QueueLock);
 
-            if (LastLoadFailed)
+            if (LastLoadFailed || SuppressSaveForRestore)
             {
                 ClearPendingLocked();
                 return;
@@ -357,7 +377,7 @@ public static class TodoStorage
                 var idleSinceTickMs = Environment.TickCount64;
                 while (true)
                 {
-                    if (LastLoadFailed)
+                    if (LastLoadFailed || SuppressSaveForRestore)
                         ClearPendingLocked();
 
                     if (_writing)
@@ -457,7 +477,7 @@ public static class TodoStorage
                 {
                     WriteJsonToDisk(readyDir, readyJson);
                 }
-                else if (snapshot != null && snapshotDir != null && !LastLoadFailed)
+                else if (snapshot != null && snapshotDir != null && !LastLoadFailed && !SuppressSaveForRestore)
                 {
                     var items = snapshot();
                     var json = SerializeItems(items);
@@ -467,6 +487,7 @@ public static class TodoStorage
             catch (Exception ex)
             {
                 AppLog.Error("TodoStorage.WriterLoop", ex);
+                RaiseSaveFailed(ex);
             }
             finally
             {
@@ -499,7 +520,7 @@ public static class TodoStorage
 
         lock (QueueLock)
         {
-            if (_pendingSnapshot == null || _scheduledSeq != seq || LastLoadFailed)
+            if (_pendingSnapshot == null || _scheduledSeq != seq || LastLoadFailed || SuppressSaveForRestore)
                 return;
 
             snapshot = _pendingSnapshot;
@@ -518,7 +539,7 @@ public static class TodoStorage
             lock (QueueLock)
             {
                 // 若在序列化期间未产生更新的调度且未失败，提交给后台线程落盘
-                if (_scheduledSeq == seq && !LastLoadFailed && dir != null)
+                if (_scheduledSeq == seq && !LastLoadFailed && !SuppressSaveForRestore && dir != null)
                 {
                     _readyPayload = (json, dir, seq);
                     EnsureWriterThreadStarted();
@@ -529,6 +550,7 @@ public static class TodoStorage
         catch (Exception ex)
         {
             AppLog.Error("TodoStorage.Snapshot", ex);
+            RaiseSaveFailed(ex);
         }
     }
 
@@ -569,6 +591,7 @@ public static class TodoStorage
             IdleExitMs = DefaultIdleExitMs;
         }
         LastLoadFailed = false;
+        SuppressSaveForRestore = false;
         LastLoadBackupPath = null;
         Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }

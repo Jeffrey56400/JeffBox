@@ -33,6 +33,9 @@ public partial class LaunchToolView : UserControl
     /// <summary>快捷方式启动成功后触发；参数 keepOpen 为 true 表示按住了 Ctrl 临时保留窗口</summary>
     public event Action<bool>? Launched;
 
+    /// <summary>测试注入点：拦截进程启动（含 runas 提权与 explorer /select），为 null 时执行真实 Process.Start</summary>
+    internal static Action<ProcessStartInfo>? StartProcessForTests;
+
     public class TileVm : System.ComponentModel.INotifyPropertyChanged
     {
         public required LaunchItem Item { get; init; }
@@ -290,7 +293,7 @@ public partial class LaunchToolView : UserControl
         UpdateSortBtn();
     }
 
-    void SaveData()
+    internal void SaveData()
     {
         _data.SelectedCategory = _curCat.Id;
         LauncherStorage.ScheduleSave(_data);
@@ -510,6 +513,14 @@ public partial class LaunchToolView : UserControl
     void LaunchToolView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (ThemeDialog.IsOpen) return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (TryHandleLauncherShortcut(key, Keyboard.Modifiers, e.IsRepeat))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Key.Escape) return;
         if (EditPanel.Visibility == Visibility.Visible)
         {
@@ -522,6 +533,50 @@ public partial class LaunchToolView : UserControl
             ClearSearch(focus: true);
             e.Handled = true;
         }
+    }
+
+    /// <summary>
+    /// 启动器高阶快捷键：Alt+1..9 快启前 9 个可见磁贴；Ctrl+Shift+Enter 以管理员身份运行当前本地文件/命令磁贴。
+    /// </summary>
+    internal bool TryHandleLauncherShortcut(Key key, ModifierKeys modifiers, bool isRepeat = false)
+    {
+        if (ThemeDialog.IsOpen || EditPanel.Visibility == Visibility.Visible)
+            return false;
+
+        if (modifiers == ModifierKeys.Alt && key is >= Key.D1 and <= Key.D9)
+        {
+            if (!isRepeat)
+                TryQuickLaunchByIndex((int)(key - Key.D1));
+            return true;
+        }
+
+        if (key == Key.Enter &&
+            (modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            var target = Selected ?? _tiles.FirstOrDefault();
+            if (target == null) return false;
+            if (!isRepeat)
+            {
+                var (canAdmin, _) = GetTilePowerCapabilities(target.Item.Path);
+                if (canAdmin)
+                    _ = LaunchCoreAsync(target, keepOpen: false, runAsAdmin: true);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>按当前可见磁贴序号（0..8，对应 Alt+1..9）快速启动；越界返回 false。</summary>
+    internal bool TryQuickLaunchByIndex(int index)
+    {
+        if (index < 0 || index >= 9 || index >= _tiles.Count)
+            return false;
+        var vm = _tiles[index];
+        Tiles.SelectedIndex = index;
+        Tiles.ScrollIntoView(vm);
+        _ = LaunchCoreAsync(vm, keepOpen: false, runAsAdmin: false);
+        return true;
     }
 
     void LaunchToolView_PreviewTextInput(object sender, TextCompositionEventArgs e)
@@ -1164,12 +1219,34 @@ public partial class LaunchToolView : UserControl
         }
     }
 
+    internal static (bool CanRunAsAdmin, bool CanOpenLocation) GetTilePowerCapabilities(string? rawPath)
+    {
+        var trimmed = LauncherTarget.UnwrapOuterQuotes((rawPath ?? "").Trim());
+        if (trimmed.Length == 0) return (false, false);
+        var expanded = Environment.ExpandEnvironmentVariables(trimmed);
+        if (expanded.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            // UI 线程弹出右键菜单时不阻塞探测离线 UNC，按路径形态决定菜单可用态
+            var looksDir = expanded.EndsWith('\\') || expanded.EndsWith('/');
+            return (!looksDir, true);
+        }
+
+        var kind = LauncherTarget.Classify(trimmed, out _, out var resolved);
+        var canAdmin = kind is LaunchTargetKind.File or LaunchTargetKind.PathCommand;
+        var canLocate = kind is LaunchTargetKind.File or LaunchTargetKind.PathCommand or LaunchTargetKind.Directory
+                        && !string.IsNullOrWhiteSpace(resolved);
+        return (canAdmin, canLocate);
+    }
+
     void TileMenu_Opened(object sender, RoutedEventArgs e)
     {
         var vm = _ctxTile ?? Selected;
         TileMoveMenu.Items.Clear();
         TileMoveUpItem.IsEnabled = ManualOrder;
         TileMoveDownItem.IsEnabled = ManualOrder;
+        var (canAdmin, canLocate) = vm != null ? GetTilePowerCapabilities(vm.Item.Path) : (false, false);
+        TileRunAsAdminItem.IsEnabled = canAdmin;
+        TileOpenLocationItem.IsEnabled = canLocate;
         if (vm == null) return;
         var owner = FindOwnerCategory(vm.Item) ?? vm.Category;
         var others = _data.Categories.Where(c => c != owner).ToList();
@@ -1209,6 +1286,22 @@ public partial class LaunchToolView : UserControl
         var vm = _ctxTile ?? Selected;
         _ctxTile = null;
         if (vm != null) Launch(vm);
+    }
+
+    void TileRunAsAdmin_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = _ctxTile ?? Selected;
+        _ctxTile = null;
+        if (vm != null)
+            _ = LaunchCoreAsync(vm, keepOpen: (Keyboard.Modifiers & ModifierKeys.Control) != 0, runAsAdmin: true);
+    }
+
+    void TileOpenLocation_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = _ctxTile ?? Selected;
+        _ctxTile = null;
+        if (vm != null)
+            _ = OpenFileLocationAsync(vm);
     }
 
     void TileEdit_Click(object sender, RoutedEventArgs e)
@@ -1457,13 +1550,24 @@ public partial class LaunchToolView : UserControl
         return LauncherTarget.ResolveCommandOnPath(target) ?? target;
     }
 
-    internal async Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen)
+    internal async Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen, bool runAsAdmin = false)
     {
         try
         {
             var rawTarget = LauncherTarget.UnwrapOuterQuotes(vm.Item.Path.Trim());
+            if (runAsAdmin)
+            {
+                var kind = StartProcessForTests != null
+                    ? LauncherTarget.Classify(rawTarget, out _, out _)
+                    : await Task.Run(() => LauncherTarget.Classify(rawTarget, out _, out _));
+                if (kind is not (LaunchTargetKind.File or LaunchTargetKind.PathCommand))
+                    return false;
+            }
+
             var target = ResolveLaunchTarget(Environment.ExpandEnvironmentVariables(rawTarget));
             var psi = new ProcessStartInfo(target) { UseShellExecute = true };
+            if (runAsAdmin)
+                psi.Verb = "runas";
             if (!string.IsNullOrWhiteSpace(vm.Item.Arguments))
                 psi.Arguments = Environment.ExpandEnvironmentVariables(vm.Item.Arguments.Trim());
             if (!string.IsNullOrWhiteSpace(vm.Item.WorkingDir))
@@ -1472,10 +1576,17 @@ public partial class LaunchToolView : UserControl
 
             // 允许即将启动的子进程拿到前台焦点（尤其配合后续主窗口隐藏）
             Native.AllowSetForegroundWindow(Native.ASFW_ANY);
-            await Task.Run(() =>
+            if (StartProcessForTests is { } startHook)
             {
-                using var _ = Process.Start(psi);
-            });
+                startHook(psi);
+            }
+            else
+            {
+                await Task.Run(() =>
+                {
+                    using var _ = Process.Start(psi);
+                });
+            }
 
             vm.Item.LaunchCount++;
             vm.RefreshTip();
@@ -1485,10 +1596,75 @@ public partial class LaunchToolView : UserControl
             Launched?.Invoke(keepOpen);
             return true;
         }
+        catch (System.ComponentModel.Win32Exception ex) when (runAsAdmin && ex.NativeErrorCode == 1223)
+        {
+            // 用户在 UAC 弹窗点击取消，不作为错误提示
+            return false;
+        }
         catch (Exception ex)
         {
             AppLog.Error("LaunchToolView.Launch", ex);
             await WarnAsync(Loc.F("Launcher.LaunchFailedBody", vm.Item.Path), Loc.Get("Launcher.LaunchFailedTitle"));
+            return false;
+        }
+    }
+
+    internal static bool TryBuildExplorerSelectStartInfo(string? rawPath, out ProcessStartInfo? psi)
+    {
+        psi = null;
+        var trimmed = LauncherTarget.UnwrapOuterQuotes((rawPath ?? "").Trim());
+        if (trimmed.Length == 0) return false;
+
+        var kind = LauncherTarget.Classify(trimmed, out _, out var resolved);
+        if (kind is not (LaunchTargetKind.File or LaunchTargetKind.Directory or LaunchTargetKind.PathCommand) ||
+            string.IsNullOrWhiteSpace(resolved))
+        {
+            return false;
+        }
+
+        var full = Path.GetFullPath(resolved);
+        var clean = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var isDriveRoot = string.IsNullOrEmpty(Path.GetDirectoryName(clean));
+        psi = new ProcessStartInfo("explorer.exe")
+        {
+            Arguments = isDriveRoot ? $"\"{full}\"" : $"/select,\"{clean}\"",
+            UseShellExecute = true,
+        };
+        return true;
+    }
+
+    internal async Task<bool> OpenFileLocationAsync(TileVm vm)
+    {
+        try
+        {
+            var psi = StartProcessForTests != null
+                ? (TryBuildExplorerSelectStartInfo(vm.Item.Path, out var builtSync) ? builtSync : null)
+                : await Task.Run(() => TryBuildExplorerSelectStartInfo(vm.Item.Path, out var built) ? built : null);
+
+            if (psi == null)
+            {
+                await WarnAsync(Loc.F("Launcher.OpenLocationFailedBody", vm.Item.Path), Loc.Get("Launcher.LaunchFailedTitle"));
+                return false;
+            }
+
+            Native.AllowSetForegroundWindow(Native.ASFW_ANY);
+            if (StartProcessForTests is { } startHook)
+            {
+                startHook(psi);
+            }
+            else
+            {
+                await Task.Run(() =>
+                {
+                    using var _ = Process.Start(psi);
+                });
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaunchToolView.OpenFileLocation", ex);
+            await WarnAsync(Loc.F("Launcher.OpenLocationFailedBody", vm.Item.Path), Loc.Get("Launcher.LaunchFailedTitle"));
             return false;
         }
     }
@@ -1520,11 +1696,13 @@ public partial class LaunchToolView : UserControl
     {
         foreach (var f in files)
         {
-            if (!Directory.Exists(f) && !File.Exists(f)) continue;
-            if (cat.Items.Any(i => i.Path.Equals(f, StringComparison.OrdinalIgnoreCase))) continue;
+            var isDir = Directory.Exists(f);
+            if (!isDir && !File.Exists(f)) continue;
+            if (cat.Items.Any(i => SameLaunchPath(i.Path, f))) continue;
             var trimmed = f.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var name = Path.GetFileNameWithoutExtension(trimmed);
-            if (string.IsNullOrEmpty(name)) name = trimmed;
+            var fileName = Path.GetFileName(trimmed);
+            var name = isDir ? fileName : Path.GetFileNameWithoutExtension(trimmed);
+            if (string.IsNullOrEmpty(name)) name = string.IsNullOrEmpty(fileName) ? f : fileName;
             cat.Items.Add(new LaunchItem { Name = name, Path = f });
         }
     }

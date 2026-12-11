@@ -29,5 +29,8 @@ public sealed partial class Loc
         new("Launcher.PickFolder", ("选择文件夹", "Choose folder")),
         new("Launcher.PickWorkDir", ("选择工作目录", "Choose working directory")),
         new("Launcher.TilesName", ("快捷方式列表", "Shortcuts")),
+        new("Launcher.RunAsAdmin", ("以管理员身份运行", "Run as administrator")),
+        new("Launcher.OpenFileLocation", ("打开文件所在位置", "Open file location")),
+        new("Launcher.OpenLocationFailedBody", ("无法打开所在位置：{0}", "Could not open file location: {0}")),
     ];
 }

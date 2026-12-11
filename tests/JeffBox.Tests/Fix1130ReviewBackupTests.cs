@@ -54,8 +54,8 @@ public class Fix1130ReviewBackupTests
             Assert.Equal(before, Snapshot(sb.DataDir));
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
             Assert.Empty(EmptyDirectories(sb.DataDir)); // 提交阶段新建的目录不能留成空目录
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -100,8 +100,8 @@ public class Fix1130ReviewBackupTests
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
             Assert.Equal("本地附件", File.ReadAllText(pic));
             Assert.Empty(EmptyDirectories(sb.DataDir));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -132,6 +132,7 @@ public class Fix1130ReviewBackupTests
             if (string.Equals(original, keepPath, StringComparison.OrdinalIgnoreCase))
                 Directory.CreateDirectory(original);
         };
+        string? quarantineToClean = null;
         try
         {
             using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
@@ -141,6 +142,7 @@ public class Fix1130ReviewBackupTests
             }
 
             var ex = Assert.Throws<ImportRollbackIncompleteException>(() => DataBackup.Restore(zipPath));
+            quarantineToClean = ex.QuarantineRoot;
 
             // 隔离目录保留，没放回的原文件仍在里面
             Assert.StartsWith("jb-restore-", Path.GetFileName(ex.QuarantineRoot));
@@ -159,7 +161,7 @@ public class Fix1130ReviewBackupTests
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
             Assert.DoesNotContain(EmptyDirectories(sb.DataDir),
                 d => !string.Equals(d, keepPath, StringComparison.OrdinalIgnoreCase)); // keep.txt 的原路径被钩子占成了目录，不算
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(sb.GetStagingDirectories());
 
             // 留痕日志写在放回结束之后：被放回来的旧 crash.log 里能看到滞留记录（含隔离目录路径与清单）
             var log = File.ReadAllText(AppLog.LogPath);
@@ -172,8 +174,8 @@ public class Fix1130ReviewBackupTests
             DataBackup.OnMovingStagedFile = null;
             DataBackup.OnRestoringQuarantined = null;
             DeleteFileIfExists(zipPath);
-            foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"))
-                Directory.Delete(d, true);
+            if (quarantineToClean != null && Directory.Exists(quarantineToClean))
+                Directory.Delete(quarantineToClean, true);
         }
     }
 
@@ -208,8 +210,8 @@ public class Fix1130ReviewBackupTests
 
             Assert.Equal("本地附件", File.ReadAllText(pic));
             Assert.Empty(EmptyDirectories(sb.DataDir));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -241,7 +243,7 @@ public class Fix1130ReviewBackupTests
             // 成功时以包里的版本为准；包里没有 todos.json，本地待办仍受保护
             Assert.Equal("备份里的图", File.ReadAllText(pic));
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -346,6 +348,7 @@ public class Fix1130ReviewBackupTests
                 Directory.CreateDirectory(original);
         };
         var zipPath = TempZip("jb-marker-stranded");
+        string? quarantineToClean = null;
         try
         {
             var preimportCopy = DataBackup.ExportToTemp(preimportDir);
@@ -355,6 +358,7 @@ public class Fix1130ReviewBackupTests
                 WriteEntry(z, "newdir/last.txt", "移到这个文件时注入失败");
             }
             var ex = Assert.Throws<ImportRollbackIncompleteException>(() => DataBackup.Restore(zipPath));
+            quarantineToClean = ex.QuarantineRoot;
 
             // 回滚有滞留：标记保留，并指向仍持有原文件的隔离目录
             Assert.True(File.Exists(markerPath));
@@ -391,8 +395,8 @@ public class Fix1130ReviewBackupTests
             DataBackup.OnMovingStagedFile = null;
             DataBackup.OnRestoringQuarantined = null;
             DeleteFileIfExists(zipPath);
-            foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"))
-                Directory.Delete(d, true);
+            if (quarantineToClean != null && Directory.Exists(quarantineToClean))
+                Directory.Delete(quarantineToClean, true);
             if (Directory.Exists(preimportDir)) Directory.Delete(preimportDir, true);
         }
     }
@@ -542,7 +546,7 @@ public class Fix1130ReviewBackupTests
                 if (string.Equals(original, cloudExtra, StringComparison.OrdinalIgnoreCase))
                 {
                     // 放回时原位置已空、文件确实躺在隔离目录里：它被当作普通文件隔离了
-                    var quarantine = Assert.Single(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+                    var quarantine = Assert.Single(sb.GetQuarantineDirectories());
                     Assert.False(File.Exists(original));
                     Assert.True(File.Exists(Path.Combine(quarantine, "cloud", "extra.txt")));
                 }
@@ -561,8 +565,8 @@ public class Fix1130ReviewBackupTests
 
             Assert.Equal(before, Snapshot(sb.DataDir));
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -686,8 +690,8 @@ public class Fix1130ReviewBackupTests
 
             Assert.Equal(before, Snapshot(sb.DataDir)); // 数据目录未被触碰
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*")); // 没留下暂存目录
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories()); // 没留下暂存目录
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {
@@ -724,7 +728,7 @@ public class Fix1130ReviewBackupTests
 
             Assert.Equal(before, Snapshot(sb.DataDir));
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
+            Assert.Empty(sb.GetStagingDirectories());
         }
         finally
         {
@@ -798,8 +802,8 @@ public class Fix1130ReviewBackupTests
 
             Assert.Equal(before, Snapshot(sb.DataDir));
             Assert.Equal("本地待办", TodoStorage.Load()[0].Text);
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-staging-*"));
-            Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "jb-restore-*"));
+            Assert.Empty(sb.GetStagingDirectories());
+            Assert.Empty(sb.GetQuarantineDirectories());
         }
         finally
         {

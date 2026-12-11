@@ -521,6 +521,12 @@
                         <ContextMenu x:Name="TileMenu" Opened="TileMenu_Opened" Closed="TileMenu_Closed">
                             <MenuItem Header="{Binding [LaunchOpen], Source={x:Static svc:Loc.Instance}}"
                                       Click="TileOpen_Click" />
+                            <MenuItem x:Name="TileRunAsAdminItem"
+                                      Header="{Binding [Launcher.RunAsAdmin], Source={x:Static svc:Loc.Instance}}"
+                                      Click="TileRunAsAdmin_Click" />
+                            <MenuItem x:Name="TileOpenLocationItem"
+                                      Header="{Binding [Launcher.OpenFileLocation], Source={x:Static svc:Loc.Instance}}"
+                                      Click="TileOpenLocation_Click" />
                             <MenuItem Header="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
                                       Click="TileEdit_Click" />
                             <Separator />

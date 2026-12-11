@@ -41,6 +41,45 @@ public static class SystemIntegration
         return space > 0 ? s[..space] : s;
     }
 
+    public static bool IsRunValuePointingToExe(string? existingRunValue, string? currentExePath)
+    {
+        if (string.IsNullOrWhiteSpace(existingRunValue) || string.IsNullOrWhiteSpace(currentExePath))
+            return false;
+        var regExe = ExtractExePath(existingRunValue);
+        if (string.IsNullOrWhiteSpace(regExe))
+            return false;
+        try
+        {
+            return string.Equals(
+                System.IO.Path.GetFullPath(regExe),
+                System.IO.Path.GetFullPath(currentExePath),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return string.Equals(regExe, currentExePath, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>检测 HKCU\...\Run\JeffBox 是否已指向当前可执行文件（如安装器勾选 autostart 后首次启动）</summary>
+    public static bool IsAutoStartRegistered(string? exePath = null, bool? isSandbox = null, RegistryKey? root = null)
+    {
+        if (isSandbox ?? AppPaths.IsSandbox) return false;
+        exePath ??= Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath)) return false;
+        root ??= Registry.CurrentUser;
+        try
+        {
+            var runVal = ReadValue(root, RunKeyPath, RunValueName);
+            return IsRunValuePointingToExe(runVal, exePath);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("SystemIntegration.IsAutoStartRegistered", "Failed reading Run registry value", ex);
+            return false;
+        }
+    }
+
     public static bool ShouldHealAutoStart(bool autoStartEnabled, string? existingRunValue, string? currentExePath)
     {
         if (string.IsNullOrWhiteSpace(currentExePath)) return false;

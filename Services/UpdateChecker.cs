@@ -32,7 +32,7 @@ public static class UpdateChecker
     static readonly string UserAgentValue =
         typeof(UpdateChecker).Assembly.GetName().Version is { } v
             ? $"JeffBox/{v.Major}.{v.Minor}.{v.Build}"
-            : "JeffBox/1.1.0";
+            : "JeffBox/1.2.0";
 
     static readonly Lazy<HttpClient> LazyClient = new(() =>
     {
@@ -56,7 +56,10 @@ public static class UpdateChecker
 
         var plusIdx = s.IndexOf('+');
         if (plusIdx >= 0)
+        {
+            if (plusIdx == s.Length - 1) return false;
             s = s[..plusIdx];
+        }
 
         var dashIdx = s.IndexOf('-');
         string core;
@@ -64,7 +67,18 @@ public static class UpdateChecker
         {
             core = s[..dashIdx];
             var pre = s[(dashIdx + 1)..].Trim();
-            preRelease = pre.Length > 0 ? pre : null;
+            if (pre.Length == 0)
+                return false; // 拒绝空预发布后缀（如 "1.1.0-"），绝不提权为正式版
+            foreach (var seg in pre.Split('.'))
+            {
+                if (seg.Length == 0) return false;
+                foreach (var ch in seg)
+                {
+                    if (!char.IsAsciiLetterOrDigit(ch) && ch != '-')
+                        return false;
+                }
+            }
+            preRelease = pre;
         }
         else
         {
@@ -100,7 +114,56 @@ public static class UpdateChecker
         if (preL == null && preR == null) return 0;
         if (preL == null) return 1;
         if (preR == null) return -1;
-        return string.Compare(preL, preR, StringComparison.OrdinalIgnoreCase);
+        return ComparePreRelease(preL, preR);
+    }
+
+    static int ComparePreRelease(string preL, string preR)
+    {
+        var partsL = preL.Split('.');
+        var partsR = preR.Split('.');
+        var minLen = Math.Min(partsL.Length, partsR.Length);
+        for (int i = 0; i < minLen; i++)
+        {
+            var segL = partsL[i];
+            var segR = partsR[i];
+            var numL = IsAllAsciiDigits(segL);
+            var numR = IsAllAsciiDigits(segR);
+            int cmp;
+            if (numL && numR)
+            {
+                cmp = CompareNumericIdentifier(segL, segR);
+            }
+            else if (numL != numR)
+            {
+                // SemVer 2.0 §11.4.3: 纯数字标识符优先级低于含字母/连字符的标识符
+                cmp = numL ? -1 : 1;
+            }
+            else
+            {
+                cmp = string.Compare(segL, segR, StringComparison.OrdinalIgnoreCase);
+            }
+            if (cmp != 0) return cmp;
+        }
+        return partsL.Length.CompareTo(partsR.Length);
+    }
+
+    static bool IsAllAsciiDigits(string s)
+    {
+        if (s.Length == 0) return false;
+        foreach (var c in s)
+        {
+            if (!char.IsAsciiDigit(c)) return false;
+        }
+        return true;
+    }
+
+    static int CompareNumericIdentifier(string a, string b)
+    {
+        var ta = a.TrimStart('0');
+        var tb = b.TrimStart('0');
+        if (ta.Length != tb.Length)
+            return ta.Length.CompareTo(tb.Length);
+        return string.CompareOrdinal(ta, tb);
     }
 
     public static bool IsNewerVersion(string currentVersion, string? latestTag)
@@ -166,6 +229,11 @@ public static class UpdateChecker
         HttpClient? httpClient = null)
     {
         var curDisplay = NormalizeDisplayVersion(currentVersion);
+        if (!TryParseSemVer(currentVersion, out _, out _))
+        {
+            AppLog.Warn("UpdateChecker", $"Invalid current version: {currentVersion}");
+            return new UpdateCheckResult(UpdateStatus.Failed, curDisplay, ErrorMessage: "Invalid current version");
+        }
         try
         {
             var client = httpClient ?? LazyClient.Value;

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Media;
+using Microsoft.Win32;
 using Color = System.Windows.Media.Color;
 using Brush = System.Windows.Media.Brush;
 using Application = System.Windows.Application;
@@ -16,6 +17,13 @@ public static class Theme
 {
     public const string Light = "light";
     public const string Dark = "dark";
+    public const string System = "system";
+
+    public const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    public const string AppsUseLightThemeValueName = "AppsUseLightTheme";
+
+    /// <summary>测试注入点：覆盖系统深浅色探测（true = 系统深色，false = 系统浅色；null = 读 HKCU 注册表）</summary>
+    internal static Func<bool>? SystemUsesDarkOverride;
 
     static readonly Dictionary<string, (Color Light, Color Dark)> Palette = new()
     {
@@ -26,7 +34,7 @@ public static class Theme
         ["Pill"] = (FromHex("#ECEEF5"), FromHex("#2C3140")),
         ["Line"] = (FromHex("#E6E8F1"), FromHex("#383E4E")),
         ["HoverBg"] = (FromHex("#EAECF4"), FromHex("#2C3140")),
-        ["ChipBg"] = (FromHex("#F1F3FA"), FromHex("#2C3140")),
+        ["ChipBg"] = (FromHex("#F1F3FA"), FromHex("#272B38")),
         ["CalEmptyBg"] = (FromHex("#EAEDF5"), FromHex("#1D212B")),
         ["CalTaskBg"] = (FromHex("#FFFFFF"), FromHex("#2A3040")),
         ["TrackOff"] = (FromHex("#DCE0EC"), FromHex("#3A4050")),
@@ -66,7 +74,13 @@ public static class Theme
         ["AccentShadowColor"] = (FromHex("#3C5AE4"), FromHex("#849DFF")),
     };
 
+    /// <summary>当前实际生效的主题（始终为 "light" 或 "dark"）</summary>
     public static string Current { get; private set; } = Light;
+
+    /// <summary>用户请求的主题模式（"light" / "dark" / "system"）</summary>
+    public static string RequestedMode { get; private set; } = Light;
+
+    public static bool IsSystemMode => RequestedMode == System;
 
     public static bool IsDark => Current == Dark;
 
@@ -80,9 +94,45 @@ public static class Theme
 
     public static bool HasColor(string key) => ColorPalette.ContainsKey(key);
 
+    public static bool IsSystemDark(RegistryKey? root = null)
+    {
+        if (SystemUsesDarkOverride != null)
+            return SystemUsesDarkOverride();
+
+        try
+        {
+            root ??= Registry.CurrentUser;
+            using var key = root.OpenSubKey(PersonalizeKeyPath, writable: false);
+            var raw = key?.GetValue(AppsUseLightThemeValueName);
+            return raw switch
+            {
+                int i => i == 0,
+                long l => l == 0,
+                byte[] bytes when bytes.Length > 0 => bytes[0] == 0,
+                string s when int.TryParse(s, out var parsed) => parsed == 0,
+                _ => false,
+            };
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string DetectSystemTheme(RegistryKey? root = null) =>
+        IsSystemDark(root) ? Dark : Light;
+
+    public static string ResolveEffectiveTheme(string? mode)
+    {
+        if (string.Equals(mode, Dark, StringComparison.OrdinalIgnoreCase)) return Dark;
+        if (string.Equals(mode, System, StringComparison.OrdinalIgnoreCase)) return DetectSystemTheme();
+        return Light;
+    }
+
     public static Color Color(string key, string? mode = null)
     {
-        var dark = (mode ?? Current) == Dark;
+        var effective = mode == null ? Current : ResolveEffectiveTheme(mode);
+        var dark = effective == Dark;
         if (Palette.TryGetValue(key, out var c) || ColorPalette.TryGetValue(key, out c))
             return dark ? c.Dark : c.Light;
         return Colors.Gray;
@@ -131,7 +181,34 @@ public static class Theme
 
     public static void Apply(string mode)
     {
-        Current = mode == Dark ? Dark : Light;
+        var normalizedMode = string.Equals(mode, Dark, StringComparison.OrdinalIgnoreCase)
+            ? Dark
+            : string.Equals(mode, System, StringComparison.OrdinalIgnoreCase)
+                ? System
+                : Light;
+        var effective = normalizedMode == System ? DetectSystemTheme() : normalizedMode;
+        ApplyCore(normalizedMode, effective);
+    }
+
+    /// <summary>
+    /// 当处于跟随系统主题（"system"）时重新读取 Windows AppsUseLightTheme，
+    /// 若系统深浅色已变化则立即重刷全局资源并触发 Changed；返回是否发生了主题切换。
+    /// </summary>
+    public static bool RefreshSystemThemeIfNeeded()
+    {
+        if (RequestedMode != System)
+            return false;
+        var next = DetectSystemTheme();
+        if (next == Current)
+            return false;
+        ApplyCore(System, next);
+        return true;
+    }
+
+    static void ApplyCore(string requestedMode, string effectiveMode)
+    {
+        RequestedMode = requestedMode;
+        Current = effectiveMode == Dark ? Dark : Light;
         if (Application.Current is { } app)
         {
             var res = app.Resources;
