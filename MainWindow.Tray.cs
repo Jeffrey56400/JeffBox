@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using TodoApp.Services;
 
@@ -78,14 +79,17 @@ public partial class MainWindow
 
     void OnTrayBalloonClicked()
     {
-        _ignoreNextBalloonClose = true;
+        // Win32 NIN_BALLOONUSERCLICK 之后系统不会再补发 NIN_BALLOONHIDE/TIMEOUT，
+        // 不能置残留忽略标志（否则会吞掉下一枚提醒气泡的手动关闭事件）
+        bool wasReminder = _trayBalloonIsReminder;
+        _trayBalloonIsReminder = false;
         var act = _trayBalloonClick;
         _trayBalloonClick = null;
         if (act != null)
         {
             act();
             // 提醒气泡被点击后若已提升为窗口横幅，就不再立即结束它（用户还要与横幅交互）
-            if (!_trayBalloonIsReminder || BannerHost.Visibility != Visibility.Visible)
+            if (!wasReminder || BannerHost.Visibility != Visibility.Visible)
                 DismissCurrentReminder();
         }
         else
@@ -96,13 +100,7 @@ public partial class MainWindow
 
     void OnTrayBalloonClosed()
     {
-        if (_ignoreNextBalloonClose)
-        {
-            _ignoreNextBalloonClose = false;
-            return;
-        }
         // 关闭消息不带气泡身份：新气泡刚替换旧气泡时紧接着到达的关闭，属于被替换的那一枚
-        //（警告正在显示时提醒到点把它顶掉，系统随后补发旧警告的关闭），不得动当前这枚提醒
         if (Environment.TickCount64 - _trayBalloonShownAt < BalloonReplaceGraceMs) return;
         // 只有提醒气泡的关闭/超时才推进提醒队列；警告/信息气泡的关闭不得动它
         bool wasReminder = _trayBalloonIsReminder;
@@ -142,13 +140,13 @@ public partial class MainWindow
         open.Click += (_, _) => ShowFromTray();
 
         var tabTodo = new MenuItem { Header = Loc.Get("NavTodo") };
-        tabTodo.Click += (_, _) => { SwitchTool(ToolTab.Todo); ShowFromTray(); };
+        tabTodo.Click += (_, _) => { CloseOverlaysBeforeToolSwitch(); SwitchTool(ToolTab.Todo); ShowFromTray(); };
 
         var tabMd = new MenuItem { Header = Loc.Get("NavMd") };
-        tabMd.Click += (_, _) => { SwitchTool(ToolTab.Md); ShowFromTray(); };
+        tabMd.Click += (_, _) => { CloseOverlaysBeforeToolSwitch(); SwitchTool(ToolTab.Md); ShowFromTray(); };
 
         var tabLaunch = new MenuItem { Header = Loc.Get("NavLaunch") };
-        tabLaunch.Click += (_, _) => { SwitchTool(ToolTab.Launch); ShowFromTray(); };
+        tabLaunch.Click += (_, _) => { CloseOverlaysBeforeToolSwitch(); SwitchTool(ToolTab.Launch); ShowFromTray(); };
 
         var settingsItem = new MenuItem { Header = Loc.Get("SettingsTip") };
         settingsItem.Click += (_, _) => { ShowFromTray(); ShowSettings(); };
@@ -217,8 +215,6 @@ public partial class MainWindow
 
     public void ShowFromTray()
     {
-        // 所有呼出方式（全局热键/直达热键/托盘/快捷方式二次启动）的总入口。
-        // 若此前以 --minimized 启动，此时才真正实例化并显示当前选中的工具页
         bool firstShow = !_shownOnce;
         _shownOnce = true;
         bool wasHiddenOrMinimized = !IsVisible || WindowState == WindowState.Minimized;
@@ -238,9 +234,6 @@ public partial class MainWindow
             }
         }
 
-        // 顺序很关键：必须先把窗口真正显示并还原成 Normal（最小化时 GetWindowRect 是
-        // (-32000,-32000) 假坐标、隐藏时 WindowState 只是缓存值），物理像素定位才有效；
-        // 窗口已可见只是被遮挡或失焦时不再重定位，避免把用户摆好的窗口移走
         if (!IsVisible)
             Show();
         if (WindowState == WindowState.Minimized)
@@ -249,13 +242,42 @@ public partial class MainWindow
             ApplyOpenPosition();
 
         BringWindowToFront();
+        if (Topmost != _isAlwaysOnTop)
+            Topmost = _isAlwaysOnTop;
+        UpdatePinButtonState();
 
-        if (_tab == ToolTab.Launch)
+        // 模态弹窗或业务浮层开启期间，禁止把键盘焦点劫持到遮罩背后的输入框/编辑器/启动器
+        if (Views.ThemeDialog.IsOpen)
+        {
+            FocusActiveThemeDialog();
+        }
+        else if (SettingsOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, SettingsOverlay))
+                FocusSettingsOnOpen();
+        }
+        else if (MoveOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, MoveOverlay))
+                MoveSearchBox.Focus();
+        }
+        else if (DetailOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, DetailOverlay))
+                DetailTitleBox.Focus();
+        }
+        else if (_tab == ToolTab.Launch)
+        {
             EnsureLaunchView().OnShown();
+        }
         else if (_tab == ToolTab.Md)
+        {
             EnsureMdView().FocusEditor();
+        }
         else
+        {
             InputBox.Focus();
+        }
 
         if (!_startupPromptsRan)
             _ = Dispatcher.BeginInvoke(() => _ = RunStartupPromptsIfReadyAsync(), DispatcherPriority.Loaded);
@@ -272,10 +294,18 @@ public partial class MainWindow
         Native.SetForegroundWindow(_hwnd);
         if (Native.GetForegroundWindow() == _hwnd) return;
 
-        // 兜底 1：短暂置顶再取消，先把窗口抬到 Z 序最前并重新请求前台
-        var prevTopmost = Topmost;
-        Topmost = true;
-        Topmost = prevTopmost;
+        // 兜底 1：置顶脉冲抬升 Z 序（已置顶时做 false→true 重新断言 HWND_TOPMOST，未置顶时做 true→false）
+        var prevTopmost = _isAlwaysOnTop || Topmost;
+        if (prevTopmost)
+        {
+            Topmost = false;
+            Topmost = true;
+        }
+        else
+        {
+            Topmost = true;
+            Topmost = false;
+        }
         Native.SetForegroundWindow(_hwnd);
         Activate();
         if (Native.GetForegroundWindow() == _hwnd) return;
@@ -313,11 +343,24 @@ public partial class MainWindow
         return !WindowZOrder.IsOccluded(self, above);
     }
 
+    internal bool IsWindowInFrontForMainToggle()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized || _hwnd == IntPtr.Zero)
+            return false;
+        // 置顶（Pin）模式下窗口常驻于其他应用上方供对照查看：主热键应允许一键干脆收起而无需连按两次
+        if (!Topmost && !WindowZOrder.IsForegroundOwnedByCurrentProcess())
+            return false;
+        if (!WindowZOrder.TryGetWindowBounds(_hwnd, out var self) || self.right <= self.left || self.bottom <= self.top)
+            return false;
+        var above = WindowZOrder.GetVisibleBoundsAbove(_hwnd);
+        return !WindowZOrder.IsOccluded(self, above);
+    }
+
     internal bool IsWindowInFrontForTray()
     {
         if (!IsVisible || WindowState == WindowState.Minimized || _hwnd == IntPtr.Zero)
             return false;
-        if (!WindowZOrder.IsForegroundOwnedByCurrentProcess() && !WindowZOrder.IsForegroundShellTray())
+        if (!Topmost && !WindowZOrder.IsForegroundOwnedByCurrentProcess() && !WindowZOrder.IsForegroundShellTray())
             return false;
         if (!WindowZOrder.TryGetWindowBounds(_hwnd, out var self) || self.right <= self.left || self.bottom <= self.top)
             return false;
@@ -340,7 +383,7 @@ public partial class MainWindow
 
     void ToggleWindow()
     {
-        if (WindowZOrder.Decide(IsWindowInFront(), sameTab: true, isMainHotkey: true) == SummonAction.Hide)
+        if (WindowZOrder.Decide(IsWindowInFrontForMainToggle(), sameTab: true, isMainHotkey: true) == SummonAction.Hide)
             HideToTray(showTip: false);
         else
             ShowFromTray();
@@ -387,8 +430,14 @@ public partial class MainWindow
         _tray.Text = string.Join(" · ", parts);
     }
 
-    // 托盘快捷菜单（主热键快捷项）
-    void SetHotkey(string id) => TrySetSlot(HkSlot.Main, id);
+    // 托盘快捷菜单（主热键快捷项）：跨槽位重复冲突时 TrySetSlot 未弹气泡，此处补齐警告
+    void SetHotkey(string id)
+    {
+        bool wasDup = DupInOtherSlot(HkSlot.Main, id);
+        var err = TrySetSlot(HkSlot.Main, id);
+        if (!string.IsNullOrEmpty(err) && wasDup)
+            ShowTrayWarning(Loc.Get("HotkeyFailTitle"), err);
+    }
 
     void SyncHotkeyChecks()
     {
@@ -405,7 +454,7 @@ public partial class MainWindow
     public void ShowTrayWarning(string title, string msg)
     {
         _trayBalloonClick = null;
-        _trayBalloonIsReminder = false; // 警告气泡替换当前气泡后，旧提醒不再随其关闭推进
+        _trayBalloonIsReminder = false;
         _trayBalloonShownAt = Environment.TickCount64;
         _tray?.ShowBalloonTip(4000, title, msg, TrayBalloonIcon.Warning);
     }

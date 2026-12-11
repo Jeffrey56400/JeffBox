@@ -484,6 +484,43 @@
             </Setter>
         </Style>
 
+        <Style x:Key="CaptionToggleBtn" TargetType="ToggleButton">
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="CloseBtn" TargetType="Button" BasedOn="{StaticResource CaptionBtn}">
             <Setter Property="Template">
                 <Setter.Value>
@@ -1012,6 +1049,11 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                         VerticalAlignment="Center" Margin="0,0,8,0">
+                <ToggleButton x:Name="PinBtn" Style="{StaticResource CaptionToggleBtn}"
+                              ToolTip="置顶窗口 (Ctrl+Shift+T)"
+                              Click="PinBtn_Click">
+                    <TextBlock x:Name="PinBtnIcon" FontFamily="{StaticResource IconFont}" Text="&#xE718;" FontSize="12" />
+                </ToggleButton>
                 <Button x:Name="SettingsBtn" Style="{StaticResource CaptionBtn}"
                         ToolTip="设置"
                         AutomationProperties.Name="{Binding [SettingsTip], Source={x:Static svc:Loc.Instance}}"
@@ -1131,7 +1173,7 @@
             <Border x:Name="NewDetailsPanel" Visibility="Collapsed" Background="{DynamicResource Card}"
                     BorderBrush="{DynamicResource Line}" BorderThickness="1.4"
                     CornerRadius="12" Padding="12,10" Margin="0,0,0,2"
-                    MaxHeight="{Binding ActualHeight, RelativeSource={RelativeSource FindAncestor, AncestorType=Window}}">
+                    MaxHeight="320">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270"
                                       Opacity="0.08" Color="{DynamicResource ShadowColor}" />
@@ -1288,6 +1330,8 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="6" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="8" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -1320,9 +1364,11 @@
             </Grid>
             <ToggleButton x:Name="QuickTodayBtn" Grid.Column="2" Style="{StaticResource FilterChipToggle}"
                           Content="今日" Checked="QuickTodayBtn_Changed" Unchecked="QuickTodayBtn_Changed" Height="32" />
-            <ToggleButton x:Name="QuickOverdueBtn" Grid.Column="4" Style="{StaticResource FilterChipToggle}"
+            <ToggleButton x:Name="QuickUpcomingBtn" Grid.Column="4" Style="{StaticResource FilterChipToggle}"
+                          Content="近7天" Checked="QuickUpcomingBtn_Changed" Unchecked="QuickUpcomingBtn_Changed" Height="32" />
+            <ToggleButton x:Name="QuickOverdueBtn" Grid.Column="6" Style="{StaticResource FilterChipToggle}"
                           Content="逾期" Checked="QuickOverdueBtn_Changed" Unchecked="QuickOverdueBtn_Changed" Height="32" />
-            <ComboBox x:Name="SortCombo" Grid.Column="6" Style="{StaticResource FlatCombo}"
+            <ComboBox x:Name="SortCombo" Grid.Column="8" Style="{StaticResource FlatCombo}"
                       MinWidth="104" SelectionChanged="SortCombo_SelectionChanged"
                       AutomationProperties.Name="{Binding [Todo.SortTip], Source={x:Static svc:Loc.Instance}}" />
         </Grid>
@@ -1466,25 +1512,7 @@
                 </Border>
             </Popup>
 
-            <!-- 删除后 5 秒撤销提示条 -->
-            <Border x:Name="UndoToast" Visibility="Collapsed" VerticalAlignment="Bottom"
-                    HorizontalAlignment="Center" Margin="0,0,0,12"
-                    Background="{DynamicResource Card}"
-                    BorderBrush="{DynamicResource Line}" BorderThickness="1.2"
-                    CornerRadius="10" Padding="14,8">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.20" Color="{DynamicResource ShadowColor}" />
-                </Border.Effect>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="UndoMsgTb" Foreground="{DynamicResource TextMain}" FontSize="12.5" VerticalAlignment="Center"
-                               MaxWidth="250" TextTrimming="CharacterEllipsis" />
-                    <Button x:Name="UndoBtn" Style="{StaticResource ChipBtn}" Content="撤销"
-                            Margin="12,0,0,0" Padding="9,3" Click="UndoBtn_Click" VerticalAlignment="Center" />
-                    <Button x:Name="UndoDismissBtn" Style="{StaticResource GhostBtn}" Content="✕" FontSize="10"
-                            Margin="6,0,0,0" Click="UndoDismissBtn_Click" VerticalAlignment="Center"
-                            AutomationProperties.Name="{Binding [Todo.DismissUndo], Source={x:Static svc:Loc.Instance}}" />
-                </StackPanel>
-            </Border>
+            <!-- 删除后 5 秒撤销提示条已提升至 RootGrid 顶层（高于 DetailOverlay） -->
         </Grid>
 
         <!-- ======== 底栏 ======== -->
@@ -1494,9 +1522,13 @@
             <Grid Margin="2,9,2,0">
                 <TextBlock x:Name="DoneText" Text="已完成 0 / 0" FontSize="12"
                            Foreground="{DynamicResource TextSub}" VerticalAlignment="Center" />
-                <Button x:Name="ClearDoneBtn" Style="{StaticResource GhostBtn}"
-                        Content="清除已完成" HorizontalAlignment="Right"
-                        Visibility="Collapsed" Click="ClearDoneBtn_Click" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="ReviewBtn" Style="{StaticResource GhostBtn}"
+                            Content="生成复盘" Click="ReviewBtn_Click" />
+                    <Button x:Name="ClearDoneBtn" Style="{StaticResource GhostBtn}"
+                            Content="清除已完成" Margin="8,0,0,0"
+                            Visibility="Collapsed" Click="ClearDoneBtn_Click" />
+                </StackPanel>
             </Grid>
         </StackPanel>
 
@@ -1504,7 +1536,7 @@
         </Grid><!-- /主内容区 -->
 
         <!-- ======== 到期提醒横幅 ======== -->
-        <Grid x:Name="BannerHost" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
+        <Grid x:Name="BannerHost" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed"
               VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0">
             <Border x:Name="BannerCard" CornerRadius="14" Padding="16,11" MinWidth="330" Opacity="1"
                     MouseEnter="BannerCard_MouseEnter" MouseLeave="BannerCard_MouseLeave">
@@ -1653,6 +1685,8 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="12" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <CheckBox x:Name="RemindToggle" Grid.Column="0"
                                       Style="{StaticResource SwitchCheck}" VerticalAlignment="Center"
@@ -1664,6 +1698,10 @@
                                            FontSize="11" Foreground="{DynamicResource TextSub}"
                                            Margin="0,2,0,0" TextWrapping="Wrap" />
                             </StackPanel>
+                            <ComboBox x:Name="DetailRemindAdvanceCombo" Grid.Column="4"
+                                      Style="{StaticResource FlatCombo}" Width="112"
+                                      VerticalAlignment="Center"
+                                      SelectionChanged="DetailRemindAdvanceCombo_SelectionChanged" />
                         </Grid>
                         <StackPanel x:Name="DetailSnoozePanel" Orientation="Horizontal" Margin="52,8,0,0" Visibility="Collapsed">
                             <Button x:Name="DetailSnooze15mBtn" Style="{StaticResource ChipBtn}"
@@ -1971,5 +2009,25 @@
                 </Grid>
             </Border>
         </Grid>
+
+        <!-- 删除后 5 秒撤销提示条（位于 DetailOverlay 之上，允许在详情浮层内删除子任务后直接点击撤销） -->
+        <Border x:Name="UndoToast" Grid.Row="1" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Bottom"
+                HorizontalAlignment="Center" Margin="0,0,0,58"
+                Background="{DynamicResource Card}"
+                BorderBrush="{DynamicResource Line}" BorderThickness="1.2"
+                CornerRadius="10" Padding="14,8">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.20" Color="{DynamicResource ShadowColor}" />
+            </Border.Effect>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="UndoMsgTb" Foreground="{DynamicResource TextMain}" FontSize="12.5" VerticalAlignment="Center"
+                           MaxWidth="250" TextTrimming="CharacterEllipsis" />
+                <Button x:Name="UndoBtn" Style="{StaticResource ChipBtn}" Content="撤销"
+                        Margin="12,0,0,0" Padding="9,3" Click="UndoBtn_Click" VerticalAlignment="Center" />
+                <Button x:Name="UndoDismissBtn" Style="{StaticResource GhostBtn}" Content="✕" FontSize="10"
+                        Margin="6,0,0,0" Click="UndoDismissBtn_Click" VerticalAlignment="Center"
+                        AutomationProperties.Name="{Binding [Todo.DismissUndo], Source={x:Static svc:Loc.Instance}}" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

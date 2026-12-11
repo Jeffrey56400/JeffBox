@@ -6,7 +6,13 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    const int WM_TIMECHANGE = 0x001E;
+    const int WM_DISPLAYCHANGE = 0x007E;
+    const int WM_POWERBROADCAST = 0x0218;
     const int WM_HOTKEY = 0x0312;
+
+    const int PBT_APMRESUMESUSPEND = 0x0007;
+    const int PBT_APMRESUMEAUTOMATIC = 0x0012;
 
     IntPtr _hwnd;
     HwndSource? _hookSource;
@@ -60,7 +66,7 @@ public partial class MainWindow
     {
         if (msg == WM_HOTKEY)
         {
-            var id = wParam.ToInt32();
+            var id = (int)wParam.ToInt64();
             if (id == HkIds[(int)HkSlot.Main])
             {
                 if (!IsSlotCapturing(HkSlot.Main)) ToggleWindow();
@@ -83,14 +89,39 @@ public partial class MainWindow
                 handled = true;
             }
         }
+        else if (msg == WM_POWERBROADCAST)
+        {
+            int powerEvent = (int)(wParam.ToInt64() & 0xFFFF);
+            if (powerEvent is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND)
+            {
+                _ = Dispatcher.BeginInvoke(OnSystemResumeOrTimeChanged);
+            }
+        }
+        else if (msg == WM_TIMECHANGE)
+        {
+            _ = Dispatcher.BeginInvoke(OnSystemResumeOrTimeChanged);
+        }
+        else if (msg == WM_DISPLAYCHANGE)
+        {
+            _ = Dispatcher.BeginInvoke(OnDisplayChanged);
+        }
         return IntPtr.Zero;
     }
 
+    internal void CloseOverlaysBeforeToolSwitch()
+    {
+        if (MoveOverlay.Visibility == Visibility.Visible) CloseMoveOverlay();
+        if (DetailOverlay.Visibility == Visibility.Visible) CloseDetail();
+        if (SettingsOverlay.Visibility == Visibility.Visible) CloseSettings();
+    }
+
     /// <summary>工具直达：未在最前→切换并呼出；在最前且就是目标页→收起；在最前但在其他页→切换。
-    /// 热键呼出意味着用户要立刻用工具，浮层不应挡着</summary>
+    /// 必须在切换并聚焦目标工具页之前先收起各浮层，避免 CloseDetail/CloseSettings 把刚授予新页的焦点抢回旧控件。</summary>
     void SummonTool(ToolTab tab)
     {
-        switch (WindowZOrder.Decide(IsWindowInFront(), sameTab: tab == _tab, isMainHotkey: false))
+        var action = WindowZOrder.Decide(IsWindowInFront(), sameTab: tab == _tab, isMainHotkey: false);
+        CloseOverlaysBeforeToolSwitch();
+        switch (action)
         {
             case SummonAction.BringToFront:
                 SwitchTool(tab);
@@ -103,9 +134,6 @@ public partial class MainWindow
                 SwitchTool(tab);
                 break;
         }
-        // 热键呼出意味着用户要立刻用工具，浮层不应挡着
-        if (SettingsOverlay.Visibility == Visibility.Visible) CloseSettings();
-        if (DetailOverlay.Visibility == Visibility.Visible) CloseDetail();
     }
 
     void InitHotkeyBoxes()

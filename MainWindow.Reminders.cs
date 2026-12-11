@@ -12,12 +12,12 @@ public partial class MainWindow
 {
     // 到期提醒（按下一个到期时间动态调度，避免固定轮询与整树分配）
     readonly DispatcherTimer _reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    readonly DispatcherTimer _midnightTimer = new() { Interval = TimeSpan.FromMinutes(30) };
     readonly HashSet<Guid> _notified = new();
     readonly Queue<TodoViewModel> _pendingReminders = new();
     readonly DispatcherTimer _bannerTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     readonly DispatcherTimer _trayReminderTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     bool _reminderShowing;
-    bool _ignoreNextBalloonClose;
     bool _bannerHovering; // 鼠标是否悬停在横幅上（悬停期间暂停自动关闭）
     TodoViewModel? _bannerVm;
     int _bannerGen;            // 横幅动画代际，防止旧动画 Completed 误关新横幅
@@ -25,6 +25,7 @@ public partial class MainWindow
     void InitReminders()
     {
         _reminderTimer.Tick += (_, _) => CheckReminders();
+        _midnightTimer.Tick += (_, _) => OnMidnightTimerTick();
         _bannerTimer.Tick += (_, _) => HideBanner();
         _trayReminderTimer.Tick += (_, _) => OnTrayReminderFallback();
         StateChanged += (_, _) => OnTodoWindowVisibilityOrStateChanged();
@@ -33,14 +34,52 @@ public partial class MainWindow
 
     bool IsTodoWindowVisible() => IsVisible && WindowState != WindowState.Minimized;
 
+    void OnSystemResumeOrTimeChanged()
+    {
+        if (!_ready) return;
+        CheckReminders();
+    }
+
+    void OnMidnightTimerTick()
+    {
+        if (!_ready) return;
+        if (IsTodoWindowVisible())
+        {
+            RefreshDueTree(_all);
+            RefreshViewsIfDateOrOverdueChanged();
+        }
+        RescheduleMidnightTimer();
+    }
+
+    void RescheduleMidnightTimer()
+    {
+        if (!_ready || !IsTodoWindowVisible())
+        {
+            _midnightTimer.Stop();
+            return;
+        }
+        var now = DateTime.Now;
+        var midnight = now.Date < DateTime.MaxValue.Date
+            ? now.Date.AddDays(1).AddSeconds(1)
+            : DateTime.MaxValue;
+        var delay = midnight - now;
+        if (delay < TimeSpan.FromMilliseconds(50))
+            delay = TimeSpan.FromMilliseconds(50);
+        else if (delay > TimeSpan.FromHours(1))
+            delay = TimeSpan.FromHours(1);
+
+        _midnightTimer.Stop();
+        _midnightTimer.Interval = delay;
+        _midnightTimer.Start();
+    }
+
     void OnTodoWindowVisibilityOrStateChanged()
     {
         if (!_ready) return;
         if (IsTodoWindowVisible())
         {
             RefreshDueTree(_all);
-            // 隔夜挂在托盘后唤出：补做与定时 tick 相同的「日期翻页 / 逾期状态翻转」检查——
-            // 下一次 tick 最长要等 1 小时，没有带截止时间的提醒任务时定时器甚至是停着的
+            // 隔夜挂在托盘后唤出：补做与定时 tick 相同的「日期翻页 / 逾期状态翻转」检查
             RefreshViewsIfDateOrOverdueChanged();
             PromoteTrayReminderToBanner();
         }
@@ -106,12 +145,31 @@ public partial class MainWindow
         RescheduleReminderTimer();
     }
 
-    internal DateTime? ComputeNextReminderWake(DateTime now, bool windowVisible) =>
-        TodoQuery.ComputeNextReminderWake(_all.Select(v => v.Item), _notified, now, windowVisible);
+    bool HasAnyDueTask()
+    {
+        static bool Scan(IList<TodoViewModel> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].DueAt != null) return true;
+                if (list[i].Children.Count > 0 && Scan(list[i].Children)) return true;
+            }
+            return false;
+        }
+        return Scan(_all);
+    }
+
+    internal DateTime? ComputeNextReminderWake(DateTime now, bool windowVisible)
+    {
+        if (!HasAnyDueTask()) return null;
+        return TodoQuery.ComputeNextReminderWake(_all.Select(v => v.Item), _notified, now, windowVisible);
+    }
 
     void RescheduleReminderTimer()
     {
         if (!_ready) return;
+        RescheduleMidnightTimer();
+
         var now = DateTime.Now;
         var nextWake = ComputeNextReminderWake(now, IsTodoWindowVisible());
         if (nextWake is not DateTime wake)
@@ -135,6 +193,7 @@ public partial class MainWindow
     internal void StopTodoTimers()
     {
         _reminderTimer.Stop();
+        _midnightTimer.Stop();
         _bannerTimer.Stop();
         _trayReminderTimer.Stop();
         _pendingReminders.Clear();
@@ -171,8 +230,6 @@ public partial class MainWindow
         }
     }
 
-    // 上次可见唤醒时的日期与各任务逾期状态（IsOverdue 是实时计算值，
-    // 只能通过与上次唤醒的持久快照对比才能发现"到点翻转"）
     DateTime? _lastWakeToday;
     Dictionary<Guid, bool>? _lastWakeOverdue;
 
@@ -239,7 +296,7 @@ public partial class MainWindow
                 var vm = list[i];
                 if (visible && vm.DueAt != null)
                     vm.RefreshDue();
-                if (!vm.IsDone && vm.Remind && vm.DueAt is DateTime due && due <= now && !_notified.Contains(vm.Id))
+                if (TodoQuery.IsReminderDue(vm.Item, now) && !_notified.Contains(vm.Id))
                 {
                     _notified.Add(vm.Id);
                     (dueNotify ??= new List<TodoViewModel>()).Add(vm);
@@ -326,7 +383,6 @@ public partial class MainWindow
         while (_pendingReminders.Count > 0)
         {
             var vm = _pendingReminders.Dequeue();
-            // 队列里可能残留已删除/已迁移的旧对象：一律按 Id 取树上活对象，取不到则跳过
             var live = FindVmById(vm.Id);
             if (live == null)
             {
@@ -334,7 +390,7 @@ public partial class MainWindow
                 continue;
             }
             vm = live;
-            if (vm.IsDone || !vm.Remind || vm.DueAt is not DateTime due || due > DateTime.Now)
+            if (!TodoQuery.IsReminderDue(vm.Item, DateTime.Now))
             {
                 _notified.Remove(vm.Id);
                 continue;
@@ -358,7 +414,9 @@ public partial class MainWindow
         _reminderShowing = true;
         _bannerVm = vm;
         _bannerGen++;
-        var msg = Loc.F("OverdueBannerFmt", vm.Text);
+        var msg = vm.DueAt is DateTime due && due > DateTime.Now
+            ? Loc.F("Todo.AdvanceBannerFmt", vm.Text, vm.DueText)
+            : Loc.F("OverdueBannerFmt", vm.Text);
 
         if (!IsTodoWindowVisible())
         {
@@ -381,8 +439,6 @@ public partial class MainWindow
         BannerShift.BeginAnimation(TranslateTransform.YProperty, slide);
         BannerCard.BeginAnimation(UIElement.OpacityProperty, fade);
         _bannerTimer.Stop();
-        // 换条时鼠标可能仍停在横幅上（元素未重建不会重发 MouseEnter）：
-        // 此时保持暂停，等 MouseLeave 再启动自动关闭
         if (!_bannerHovering)
             _bannerTimer.Start();
     }
@@ -395,13 +451,10 @@ public partial class MainWindow
 
     internal void OpenReminderTaskFromTray(Guid todoId)
     {
-        ShowFromTray();
-        if (SettingsOverlay.Visibility == Visibility.Visible)
-            CloseSettings();
-        if (MoveOverlay.Visibility == Visibility.Visible)
-            CloseMoveOverlay();
+        CloseOverlaysBeforeToolSwitch();
         if (_tab != ToolTab.Todo)
             SwitchTool(ToolTab.Todo);
+        ShowFromTray();
         var vm = FindVmById(todoId);
         if (vm != null)
             OpenDetail(vm);
@@ -415,8 +468,6 @@ public partial class MainWindow
         if (_pendingReminders.Count > 0)
         {
             PresentNextReminder();
-            // 队列剩余项全被跳过（已完成 / 已删 / 已推迟）时没有新横幅：继续走淡出，
-            // 否则旧横幅会一直挂在屏幕上且没有任何自动关闭计时
             if (_reminderShowing)
                 return;
         }
@@ -425,7 +476,7 @@ public partial class MainWindow
         var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220));
         fade.Completed += (_, _) =>
         {
-            if (gen == _bannerGen) // 期间若弹出新横幅则不动
+            if (gen == _bannerGen)
                 BannerHost.Visibility = Visibility.Collapsed;
         };
         BannerCard.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -446,10 +497,13 @@ public partial class MainWindow
 
     void BannerViewBtn_Click(object sender, RoutedEventArgs e)
     {
-        // 先按 Id 取树上活对象：横幅引用的任务可能已被删除或迁移
         var vm = _bannerVm != null ? FindVmById(_bannerVm.Id) : null;
         HideBanner();
-        if (vm != null) OpenDetail(vm);
+        if (vm == null) return;
+        CloseOverlaysBeforeToolSwitch();
+        if (_tab != ToolTab.Todo)
+            SwitchTool(ToolTab.Todo);
+        OpenDetail(vm);
     }
 
     void BannerSnooze15m_Click(object sender, RoutedEventArgs e)
@@ -466,7 +520,6 @@ public partial class MainWindow
 
     void SnoozeBannerBy(DateTime newDue)
     {
-        // 先按 Id 取树上活对象，再收横幅（HideBanner 推进队列会改写 _bannerVm）
         var vm = _bannerVm != null ? FindVmById(_bannerVm.Id) : null;
         HideBanner();
         if (vm != null)
@@ -475,21 +528,27 @@ public partial class MainWindow
 
     internal void SnoozeTaskBy(TodoViewModel vm, DateTime newDue)
     {
-        // 推迟一律落在树上的活对象上；取不到说明任务已被删除/撤回，跳过即可
+        // 推迟一律落在树上的活未完成对象上；已删除或已完成历史任务严禁篡改 DueAt
         var live = FindVmById(vm.Id);
-        if (live == null)
+        if (live == null || live.IsDone)
         {
             _notified.Remove(vm.Id);
             return;
         }
-        // 保持任务原来的提醒开关：用户关闭「到点提醒我」的任务推迟后仍不开提醒
-        live.DueAt = newDue;
+        var normalizedDue = TodoItem.NormalizeWallClock(newDue);
+        if (live.RemindAdvanceMinutes > 0 &&
+            TodoQuery.GetReminderTriggerAt(normalizedDue, live.RemindAdvanceMinutes) <= DateTime.Now)
+        {
+            live.RemindAdvanceMinutes = 0;
+        }
+        live.DueAt = normalizedDue;
         if (_detailVm != null && ReferenceEquals(_detailVm, live))
         {
             _populatingDetail = true;
-            DueDatePicker.SelectedDate = newDue.Date;
-            HourCombo.SelectedIndex = newDue.Hour;
-            SetMinuteCombo(MinCombo, newDue.Minute);
+            DueDatePicker.SelectedDate = normalizedDue.Date;
+            HourCombo.SelectedIndex = normalizedDue.Hour;
+            SetMinuteCombo(MinCombo, normalizedDue.Minute);
+            PopulateRemindAdvanceCombo(DetailRemindAdvanceCombo, live.RemindAdvanceMinutes);
             UpdateDetailRemindEnabled(true);
             _populatingDetail = false;
         }

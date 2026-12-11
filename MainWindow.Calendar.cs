@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -30,7 +31,22 @@ public partial class MainWindow
     {
         CalendarViewBtn.Content = _calMode ? Loc.Get("FilterAll") : Loc.Get("CalView");
         CalTodayBtn.Content = Loc.Get("CalToday");
-        if (_calMode) { CalWeekHeader.Children.Clear(); BuildCalendar(); }
+        // 语言切换时重建行内新建框占位提示（若有未提交文字与展开态则迁移保留）
+        string? pendingText = _calQuickAddBox?.Text;
+        bool wasOpen = _calQuickAddGrid?.Visibility == Visibility.Visible;
+        _calQuickAddGrid = null;
+        _calQuickAddBox = null;
+        if (_calMode)
+        {
+            CalWeekHeader.Children.Clear();
+            BuildCalendar();
+            if (wasOpen && _calQuickAddGrid != null && _calQuickAddBox != null)
+            {
+                _calQuickAddGrid.Visibility = Visibility.Visible;
+                if (!string.IsNullOrEmpty(pendingText))
+                    _calQuickAddBox.Text = pendingText;
+            }
+        }
     }
 
     void CalendarViewBtn_Click(object sender, RoutedEventArgs e) => ToggleCalendar();
@@ -53,7 +69,7 @@ public partial class MainWindow
         CalendarViewBtn.Content = _calMode ? Loc.Get("FilterAll") : Loc.Get("CalView");
         if (_calMode)
         {
-            if (_calSelected == null) _calSelected = DateTime.Today;
+            if (_calSelected == null) _calSelected = DateTime.SpecifyKind(DateTime.Today, DateTimeKind.Unspecified);
             BuildCalendar();
         }
         else
@@ -62,30 +78,49 @@ public partial class MainWindow
         }
     }
 
+    void SyncCalSelectedToCurrentMonth()
+    {
+        var today = DateTime.Today;
+        if (_calMonth.Year == today.Year && _calMonth.Month == today.Month)
+        {
+            _calSelected = DateTime.SpecifyKind(today, DateTimeKind.Unspecified);
+        }
+        else
+        {
+            int day = Math.Min(_calSelected?.Day ?? 1, DateTime.DaysInMonth(_calMonth.Year, _calMonth.Month));
+            _calSelected = new DateTime(_calMonth.Year, _calMonth.Month, day, 0, 0, 0, DateTimeKind.Unspecified);
+        }
+    }
+
     void CalPrevBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_calMonth.Year <= 1 && _calMonth.Month <= 1) return;
         _calMonth = _calMonth.AddMonths(-1);
+        SyncCalSelectedToCurrentMonth();
         BuildCalendar();
     }
 
     void CalNextBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_calMonth.Year >= 9999 && _calMonth.Month >= 12) return;
         _calMonth = _calMonth.AddMonths(1);
+        SyncCalSelectedToCurrentMonth();
         BuildCalendar();
     }
 
     void CalTodayBtn_Click(object sender, RoutedEventArgs e)
     {
-        var newMonth = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
+        var today = DateTime.SpecifyKind(DateTime.Today, DateTimeKind.Unspecified);
+        var newMonth = new DateTime(today.Year, today.Month, 1);
         if (newMonth != _calMonth)
         {
             _calMonth = newMonth;
-            _calSelected = DateTime.Today;
+            _calSelected = today;
             BuildCalendar();
         }
         else
         {
-            SelectCalendarDay(DateTime.Today);
+            SelectCalendarDay(today);
         }
     }
 
@@ -104,7 +139,7 @@ public partial class MainWindow
     {
         // 标题
         CalTitle.Text = Loc.Lang == "en"
-            ? _calMonth.ToString("yyyy MMMM", System.Globalization.CultureInfo.InvariantCulture)
+            ? _calMonth.ToString("yyyy MMMM", CultureInfo.InvariantCulture)
             : _calMonth.Year + "年" + _calMonth.Month + "月";
 
         // 星期表头（周日开头，与日期选择弹层一致）——每次重建并走主题资源引用，
@@ -153,7 +188,7 @@ public partial class MainWindow
             CalDays.Children.Add(new Border());
         for (int d = 1; d <= days; d++)
         {
-            var date = new DateTime(first.Year, first.Month, d);
+            var date = new DateTime(first.Year, first.Month, d, 0, 0, 0, DateTimeKind.Unspecified);
             var tasks = _calMonthTasks.TryGetValue(date, out var list) ? list : [];
             var cell = BuildDayCell(date, tasks, today);
             _calCells[date] = cell;
@@ -178,7 +213,7 @@ public partial class MainWindow
                 oldCell.BorderThickness = new Thickness(0);
             }
         }
-        _calSelected = date.Date;
+        _calSelected = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
         if (_calCells.TryGetValue(_calSelected.Value, out var newCell))
         {
             newCell.SetResourceReference(Border.BorderBrushProperty, "Accent");
@@ -223,7 +258,7 @@ public partial class MainWindow
         grid.RowDefinitions.Add(new RowDefinition());
         var num = new TextBlock
         {
-            Text = date.Day.ToString(),
+            Text = date.Day.ToString(CultureInfo.InvariantCulture),
             FontSize = 12,
             FontWeight = isToday || hasTasks ? FontWeights.SemiBold : FontWeights.Normal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
@@ -242,7 +277,7 @@ public partial class MainWindow
             {
                 var moreTb = new TextBlock
                 {
-                    Text = "+" + (tasks.Count - 2),
+                    Text = "+" + (tasks.Count - 2).ToString(CultureInfo.InvariantCulture),
                     FontSize = 10,
                     Margin = new Thickness(2, 1, 0, 0),
                 };
@@ -269,9 +304,6 @@ public partial class MainWindow
         return cell;
     }
 
-    static System.Windows.Media.Color ColorFromHex(string hex) =>
-        (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
-
     void UpdateCalDetail()
     {
         if (_calSelected is not DateTime day)
@@ -290,18 +322,22 @@ public partial class MainWindow
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        bool crossYear = day.Year != DateTime.Today.Year;
+        string dateFmt = Loc.Lang == "en"
+            ? (crossYear ? "ddd, MMM d, yyyy" : "ddd, MMM d")
+            : (crossYear ? "yyyy年M月d日 dddd" : "M月d日 dddd");
         var title = new TextBlock
         {
-            Text = day.ToString(Loc.Lang == "en" ? "ddd, MMM d" : "M月d日 dddd",
+            Text = day.ToString(dateFmt,
                     Loc.Lang == "en"
-                        ? System.Globalization.CultureInfo.InvariantCulture
-                        : new System.Globalization.CultureInfo("zh-CN"))
-                + " · " + tasks.Count,
+                        ? CultureInfo.InvariantCulture
+                        : new CultureInfo("zh-CN"))
+                + " · " + tasks.Count.ToString(CultureInfo.InvariantCulture),
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Theme.Brush("TextSub"),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
         Grid.SetColumn(title, 0);
         header.Children.Add(title);
 
@@ -321,7 +357,6 @@ public partial class MainWindow
         TextBox quickBox;
         if (reuseQuickAdd)
         {
-            // 选中日不变（提醒到点、跨零点等唤醒触发的重建）：复用原来的框，展开状态与文字都保留
             quickAddGrid = _calQuickAddGrid!;
             quickBox = _calQuickAddBox!;
         }
@@ -337,11 +372,11 @@ public partial class MainWindow
             {
                 Text = Loc.Get("Todo.CalNewPlaceholder"),
                 FontSize = 11.5,
-                Foreground = Theme.Brush("TextSub"),
                 IsHitTestVisible = false,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(10, 0, 0, 0),
             };
+            quickHint.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
             quickBox.TextChanged += (_, _) =>
                 quickHint.Visibility = string.IsNullOrEmpty(quickBox.Text) ? Visibility.Visible : Visibility.Collapsed;
             quickBox.KeyDown += (_, e) =>
@@ -352,13 +387,12 @@ public partial class MainWindow
                     if (txt.Length > 0)
                     {
                         e.Handled = true;
-                        // 添加后收起并清空：重建详情区现在会复用本框，不能再靠重建顺带折叠
                         quickBox.Clear();
                         quickAddGrid.Visibility = Visibility.Collapsed;
                         var item = new TodoItem
                         {
                             Text = txt,
-                            DueAt = day.Date.AddHours(9),
+                            DueAt = DateTime.SpecifyKind(day.Date.AddHours(9), DateTimeKind.Unspecified),
                         };
                         var created = new TodoViewModel(item);
                         Attach(created);
@@ -394,13 +428,14 @@ public partial class MainWindow
 
         if (tasks.Count == 0)
         {
-            CalTaskList.Children.Add(new TextBlock
+            var emptyTb = new TextBlock
             {
                 Text = Loc.Get("CalNoDue"),
                 FontSize = 12,
-                Foreground = Theme.Brush("TextSub"),
                 Margin = new Thickness(2, 2, 0, 4),
-            });
+            };
+            emptyTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+            CalTaskList.Children.Add(emptyTb);
             return;
         }
         foreach (var vm in tasks)
@@ -419,7 +454,7 @@ public partial class MainWindow
             };
             System.Windows.Automation.AutomationProperties.SetName(cb, vm.Text);
             cb.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
-                new System.Windows.Data.Binding(nameof(TodoViewModel.IsDone)) { Mode = BindingMode.TwoWay });
+                new Binding(nameof(TodoViewModel.IsDone)) { Mode = BindingMode.TwoWay });
             Grid.SetColumn(cb, 0);
             rowGrid.Children.Add(cb);
 
@@ -434,7 +469,7 @@ public partial class MainWindow
             titleTb.SetResourceReference(TextBlock.ForegroundProperty, vm.IsDone ? "TextSub" : "TextBody");
             var metaTb = new TextBlock
             {
-                Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm") + " · " : "")
+                Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm", CultureInfo.InvariantCulture) + " · " : "")
                        + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
                 FontSize = 10.5,
                 Margin = new Thickness(0, 2, 0, 0),

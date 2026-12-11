@@ -11,12 +11,12 @@ public partial class MainWindow
     /// <summary>视图忙（打开 / 另存为对话框、未保存确认、拖拽）时的重试间隔：等它结束后再继续出队</summary>
     static readonly TimeSpan OpenQueueBusyRetryDelay = TimeSpan.FromMilliseconds(300);
 
-    /// <summary>按顺序打开单个或多个外部 Markdown 文件（连续多次 IPC/命令行触发不丢失、不并发抢弹窗）</summary>
+    /// <summary>按顺序打开单个或多个外部 Markdown 文件（不在 UI 线程同步调用 File.Exists，避免离线 UNC 路径阻塞主界面）</summary>
     public void OpenExternalFiles(IEnumerable<string> paths)
     {
         foreach (var p in paths)
         {
-            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            if (!string.IsNullOrWhiteSpace(p))
                 _openFileQueue.Enqueue(p);
         }
         if (!_drainingOpenQueue && _openFileQueue.Count > 0)
@@ -30,20 +30,33 @@ public partial class MainWindow
         {
             while (_openFileQueue.Count > 0 && !_shutdown.IsClosingCommitted)
             {
+                var view = EnsureMdView();
+                if (view.IsFileActionBusy)
+                {
+                    // 视图正被别的操作占用：不出队、不清队列，稍后再试
+                    await Task.Delay(OpenQueueBusyRetryDelay);
+                    continue;
+                }
+
                 var mdPath = _openFileQueue.Peek();
-                if (!File.Exists(mdPath))
+                var existsTask = Task.Run(() => File.Exists(mdPath));
+                bool exists = existsTask.Wait(20) ? existsTask.Result : await existsTask;
+                if (!exists)
                 {
                     _openFileQueue.Dequeue();
                     continue;
                 }
-                SwitchTool(ToolTab.Md);
-                var view = EnsureMdView();
+
+                // 再次检查等待异步探测期间视图是否变忙或窗口进入关闭
+                if (_shutdown.IsClosingCommitted) break;
                 if (view.IsFileActionBusy)
                 {
-                    // 视图正被别的操作占用：这不是用户取消——不出队、不清队列，稍后再试，别让整批 IPC 文件被静默丢弃
                     await Task.Delay(OpenQueueBusyRetryDelay);
                     continue;
                 }
+
+                CloseOverlaysBeforeToolSwitch();
+                SwitchTool(ToolTab.Md);
                 _openFileQueue.Dequeue();
                 if (!await view.OpenExternalAsync(mdPath))
                 {

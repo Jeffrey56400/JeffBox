@@ -208,8 +208,21 @@ public partial class TodoViewModel : INotifyPropertyChanged
             Item.CompletedAt = value ? DateTime.Now : null;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsOverdue));
+            OnPropertyChanged(nameof(CompletedAt));
+            OnPropertyChanged(nameof(CompletedText));
+            OnPropertyChanged(nameof(PreviewMeta));
         }
     }
+
+    public DateTime? CompletedAt => Item.CompletedAt;
+
+    public string CompletedText => Item.CompletedAt is DateTime c
+        ? (Loc.Lang == "en"
+            ? (c.Kind == DateTimeKind.Utc ? c.ToLocalTime() : c).ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : (c.Kind == DateTimeKind.Utc ? c.ToLocalTime() : c).ToString("M月d日 HH:mm", ZhCulture))
+        : "";
+
+    public string TextInitials => Item.GetCachedSearchInitials().PinyinInitials;
 
     public int Priority
     {
@@ -222,10 +235,13 @@ public partial class TodoViewModel : INotifyPropertyChanged
         get => Item.DueAt;
         set
         {
-            if (Item.DueAt != value)
+            var normalized = TodoItem.NormalizeWallClock(value);
+            if (Item.DueAt != normalized)
             {
-                Item.DueAt = value;
-                TodoQuery.SyncMonthlyAnchorDay(Item);
+                var prevDate = Item.DueAt?.Date;
+                Item.DueAt = normalized;
+                bool dateChanged = normalized != null && prevDate != normalized.Value.Date;
+                TodoQuery.SyncMonthlyAnchorDay(Item, forceFromDue: dateChanged);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(DueText));
                 OnPropertyChanged(nameof(IsOverdue));
@@ -238,6 +254,21 @@ public partial class TodoViewModel : INotifyPropertyChanged
     {
         get => Item.Remind;
         set { if (Item.Remind != value) { Item.Remind = value; OnPropertyChanged(); OnPropertyChanged(nameof(PreviewMeta)); } }
+    }
+
+    public int RemindAdvanceMinutes
+    {
+        get => Item.RemindAdvanceMinutes;
+        set
+        {
+            var clamped = Math.Max(0, value);
+            if (Item.RemindAdvanceMinutes != clamped)
+            {
+                Item.RemindAdvanceMinutes = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PreviewMeta));
+            }
+        }
     }
 
     public TodoRecurrence Recurrence
@@ -325,6 +356,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             vm.OnPropertyChanged(nameof(ChevronTip));
             vm.OnPropertyChanged(nameof(RecurrenceText));
             vm.OnPropertyChanged(nameof(CreatedText));
+            vm.OnPropertyChanged(nameof(CompletedText));
         }
     }
 
@@ -348,9 +380,16 @@ public partial class TodoViewModel : INotifyPropertyChanged
             if (Item.DueAt is { }) parts.Add(Loc.F("MetaDueFmt", DueText));
             if (HasRecurrence) parts.Add(RecurrenceText);
             if (HasSubs) parts.Add(SubProgress);
-            if (Remind) parts.Add(Loc.Get("MetaRemindOn"));
+            if (Remind)
+            {
+                parts.Add(RemindAdvanceMinutes > 0
+                    ? $"{Loc.Get("MetaRemindOn")} ({TodoQuery.RemindAdvanceLabel(RemindAdvanceMinutes)})"
+                    : Loc.Get("MetaRemindOn"));
+            }
             var imgs = ImageRef().Matches(Details).Count;
             if (imgs > 0) parts.Add(Loc.F("MetaImagesFmt", imgs));
+            if (IsDone && !string.IsNullOrEmpty(CompletedText))
+                parts.Add(Loc.F("Todo.CompletedAtFmt", CompletedText));
             parts.Add(Loc.F("MetaCreatedFmt", CreatedText));
             return string.Join(" · ", parts);
         }

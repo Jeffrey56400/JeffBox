@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,6 +26,9 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    /// <summary>子任务树最大允许深度（根任务为第 1 层 Level=0，最深节点 Level=15 共 16 层，远低于 JSON MaxDepth=64 限制）</summary>
+    public const int MaxTodoDepth = 16;
+
     static readonly (string Name, string Color)[] Priorities =
     {
         ("无", "#C9CEE0"),
@@ -49,6 +54,7 @@ public partial class MainWindow
     bool _ready;
     bool _combosReady;
     bool _suppressSave;
+    bool _suppressQuickFilterEvent;
 
     // 悬停 500ms 预览 + 移入弹窗的延迟关闭 + 异步图片缓存
     readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -80,17 +86,17 @@ public partial class MainWindow
         ListItems.ItemsSource = _view;
         _all.CollectionChanged += (_, _) => UpdateStats();
         _undoTimer.Tick += (_, _) => CommitPendingUndo();
-        Services.Theme.Changed += _ =>
-        {
-            if (_ready && _calMode)
-                BuildCalendar();
-        };
+        Services.Theme.Changed += OnTodoThemeChanged;
+    }
+
+    void OnTodoThemeChanged(string _)
+    {
+        if (_ready && _calMode)
+            BuildCalendar();
     }
 
     void InitTodoInputsAndTimers()
     {
-        // 直接赋数据源，不从 HourCombo/MinCombo 拷贝：它们的数据源在 InitDetail 里才赋值（此处还是 null），
-        // 且 MinCombo 的数据源会被 SetMinuteCombo 整体替换
         NewHourCombo.ItemsSource = Enumerable.Range(0, 24).Select(i => $"{i:00}").ToList();
         NewMinCombo.ItemsSource = Enumerable.Range(0, 12).Select(i => $"{i * 5:00}").ToList();
         NewHourCombo.SelectedIndex = 9;
@@ -112,7 +118,6 @@ public partial class MainWindow
             ClosePreview();
             _hoverCard = null;
         };
-        // 窗口失活（点桌面/任务栏/Alt+Tab）时收起悬停预览，避免弹窗残留在最前
         Deactivated += (_, _) =>
         {
             _hoverTimer.Stop();
@@ -153,8 +158,12 @@ public partial class MainWindow
         FilterAll.IsChecked = status == TodoStatusFilter.All;
         FilterActive.IsChecked = status == TodoStatusFilter.Active;
         FilterDone.IsChecked = status == TodoStatusFilter.Done;
+
+        _suppressQuickFilterEvent = true;
         QuickTodayBtn.IsChecked = quick == TodoQuickFilter.Today;
+        QuickUpcomingBtn.IsChecked = quick == TodoQuickFilter.Upcoming;
         QuickOverdueBtn.IsChecked = quick == TodoQuickFilter.Overdue;
+        _suppressQuickFilterEvent = false;
 
         var prevCombos = _combosReady;
         _combosReady = false;
@@ -170,22 +179,25 @@ public partial class MainWindow
         _settings.Save();
     }
 
-    /// <summary>供 shell OnClosed 调用：提交挂起删除的附件并同步刷出待办保存</summary>
+    /// <summary>供 shell OnClosed/OnClosing/App_SessionEnding 调用：先刷回详情浮层未失焦绑定，再提交挂起删除并同步刷出待办保存</summary>
     public void FlushTodoOnClose()
     {
         if (_saveSuppressedByRestore) return;
+        if (_detailVm != null)
+            CommitDetailEdits();
         CommitPendingUndo();
         TodoStorage.Flush();
     }
 
-    // 兼容 MainWindow.xaml.cs OnClosed 既有调用，待 shell 切换为 FlushTodoOnClose()
     void Save() => FlushTodoOnClose();
 
-    /// <summary>供 shell 备份恢复调用：取消挂起的写盘与撤销任务，防止覆盖刚恢复的备份</summary>
+    /// <summary>供 shell 备份恢复调用：取消挂起的写盘与撤销任务并收起预览弹窗，防止覆盖刚恢复的备份</summary>
     public void CancelTodoPendingSave()
     {
         _saveSuppressedByRestore = true;
-        // 挂起的删除按已提交处理：附件随任务一起删掉，不留无主文件（撤销提示条与计时器一并收起）
+        _hoverTimer.Stop();
+        _popupCloseTimer.Stop();
+        ClosePreview();
         CommitPendingUndo();
         TodoStorage.CancelPendingSave();
     }
@@ -201,15 +213,12 @@ public partial class MainWindow
             BuildCalendar();
     }
 
-    // 三存储写盘失败（磁盘满/只读/杀软长期占用）：界面看似一切正常、落盘全败，必须给用户一个可见信号。
-    // 托盘警告 30 秒内合并为一次，避免持续故障期间反复弹气泡。
     const int SaveFailedNoticeThrottleMs = 30_000;
     long _saveFailedNoticeAt;
 
     /// <summary>上次弹出「保存失败」托盘警告的时刻（Environment.TickCount64，0=从未）；节流用，供测试观测</summary>
     internal long SaveFailedNoticeAt => Volatile.Read(ref _saveFailedNoticeAt);
 
-    /// <summary>TodoStorage/AppSettings/LauncherStorage 的 SaveFailed 订阅入口：可能在后台写线程触发，切回 UI 线程再碰托盘</summary>
     void OnStorageSaveFailed(Exception ex)
     {
         if (Dispatcher.CheckAccess()) PresentStorageSaveFailure();
@@ -223,6 +232,29 @@ public partial class MainWindow
         if (last != 0 && now - last < SaveFailedNoticeThrottleMs) return;
         Volatile.Write(ref _saveFailedNoticeAt, now);
         ShowTrayWarning(Loc.Get("Shell.SaveFailedTitle"), Loc.Get("Shell.SaveFailedMsg"));
+    }
+
+    // ---------- 树深约束纯函数 ----------
+
+    internal static int GetSubtreeMaxRelativeDepth(TodoViewModel node)
+    {
+        int maxChild = 0;
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            int d = 1 + GetSubtreeMaxRelativeDepth(node.Children[i]);
+            if (d > maxChild) maxChild = d;
+        }
+        return maxChild;
+    }
+
+    internal static bool CanAddChildUnder(TodoViewModel parent) =>
+        parent.Level + 1 < MaxTodoDepth;
+
+    internal static bool CanMoveSubtreeTo(TodoViewModel source, TodoViewModel? newParent)
+    {
+        if (newParent == null) return true;
+        int subtreeRelDepth = GetSubtreeMaxRelativeDepth(source);
+        return newParent.Level + 1 + subtreeRelDepth < MaxTodoDepth;
     }
 
     // ---------- 键盘工作流（通过 Window_PreviewKeyDown 调用） ----------
@@ -246,6 +278,14 @@ public partial class MainWindow
         }
 
         var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.Control && e.Key == Key.Z && _pendingUndo is { Count: > 0 })
+        {
+            if (Keyboard.FocusedElement is TextBox tb && tb.CanUndo)
+                return false;
+            UndoPendingDelete();
+            e.Handled = true;
+            return true;
+        }
         if (mods == ModifierKeys.Control && e.Key == Key.F)
         {
             if (_calMode) ToggleCalendar();
@@ -300,8 +340,7 @@ public partial class MainWindow
         if (_calMode) return false;
 
         var focused = Keyboard.FocusedElement as DependencyObject;
-        if (focused is System.Windows.Controls.Primitives.TextBoxBase ||
-            FindParent<System.Windows.Controls.Primitives.TextBoxBase>(focused) != null)
+        if (focused is TextBoxBase || FindParent<TextBoxBase>(focused) != null)
             return false;
 
         if (e.Key == Key.Down && _view.Count > 0)
@@ -496,7 +535,6 @@ public partial class MainWindow
 
     void ListItems_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        // 保留选择供键盘工作流使用
     }
 
     void ListItems_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -524,6 +562,9 @@ public partial class MainWindow
 
         SearchHintTb.Text = Loc.Get("Todo.SearchPlaceholder");
         QuickTodayBtn.Content = Loc.Get("Todo.QuickToday");
+        QuickUpcomingBtn.Content = Loc.Get("Todo.QuickUpcoming");
+        QuickUpcomingBtn.ToolTip = Loc.Get("Todo.QuickUpcomingTip");
+        System.Windows.Automation.AutomationProperties.SetName(QuickUpcomingBtn, Loc.Get("Todo.QuickUpcomingTip"));
         QuickOverdueBtn.Content = Loc.Get("Todo.QuickOverdue");
         SortCombo.ToolTip = Loc.Get("Todo.SortTip");
         RebuildSortAndRecurrenceCombos();
@@ -546,6 +587,12 @@ public partial class MainWindow
         EmptyTitleTb.Text = Loc.Get("EmptyTitle");
         EmptyHintTb.Text = Loc.Get("EmptyHint");
         EmptyHint2Tb.Text = Loc.Get("EmptyHint2");
+
+        ReviewBtn.Content = Loc.Get("Todo.ReviewBtn");
+        ReviewBtn.ToolTip = Loc.Get("Todo.ReviewBtnTip");
+        System.Windows.Automation.AutomationProperties.SetName(ReviewBtn, Loc.Get("Todo.ReviewBtn"));
+        ReviewBtn.ContextMenu = BuildReviewContextMenu();
+
         ClearDoneBtn.Content = Loc.Get("ClearDone");
         UndoBtn.Content = Loc.Get("Todo.Undo");
         MoveSearchHintTb.Text = Loc.Get("Todo.MoveSearchHint");
@@ -555,7 +602,6 @@ public partial class MainWindow
         ApplyRemindersLanguage();
         ApplyDetailLanguage();
 
-        // 日期行（日期控件语言由 DateField 自行处理）
         if (Loc.Lang == "en")
             DateText.Text = DateTime.Now.ToString("dddd, MMM d", System.Globalization.CultureInfo.InvariantCulture);
         else
@@ -583,6 +629,7 @@ public partial class MainWindow
 
         PopulateRecurrenceCombo(NewRecurrenceCombo, _newRecurrence);
         PopulateRecurrenceCombo(DetailRecurrenceCombo, _detailVm?.Recurrence ?? TodoRecurrence.None);
+        PopulateRemindAdvanceCombo(DetailRemindAdvanceCombo, _detailVm?.RemindAdvanceMinutes ?? 0);
 
         _combosReady = true;
     }
@@ -625,13 +672,26 @@ public partial class MainWindow
                     SpawnNextOccurrence(vm);
                 else if (!vm.IsDone && vm.Item.RecurrenceSpawned)
                     RetractSpawnedOccurrence(vm);
+                if (_reminderShowing && _bannerVm != null && _bannerVm.Id == vm.Id && vm.IsDone)
+                    HideBanner();
+                if (_detailVm != null && ReferenceEquals(_detailVm, vm))
+                {
+                    DetailMetaText.Text = FormatDetailMetaText(vm);
+                    UpdateDetailRemindEnabled(vm.DueAt != null);
+                }
                 ScheduleTodoSave();
                 ApplyFilter();
                 RescheduleReminderTimer();
                 break;
             case nameof(TodoViewModel.DueAt):
             case nameof(TodoViewModel.Remind):
-                _notified.Remove(vm.Id); // 设置变化后允许将来再次提醒
+            case nameof(TodoViewModel.RemindAdvanceMinutes):
+                _notified.Remove(vm.Id);
+                if (_reminderShowing && _bannerVm != null && _bannerVm.Id == vm.Id &&
+                    !TodoQuery.IsReminderDue(vm.Item, DateTime.Now))
+                {
+                    HideBanner();
+                }
                 ScheduleTodoSave();
                 ApplyFilter();
                 RescheduleReminderTimer();
@@ -648,20 +708,20 @@ public partial class MainWindow
                 break;
             case nameof(TodoViewModel.Priority):
                 ScheduleTodoSave();
-                // 截止时间排序下优先级是次键（TodoQuery.CompareItems），变化后同样要重算
-                if (_sortMode is TodoSortMode.Priority or TodoSortMode.DueAt)
+                if (_sortMode is TodoSortMode.Priority or TodoSortMode.DueAt || !string.IsNullOrEmpty(_searchQuery))
                     ApplyFilter();
                 break;
             case nameof(TodoViewModel.Recurrence):
                 ScheduleTodoSave();
                 break;
-            // 其余（DueText/SubProgress/PreviewMeta 等派生属性）不落盘
         }
     }
 
     void Vm_Mutated()
     {
         ScheduleTodoSave();
+        if (!string.IsNullOrEmpty(_searchQuery))
+            ApplyFilter();
         RescheduleReminderTimer();
     }
 
@@ -690,13 +750,32 @@ public partial class MainWindow
     {
         var spawnedId = completedVm.Item.SpawnedNextId;
         if (spawnedId is not Guid id || id == Guid.Empty)
-            return; // 旧版数据只有 RecurrenceSpawned、没有下一期 Id：无从撤回，保持标记以免再次勾选生成重复的下一期
+            return;
         var spawned = FindVmById(id);
         if (spawned == null && IsPendingUndo(id))
-            return; // 下一期还在 5 秒撤销窗口里（可被撤销复活）：视作仍然存活、保留标记，避免复活后再勾选生成重复的下一期
+            return;
+
+        // 若下一期自身已被用户勾选完成，仅解除关联而不销毁已完成历史记录
+        if (spawned is { IsDone: true })
+        {
+            completedVm.Item.RecurrenceSpawned = false;
+            completedVm.Item.SpawnedNextId = null;
+            return;
+        }
+
         completedVm.Item.RecurrenceSpawned = false;
         completedVm.Item.SpawnedNextId = null;
         if (spawned == null) return;
+
+        foreach (var node in spawned.Flatten())
+            _previewLoader.InvalidateTodo(node.Id);
+
+        // 若下一期已被用户编辑过（标题/详情/子任务/附件新增或修改），走 5s 可撤销删除而不直接物理销毁
+        if (WasSpawnedOccurrenceEdited(completedVm.Item, spawned.Item))
+        {
+            DeleteWithUndo([spawned]);
+            return;
+        }
 
         if (_detailVm != null && spawned.Flatten().Any(d => ReferenceEquals(d, _detailVm)))
             CloseDetail();
@@ -721,7 +800,60 @@ public partial class MainWindow
 
         ApplyFilter();
         RescheduleReminderTimer();
-        ForgetReminders(new[] { spawned }); // 被撤回的下一期同步退出提醒队列/横幅
+        ForgetReminders(new[] { spawned });
+    }
+
+    static bool WasSpawnedOccurrenceEdited(TodoItem source, TodoItem spawned)
+    {
+        if (!string.Equals(source.Text ?? "", spawned.Text ?? "", StringComparison.Ordinal))
+            return true;
+
+        var srcDetailsNorm = NormalizeDetailsImageRefs(source.Details ?? "", out int srcImgCount);
+        var dstDetailsNorm = NormalizeDetailsImageRefs(spawned.Details ?? "", out int dstImgCount);
+        if (!string.Equals(srcDetailsNorm, dstDetailsNorm, StringComparison.Ordinal) || srcImgCount != dstImgCount)
+            return true;
+
+        int diskFiles = CountDiskAttachments(spawned.Id);
+        if (diskFiles > srcImgCount)
+            return true;
+
+        if (source.Children.Count != spawned.Children.Count)
+            return true;
+
+        for (int i = 0; i < spawned.Children.Count; i++)
+        {
+            if (spawned.Children[i].IsDone)
+                return true;
+            if (WasSpawnedOccurrenceEdited(source.Children[i], spawned.Children[i]))
+                return true;
+        }
+        return false;
+    }
+
+    static string NormalizeDetailsImageRefs(string details, out int imageRefCount)
+    {
+        int count = 0;
+        var normalized = Regex.Replace(details, MdImagePattern, m =>
+        {
+            count++;
+            return $"![{m.Groups[1].Value}](__IMG__)";
+        });
+        imageRefCount = count;
+        return normalized;
+    }
+
+    static int CountDiskAttachments(Guid todoId)
+    {
+        try
+        {
+            var dir = Path.Combine(AppPaths.DataDir, "attachments", todoId.ToString("N"));
+            if (!Directory.Exists(dir)) return 0;
+            return Directory.EnumerateFiles(dir).Count();
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     // Markdown 图片语法：![替代文字](附件名)；第 2 组是附件名
@@ -733,7 +865,7 @@ public partial class MainWindow
         {
             var details = src.Details;
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(details, MdImagePattern))
+            foreach (Match m in Regex.Matches(details, MdImagePattern))
             {
                 var oldName = m.Groups[2].Value;
                 if (map.ContainsKey(oldName)) continue;
@@ -744,8 +876,7 @@ public partial class MainWindow
                     if (copied != null) map[oldName] = copied;
                 }
             }
-            // 只改写图片语法里的附件名，不做全文替换：详情里提到同一文件名的普通文字（如「旧稿见 (a.png)」）必须原样保留
-            details = System.Text.RegularExpressions.Regex.Replace(details, MdImagePattern, m =>
+            details = Regex.Replace(details, MdImagePattern, m =>
                 map.TryGetValue(m.Groups[2].Value, out var newName)
                     ? $"![{m.Groups[1].Value}]({newName})"
                     : m.Value);
@@ -755,33 +886,44 @@ public partial class MainWindow
             CopyTodoAttachments(src.Children[i], dst.Children[i]);
     }
 
-    // ---------- 添加（一步创建：标题 + 详情/截止/提醒/优先级/重复/子任务） ----------
+    // ---------- 添加（一步创建 + 自然语言快输解析） ----------
 
     void AddTodo()
     {
-        var text = InputBox.Text.Trim();
-        if (text.Length == 0) return;
+        var rawText = InputBox.Text.Trim();
+        if (rawText.Length == 0) return;
 
         foreach (var tb in FindChildren<TextBox>(NewSubList))
             tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
 
+        var parsed = TodoQuickParse.Parse(rawText, DateTime.Now);
+        var finalTitle = parsed.Title.Length > 0 ? parsed.Title : rawText;
+        int finalPriority = _newPriority != 0 ? _newPriority : (parsed.Priority ?? 0);
+        var finalRecurrence = _newRecurrence != TodoRecurrence.None ? _newRecurrence : (parsed.Recurrence ?? TodoRecurrence.None);
+
         var item = new TodoItem
         {
-            Id = _newDraftId,   // 收编创建期间粘贴/插入的附件
-            Text = text,
+            Id = _newDraftId,
+            Text = finalTitle,
             Details = NewDetailsBox.Text.Trim(),
-            Priority = _newPriority,
-            Recurrence = _newRecurrence,
+            Priority = finalPriority,
+            Recurrence = finalRecurrence,
         };
 
         if (NewDatePicker.SelectedDate is DateTime dd)
         {
             int h = NewHourCombo.SelectedIndex >= 0 ? NewHourCombo.SelectedIndex : 9;
             int m = NewMinCombo.SelectedIndex >= 0 ? NewMinCombo.SelectedIndex * 5 : 0;
-            item.DueAt = dd.Date.AddHours(h).AddMinutes(m);
+            item.DueAt = DateTime.SpecifyKind(dd.Date.AddHours(h).AddMinutes(m), DateTimeKind.Unspecified);
             item.Remind = NewRemindToggle.IsChecked == true;
         }
-        TodoQuery.SyncMonthlyAnchorDay(item); // 每月重复：记下锚日（绕过了 VM 的属性 setter）
+        else if (parsed.DueAt is DateTime parsedDue)
+        {
+            item.DueAt = parsedDue;
+            item.Remind = parsed.ReminderEnabled;
+        }
+
+        TodoQuery.SyncMonthlyAnchorDay(item, forceFromDue: true);
         foreach (var s in _newSubs)
             item.Children.Add(new TodoItem { Text = s.Text.Trim(), IsDone = s.IsDone });
 
@@ -816,19 +958,15 @@ public partial class MainWindow
 
     void AddBtn_Click(object sender, RoutedEventArgs e) => AddTodo();
 
-    /// <summary>
-    /// 新任务不符合当前筛选/搜索时，清空搜索并切回「全部」并选中它：
-    /// 用户刚输入的任务必须看得到，否则输入框清空、列表照旧为空，会以为没创建成功而重复输入。
-    /// 日历模式不按筛选隐藏任务，无需处理。
-    /// </summary>
     void RevealNewlyCreated(TodoViewModel vm)
     {
         if (_calMode || _view.Contains(vm)) return;
 
-        if (SearchBox.Text.Length > 0) SearchBox.Clear();                        // TextChanged → 清 _searchQuery 并重算
-        if (QuickTodayBtn.IsChecked == true) QuickTodayBtn.IsChecked = false;    // Checked/Unchecked → 复位 _quickFilter
+        if (SearchBox.Text.Length > 0) SearchBox.Clear();
+        if (QuickTodayBtn.IsChecked == true) QuickTodayBtn.IsChecked = false;
+        if (QuickUpcomingBtn.IsChecked == true) QuickUpcomingBtn.IsChecked = false;
         if (QuickOverdueBtn.IsChecked == true) QuickOverdueBtn.IsChecked = false;
-        if (FilterAll.IsChecked != true) FilterAll.IsChecked = true;            // Filter_Checked → _filter = All
+        if (FilterAll.IsChecked != true) FilterAll.IsChecked = true;
         if (!_view.Contains(vm)) ApplyFilter();
 
         if (_view.Contains(vm))
@@ -851,7 +989,6 @@ public partial class MainWindow
     {
         if (NewDetailsPanel.Visibility == Visibility.Visible)
         {
-            // 收起只隐藏面板，保留已填内容（未提交的草稿附件由下次启动的孤儿清理兜底）
             CollapseNewDetailsPanel();
         }
         else
@@ -874,7 +1011,7 @@ public partial class MainWindow
 
     void NewP_Checked(object sender, RoutedEventArgs e)
     {
-        if (NewP0 == null) return; // 模板初始化期
+        if (NewP0 == null) return;
         int p = NewP1.IsChecked == true ? 1 : NewP2.IsChecked == true ? 2 : NewP3.IsChecked == true ? 3 : 0;
         if (p == _newPriority) return;
         _newPriority = p;
@@ -946,7 +1083,6 @@ public partial class MainWindow
 
     void NewDetailsBox_KeyDown(object sender, KeyEventArgs e)
     {
-        // Ctrl+Enter 在多行详情输入中直接提交整条任务
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
             e.Handled = true;
@@ -973,7 +1109,6 @@ public partial class MainWindow
         if (_isDraggingTodo) return;
         if (sender is Border card)
         {
-            // 从一张卡片移到另一张时，先关掉上一张的弹窗并取消挂起的关闭，避免竞态
             _popupCloseTimer.Stop();
             if (_hoverCard != null && !ReferenceEquals(_hoverCard, card))
                 ClosePreview();
@@ -986,7 +1121,6 @@ public partial class MainWindow
     void Card_MouseLeave(object sender, MouseEventArgs e)
     {
         _hoverTimer.Stop();
-        // 延迟关闭：给鼠标移入预览弹窗留时间
         _popupCloseTimer.Stop();
         _popupCloseTimer.Start();
     }
@@ -1086,24 +1220,28 @@ public partial class MainWindow
         }
     }
 
-    void ClosePreview()
+    internal void ClosePreview()
     {
         ReplacePreviewCts(null);
         if (PreviewPopup != null)
             PreviewPopup.IsOpen = false;
+        if (PreviewImage != null)
+            PreviewImage.Source = null;
+        if (PreviewImageWrap != null)
+            PreviewImageWrap.Visibility = Visibility.Collapsed;
+        if (PreviewPopupCard != null)
+            PreviewPopupCard.DataContext = null;
     }
 
-    /// <summary>预览弹窗不捕获鼠标；点击弹窗本身时放行给弹层的打开处理</summary>
     void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject src &&
             (IsDescendantOf(src, PreviewPopupCard) || FindParent<Popup>(src) != null))
-            return; // 点击的是悬停预览弹窗，交给它自己的处理
+            return;
         _hoverTimer.Stop();
         ClosePreview();
     }
 
-    /// <summary>点击悬停预览弹窗 = 打开对应待办的详情</summary>
     void PreviewPopup_Click(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Border b || b.DataContext is not TodoViewModel vm) return;
@@ -1160,7 +1298,7 @@ public partial class MainWindow
     void Card_DragOver(object sender, DragEventArgs e)
     {
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
-            return; // 放行 .md 文件拖入窗口
+            return;
         if (sender is not Border card || card.DataContext is not TodoViewModel target)
             return;
         if (!ReferenceEquals(FindCardRoot(e.OriginalSource as DependencyObject), card))
@@ -1284,7 +1422,11 @@ public partial class MainWindow
         miToggle.Click += (_, _) => vm.IsDone = !vm.IsDone;
         menu.Items.Add(miToggle);
 
-        var miAddSub = new MenuItem { Header = Loc.Get("Todo.CtxAddSubtask") };
+        var miAddSub = new MenuItem
+        {
+            Header = Loc.Get("Todo.CtxAddSubtask"),
+            IsEnabled = CanAddChildUnder(vm),
+        };
         miAddSub.Click += async (_, _) =>
         {
             try
@@ -1368,6 +1510,11 @@ public partial class MainWindow
     async Task PromptAddSubtaskAsync(TodoViewModel parent)
     {
         if (_addingSubtaskPrompt) return;
+        if (!CanAddChildUnder(parent))
+        {
+            ShowTrayWarning(Loc.F("Todo.MaxDepthReachedFmt", MaxTodoDepth));
+            return;
+        }
         _addingSubtaskPrompt = true;
         try
         {
@@ -1379,6 +1526,11 @@ public partial class MainWindow
 
             var liveParent = FindVmById(parentId);
             if (liveParent == null) return;
+            if (!CanAddChildUnder(liveParent))
+            {
+                ShowTrayWarning(Loc.F("Todo.MaxDepthReachedFmt", MaxTodoDepth));
+                return;
+            }
 
             var child = liveParent.AddChild(new TodoItem { Text = text.Trim() });
             Attach(child);
@@ -1452,6 +1604,7 @@ public partial class MainWindow
         {
             if (excluded.Contains(candidate.Id)) continue;
             if (ReferenceEquals(candidate, source.Parent)) continue;
+            if (!CanMoveSubtreeTo(source, candidate)) continue;
             if (q.Length > 0 && !candidate.Text.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
 
             var prefix = candidate.Level > 0 ? new string(' ', candidate.Level * 2) + "└ " : "";
@@ -1501,12 +1654,18 @@ public partial class MainWindow
         return btn;
     }
 
-    void MoveTaskTo(TodoViewModel source, TodoViewModel? newParent)
+    internal void MoveTaskTo(TodoViewModel source, TodoViewModel? newParent)
     {
         if (ReferenceEquals(source, newParent)) return;
         if (ReferenceEquals(source.Parent, newParent)) return;
         for (var p = newParent; p != null; p = p.Parent)
             if (ReferenceEquals(p, source)) return;
+
+        if (!CanMoveSubtreeTo(source, newParent))
+        {
+            ShowTrayWarning(Loc.F("Todo.MaxDepthReachedFmt", MaxTodoDepth));
+            return;
+        }
 
         if (_detailVm != null && source.Flatten().Any(v => ReferenceEquals(v, _detailVm)))
             CloseDetail();
@@ -1536,7 +1695,7 @@ public partial class MainWindow
             _all.Insert(0, moved);
         }
         _suppressSave = false;
-        RemapReminderVms(source, moved); // 队列与当前横幅里的旧 VM 同步换成重建后的新 VM
+        RemapReminderVms(source, moved);
 
         if (_detailVm != null)
             SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
@@ -1566,6 +1725,76 @@ public partial class MainWindow
         ToggleAllBtn.Content = Loc.Get(AllExpanded() ? "CollapseAll" : "ExpandAll");
     }
 
+    // ---------- 一键生成今日日报 / 本周周报复盘 Markdown ----------
+
+    ContextMenu BuildReviewContextMenu()
+    {
+        var menu = new ContextMenu();
+
+        var miDaily = new MenuItem { Header = Loc.Get("Todo.ReviewDaily") };
+        miDaily.Click += async (_, _) => await OpenReviewInNotesAsync(weekly: false);
+        menu.Items.Add(miDaily);
+
+        var miWeekly = new MenuItem { Header = Loc.Get("Todo.ReviewWeekly") };
+        miWeekly.Click += async (_, _) => await OpenReviewInNotesAsync(weekly: true);
+        menu.Items.Add(miWeekly);
+
+        menu.Items.Add(new Separator());
+
+        var miCopyDaily = new MenuItem { Header = Loc.Get("Todo.ReviewCopyDaily") };
+        miCopyDaily.Click += (_, _) => CopyReviewToClipboard(weekly: false);
+        menu.Items.Add(miCopyDaily);
+
+        var miCopyWeekly = new MenuItem { Header = Loc.Get("Todo.ReviewCopyWeekly") };
+        miCopyWeekly.Click += (_, _) => CopyReviewToClipboard(weekly: true);
+        menu.Items.Add(miCopyWeekly);
+
+        return menu;
+    }
+
+    async void ReviewBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool weekly = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+        await OpenReviewInNotesAsync(weekly);
+    }
+
+    internal async Task<bool> OpenReviewInNotesAsync(bool weekly)
+    {
+        try
+        {
+            var markdown = TodoQuery.BuildReviewMarkdown(_all.Select(v => v.Item), DateTime.Now, weekly);
+            var view = EnsureMdView();
+            if (view.IsDirty && !await view.ConfirmDiscardAsync())
+                return false;
+
+            CloseOverlaysBeforeToolSwitch();
+            MdDraftStore.Save(null, MdFileIo.Utf8NoBom, markdown);
+            SwitchTool(ToolTab.Md);
+            await view.RecoverPendingDraftAsync(promptConfirm: false);
+            view.FocusEditor();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Todo.OpenReviewInNotes", ex);
+            return false;
+        }
+    }
+
+    internal void CopyReviewToClipboard(bool weekly)
+    {
+        try
+        {
+            var markdown = TodoQuery.BuildReviewMarkdown(_all.Select(v => v.Item), DateTime.Now, weekly);
+            System.Windows.Clipboard.SetText(markdown);
+            ShowTrayInfo(Loc.Get("Todo.ReviewBtn"), Loc.Get("Todo.ReviewCopied"));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Todo.CopyReview", "Failed copying review markdown to clipboard", ex);
+        }
+    }
+
     // ---------- 删除与 5 秒撤销 ----------
 
     void DeleteBtn_Click(object sender, RoutedEventArgs e)
@@ -1581,7 +1810,7 @@ public partial class MainWindow
         DeleteWithUndo(doneRoots);
     }
 
-    void DeleteWithUndo(IReadOnlyList<TodoViewModel> targets)
+    internal void DeleteWithUndo(IReadOnlyList<TodoViewModel> targets)
     {
         if (targets.Count == 0) return;
         if (_pendingUndo != null) CommitPendingUndo();
@@ -1616,7 +1845,7 @@ public partial class MainWindow
                 _all.Remove(entry.Vm);
         }
         _suppressSave = false;
-        ForgetReminders(entries.Select(e => e.Vm)); // 被删子树同步退出提醒队列/横幅
+        ForgetReminders(entries.Select(e => e.Vm));
 
         _pendingUndo = entries;
         ApplyFilter();
@@ -1642,7 +1871,7 @@ public partial class MainWindow
 
     void UndoDismissBtn_Click(object sender, RoutedEventArgs e) => CommitPendingUndo();
 
-    void UndoPendingDelete()
+    internal void UndoPendingDelete()
     {
         _undoTimer.Stop();
         UndoToast.Visibility = Visibility.Collapsed;
@@ -1652,14 +1881,11 @@ public partial class MainWindow
         _suppressSave = true;
         foreach (var entry in entries.OrderBy(x => x.Index))
         {
-            // 删除时记下的父 VM 可能在撤销窗口内被移动（MoveTaskTo 为同一 Item 重建整套 VM）或被撤回：
-            // 旧 VM 已脱离树，必须按 Id 找当前树上的活父对象再插回，否则数据靠共享 Item 保住、界面上却看不到
             var liveParent = entry.Parent != null ? FindLiveAncestor(entry.Parent) : null;
-            if (FindVmById(entry.Vm.Id) != null) continue; // 树上已有同 Id 的活对象，不重复插回
+            if (FindVmById(entry.Vm.Id) != null) continue;
             var vm = entry.Vm;
             if (!ReferenceEquals(liveParent, entry.Parent))
             {
-                // 父对象已换人（或已不在树上）：旧 VM 的 Parent/Level 失效，按同一 Item 重建整棵子树
                 vm = new TodoViewModel(entry.Vm.Item, liveParent, liveParent == null ? 0 : liveParent.Level + 1);
             }
             Attach(vm);
@@ -1684,7 +1910,6 @@ public partial class MainWindow
         RescheduleReminderTimer();
     }
 
-    /// <summary>撤销删除时定位活的父对象：先按记下的父 VM 的 Id 找，找不到（如被撤回）则沿祖先链上溯，都没有就返回 null（放回根级）</summary>
     TodoViewModel? FindLiveAncestor(TodoViewModel recordedParent)
     {
         for (var p = recordedParent; p != null; p = p.Parent)
@@ -1695,7 +1920,7 @@ public partial class MainWindow
         return null;
     }
 
-    void CommitPendingUndo()
+    internal void CommitPendingUndo()
     {
         _undoTimer.Stop();
         if (UndoToast != null) UndoToast.Visibility = Visibility.Collapsed;
@@ -1712,19 +1937,16 @@ public partial class MainWindow
                 _previewLoader.InvalidateTodo(id);
             }
         }
-        ReleaseSpawnedFlagsOf(committedIds);
+        if (ReleaseSpawnedFlagsOf(committedIds))
+            ScheduleTodoSave(refreshCalendar: false);
     }
 
-    /// <summary>某待办（或它的某个祖先）是否还在 5 秒撤销窗口里等待提交</summary>
     bool IsPendingUndo(Guid id) =>
         _pendingUndo != null && _pendingUndo.Any(e => e.TreeIds.Contains(id));
 
-    /// <summary>
-    /// 撤回下一期时若它仍在撤销窗口里会保留父任务的「已生成下一期」标记；窗口提交后下一期彻底消失，
-    /// 标记失去依托，此时清掉，否则未完成的重复任务再次勾选时不会再生成下一期。
-    /// </summary>
-    void ReleaseSpawnedFlagsOf(HashSet<Guid> committedIds)
+    bool ReleaseSpawnedFlagsOf(HashSet<Guid> committedIds)
     {
+        bool changed = false;
         foreach (var node in _all.SelectMany(v => v.Flatten()))
         {
             if (node.IsDone || !node.Item.RecurrenceSpawned) continue;
@@ -1732,8 +1954,10 @@ public partial class MainWindow
             {
                 node.Item.RecurrenceSpawned = false;
                 node.Item.SpawnedNextId = null;
+                changed = true;
             }
         }
+        return changed;
     }
 
     // ---------- 筛选 / 搜索 / 排序（纯逻辑委托 TodoQuery，增量更新 _view） ----------
@@ -1762,19 +1986,33 @@ public partial class MainWindow
         SearchBox.Focus();
     }
 
-    void QuickTodayBtn_Changed(object sender, RoutedEventArgs e)
+    void SetQuickFilterFromToggle(TodoQuickFilter target, bool isChecked)
     {
-        if (QuickTodayBtn.IsChecked == true)
+        if (_suppressQuickFilterEvent) return;
+        _suppressQuickFilterEvent = true;
+        try
         {
-            _quickFilter = TodoQuickFilter.Today;
-            if (QuickOverdueBtn.IsChecked == true)
-                QuickOverdueBtn.IsChecked = false;
+            if (isChecked)
+            {
+                _quickFilter = target;
+                if (target != TodoQuickFilter.Today && QuickTodayBtn.IsChecked == true)
+                    QuickTodayBtn.IsChecked = false;
+                if (target != TodoQuickFilter.Upcoming && QuickUpcomingBtn.IsChecked == true)
+                    QuickUpcomingBtn.IsChecked = false;
+                if (target != TodoQuickFilter.Overdue && QuickOverdueBtn.IsChecked == true)
+                    QuickOverdueBtn.IsChecked = false;
+            }
+            else
+            {
+                if (_quickFilter != target) return;
+                _quickFilter = TodoQuickFilter.None;
+            }
         }
-        else
+        finally
         {
-            if (_quickFilter != TodoQuickFilter.Today) return;
-            _quickFilter = TodoQuickFilter.None;
+            _suppressQuickFilterEvent = false;
         }
+
         if (_ready)
         {
             ApplyFilter();
@@ -1782,25 +2020,14 @@ public partial class MainWindow
         }
     }
 
-    void QuickOverdueBtn_Changed(object sender, RoutedEventArgs e)
-    {
-        if (QuickOverdueBtn.IsChecked == true)
-        {
-            _quickFilter = TodoQuickFilter.Overdue;
-            if (QuickTodayBtn.IsChecked == true)
-                QuickTodayBtn.IsChecked = false;
-        }
-        else
-        {
-            if (_quickFilter != TodoQuickFilter.Overdue) return;
-            _quickFilter = TodoQuickFilter.None;
-        }
-        if (_ready)
-        {
-            ApplyFilter();
-            SaveTodoFilterAndSort();
-        }
-    }
+    void QuickTodayBtn_Changed(object sender, RoutedEventArgs e) =>
+        SetQuickFilterFromToggle(TodoQuickFilter.Today, QuickTodayBtn.IsChecked == true);
+
+    void QuickUpcomingBtn_Changed(object sender, RoutedEventArgs e) =>
+        SetQuickFilterFromToggle(TodoQuickFilter.Upcoming, QuickUpcomingBtn.IsChecked == true);
+
+    void QuickOverdueBtn_Changed(object sender, RoutedEventArgs e) =>
+        SetQuickFilterFromToggle(TodoQuickFilter.Overdue, QuickOverdueBtn.IsChecked == true);
 
     void SortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

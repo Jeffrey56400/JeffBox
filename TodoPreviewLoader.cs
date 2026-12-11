@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TodoApp.Services;
@@ -6,10 +7,14 @@ namespace TodoApp;
 
 /// <summary>
 /// 视图层预览图片异步解码与有界 LRU 缓存（替代原 TodoViewModel 同步解码）。
-/// 仅在悬停预览弹窗打开时触发，切换语言不会清除已解码缓存。
+/// 使用 FileShare.ReadWrite | FileShare.Delete 流式解码，按 (路径 + LastWriteTimeUtc + Length) 建键，
+/// 且仅在原图宽度 &gt; 300px 时设置 DecodePixelWidth = 300，避免小图标被强拉模糊或同路径覆盖后命中旧缓存。
 /// </summary>
 public sealed class TodoPreviewLoader
 {
+    const long MaxImageBytes = 32L * 1024 * 1024;
+    const int MaxPreviewDecodeWidth = 300;
+
     readonly int _capacity;
     readonly Dictionary<string, (ImageSource Image, LinkedListNode<string> Node)> _cache = new(StringComparer.OrdinalIgnoreCase);
     readonly LinkedList<string> _lru = new();
@@ -20,15 +25,35 @@ public sealed class TodoPreviewLoader
         _capacity = Math.Max(4, capacity);
     }
 
+    static bool TryBuildCacheKey(Guid todoId, string? fileName, out string path, out string cacheKey)
+    {
+        path = "";
+        cacheKey = "";
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var resolved = Attachments.GetPath(todoId, fileName);
+        if (resolved == null) return false;
+        try
+        {
+            var info = new FileInfo(resolved);
+            if (!info.Exists || info.Length <= 0 || info.Length > MaxImageBytes)
+                return false;
+            path = resolved;
+            cacheKey = $"{resolved}|{info.LastWriteTimeUtc.Ticks}|{info.Length}";
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public bool TryGetCached(Guid todoId, string? fileName, out ImageSource? image)
     {
         image = null;
-        if (string.IsNullOrWhiteSpace(fileName)) return false;
-        var path = Attachments.GetPath(todoId, fileName);
-        if (path == null) return false;
+        if (!TryBuildCacheKey(todoId, fileName, out _, out var key)) return false;
         lock (_gate)
         {
-            if (_cache.TryGetValue(path, out var entry))
+            if (_cache.TryGetValue(key, out var entry))
             {
                 _lru.Remove(entry.Node);
                 _lru.AddFirst(entry.Node);
@@ -42,44 +67,73 @@ public sealed class TodoPreviewLoader
     public async Task<ImageSource?> LoadAsync(Guid todoId, string? fileName, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(fileName)) return null;
-        var path = Attachments.GetPath(todoId, fileName);
-        if (path == null) return null;
+        var resolved = Attachments.GetPath(todoId, fileName);
+        if (resolved == null) return null;
 
-        lock (_gate)
+        if (TryBuildCacheKey(todoId, fileName, out _, out var fastKey))
         {
-            if (_cache.TryGetValue(path, out var entry))
+            lock (_gate)
             {
-                _lru.Remove(entry.Node);
-                _lru.AddFirst(entry.Node);
-                return entry.Image;
+                if (_cache.TryGetValue(fastKey, out var entry))
+                {
+                    _lru.Remove(entry.Node);
+                    _lru.AddFirst(entry.Node);
+                    return entry.Image;
+                }
             }
         }
 
-        var bmp = await Task.Run(() =>
+        var loaded = await Task.Run<(ImageSource? Image, string Key)>(() =>
         {
-            if (ct.IsCancellationRequested) return null;
+            if (ct.IsCancellationRequested) return (null, "");
             try
             {
+                var info = new FileInfo(resolved);
+                if (!info.Exists || info.Length <= 0 || info.Length > MaxImageBytes)
+                    return (null, "");
+                var key = $"{resolved}|{info.LastWriteTimeUtc.Ticks}|{info.Length}";
+
+                using var fs = new FileStream(
+                    resolved,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+
+                int naturalWidth = 0;
+                try
+                {
+                    var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                    if (dec.Frames.Count > 0)
+                        naturalWidth = dec.Frames[0].PixelWidth;
+                }
+                catch
+                {
+                    // DelayCreation 无法读取帧头时回退按原流解码
+                }
+
+                fs.Position = 0;
                 var img = new BitmapImage();
                 img.BeginInit();
                 img.CacheOption = BitmapCacheOption.OnLoad;
-                img.DecodePixelWidth = 300;
-                img.UriSource = new Uri(path);
+                if (naturalWidth > MaxPreviewDecodeWidth)
+                    img.DecodePixelWidth = MaxPreviewDecodeWidth;
+                img.StreamSource = fs;
                 img.EndInit();
                 img.Freeze();
-                return (ImageSource)img;
+                return (img, key);
             }
             catch
             {
-                return null;
+                return (null, "");
             }
         }, ct).ConfigureAwait(false);
 
-        if (bmp == null || ct.IsCancellationRequested) return null;
+        if (loaded.Image == null || string.IsNullOrEmpty(loaded.Key) || ct.IsCancellationRequested)
+            return null;
 
         lock (_gate)
         {
-            if (_cache.TryGetValue(path, out var existing))
+            if (_cache.TryGetValue(loaded.Key, out var existing))
             {
                 _lru.Remove(existing.Node);
                 _lru.AddFirst(existing.Node);
@@ -90,11 +144,11 @@ public sealed class TodoPreviewLoader
                 _lru.RemoveLast();
                 _cache.Remove(oldest.Value);
             }
-            var node = _lru.AddFirst(path);
-            _cache[path] = (bmp, node);
+            var node = _lru.AddFirst(loaded.Key);
+            _cache[loaded.Key] = (loaded.Image, node);
         }
 
-        return bmp;
+        return loaded.Image;
     }
 
     public void InvalidateTodo(Guid todoId)

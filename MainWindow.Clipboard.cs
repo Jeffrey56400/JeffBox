@@ -33,16 +33,16 @@ public partial class MainWindow
         InsertMdImage(box, stored);
     }
 
-    void InsertMdImage(TextBox box, string storedName)
+    internal void InsertMdImage(TextBox box, string storedName)
     {
         var insert = $"\n![{Loc.Get("ImageAlt")}]({storedName})\n";
-        var caret = box.CaretIndex;
-        box.Text = box.Text.Insert(caret, insert);
-        box.CaretIndex = caret + insert.Length;
+        int start = box.SelectionStart;
+        box.SelectedText = insert;
+        box.Select(start + insert.Length, 0);
         box.Focus();
     }
 
-    /// <summary>右键粘贴：图片走与 Ctrl+V 相同的 PNG 优先/白底合成逻辑，文本放行默认行为</summary>
+    /// <summary>右键粘贴或原生粘贴命令：图片走 PNG 优先/白底合成逻辑，含文本复合剪贴板放行原生粘贴以保留撤销栈</summary>
     void OnNotesPaste(object sender, DataObjectPastingEventArgs e)
     {
         if (sender is not TextBox box) return;
@@ -61,10 +61,16 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Ctrl+V 直接处理：优先剪贴板 PNG 原始字节；位图走白底合成（DIB 丢 alpha 会存成黑色）</summary>
+    /// <summary>
+    /// Ctrl+V / Shift+Insert：纯截图（无 CF_TEXT）时 WPF TextBox 默认 Paste CanExecute=false 不触发 DataObject.Pasting，
+    /// 故在此兜底处理纯图片粘贴；一旦剪贴板含纯文本（含 Excel/WPS/PPT 文本+位图复合剪贴板），不置 Handled，
+    /// 直接放行给 TextBox 原生粘贴以保留 Ctrl+Z 撤销栈且避免文字变贴图。
+    /// </summary>
     void NotesBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (!((e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control) ||
+              (e.Key == Key.Insert && Keyboard.Modifiers == ModifierKeys.Shift)))
+            return;
         if (sender is not TextBox box) return;
         try
         {
@@ -72,38 +78,43 @@ public partial class MainWindow
                 ? _detailVm.Id
                 : _newDraftId;
             if (TryPasteClipboardImage(box, id))
-            {
                 e.Handled = true;
-                return;
-            }
         }
         catch (Exception ex)
         {
             // 剪贴板被其他进程占用等 COM 异常：放行默认粘贴，不让应用崩溃
             AppLog.Warn("Todo.Clipboard.PreviewKeyDown", "Clipboard image check error", ex);
         }
-        e.Handled = true;
-        try
-        {
-            if (System.Windows.Clipboard.ContainsText())
-            {
-                var txt = System.Windows.Clipboard.GetText();
-                var caret = box.CaretIndex;
-                var selLen = box.SelectionLength;
-                box.Text = box.Text.Remove(caret, selLen).Insert(caret, txt);
-                box.CaretIndex = caret + txt.Length;
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn("Todo.Clipboard.PasteText", "Clipboard text paste error", ex);
-        }
     }
 
-    /// <summary>尝试把剪贴板内容作为图片插入；返回 false 表示剪贴板里没有图片，走文本粘贴</summary>
+    /// <summary>尝试把剪贴板内容作为图片插入；返回 false 表示剪贴板里应走原生文本粘贴</summary>
     bool TryPasteClipboardImage(TextBox box, Guid id)
     {
-        // 1) 剪贴板自带 PNG 字节（浏览器/聊天工具复制图片常带），原样保存保真度最高
+        // 1) 复制的图片文件（资源管理器多选图片文件优先按图片附件导入）
+        if (System.Windows.Clipboard.ContainsFileDropList())
+        {
+            var imgs = System.Windows.Clipboard.GetFileDropList().Cast<string>().Where(IsImageFile).ToList();
+            if (imgs.Count > 0)
+            {
+                bool anyInserted = false;
+                foreach (var file in imgs)
+                {
+                    var name = Attachments.AddCopy(id, file);
+                    if (name != null)
+                    {
+                        InsertMdImage(box, name);
+                        anyInserted = true;
+                    }
+                }
+                return anyInserted;
+            }
+        }
+
+        // 2) 含文本的剪贴板（含 Excel/WPS/PPT 复制单元格时附带预览位图的复合格式）：优先放行原生文本粘贴
+        if (System.Windows.Clipboard.ContainsText())
+            return false;
+
+        // 3) 剪贴板自带 PNG 字节（浏览器/聊天工具复制纯图片），原样保存保真度最高
         var dataObj = System.Windows.Clipboard.GetDataObject();
         if (dataObj != null)
         {
@@ -120,7 +131,7 @@ public partial class MainWindow
                             {
                                 var name = Attachments.AddCopyBytes(id, bytes, ".png");
                                 if (name != null) InsertMdImage(box, name);
-                                return name != null; // 写盘失败（磁盘满/只读）：不吞掉粘贴，放行默认行为
+                                return name != null;
                             }
                         }
                     }
@@ -132,7 +143,7 @@ public partial class MainWindow
             }
         }
 
-        // 2) 位图（截图工具等）：合成白底保存，避免透明区域变黑
+        // 4) 位图（截图工具等）：合成白底保存，避免透明区域变黑
         if (System.Windows.Clipboard.ContainsImage())
         {
             if (System.Windows.Clipboard.GetImage() is { } bmp)
@@ -145,24 +156,9 @@ public partial class MainWindow
                     InsertMdImage(box, name);
                     return true;
                 }
-                return false; // 保存失败：不吞掉粘贴，放行默认行为
+                return false;
             }
-            return true; // 有图但取不出来：不再当文本处理
-        }
-
-        // 3) 复制的图片文件（资源管理器多选）
-        if (System.Windows.Clipboard.ContainsFileDropList())
-        {
-            var imgs = System.Windows.Clipboard.GetFileDropList().Cast<string>().Where(IsImageFile).ToList();
-            if (imgs.Count > 0)
-            {
-                foreach (var file in imgs)
-                {
-                    var name = Attachments.AddCopy(id, file);
-                    if (name != null) InsertMdImage(box, name);
-                }
-                return true;
-            }
+            return false;
         }
 
         return false;
@@ -177,8 +173,6 @@ public partial class MainWindow
             var h = src.PixelHeight;
             if (w == 0 || h == 0) return (null, true);
 
-            // 剪贴板 DIB 的 alpha 字节常常没被填（恒 0），而 RGB 是完好的。
-            // 先检查：全透明但 RGB 有内容 → 丢弃 alpha 按不透明保存，否则整张图会“看不见”。
             var bgra = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
             var pixels = new byte[w * h * 4];
             bgra.CopyPixels(pixels, w * 4, 0);
@@ -195,7 +189,6 @@ public partial class MainWindow
             BitmapSource final;
             if (!anyAlpha && anyRgb)
             {
-                // 假透明：BGR→RGB 重排为 24 位不透明图
                 var rgb = new byte[w * h * 3];
                 for (int i = 0, j = 0; i < pixels.Length; i += 4, j += 3)
                 {
@@ -207,7 +200,6 @@ public partial class MainWindow
             }
             else
             {
-                // 正常图：合成白底，保留真实透明区域的语义
                 var dv = new DrawingVisual();
                 using (var dc = dv.RenderOpen())
                 {
@@ -224,7 +216,6 @@ public partial class MainWindow
             using var ms = new MemoryStream();
             enc.Save(ms);
 
-            // 空白检测：最终图全透明或全白 → 提示用户剪贴板里可能没有有效图像
             var check = new FormatConvertedBitmap(final, PixelFormats.Bgra32, null, 0);
             var checkBuf = new byte[w * h * 4];
             check.CopyPixels(checkBuf, w * 4, 0);
@@ -241,7 +232,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppLog.Warn("Todo.Clipboard.SaveBitmap", $"Failed saving clipboard bitmap for {todoId}", ex);
-            return (null, true);
+            return (null, false);
         }
     }
 

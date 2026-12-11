@@ -17,7 +17,10 @@ public partial class DateField : UserControl
 {
     public static readonly DependencyProperty SelectedDateProperty =
         DependencyProperty.Register(nameof(SelectedDate), typeof(DateTime?), typeof(DateField),
-            new PropertyMetadata(null, OnSelectedDateChanged));
+            new PropertyMetadata(null, OnSelectedDateChanged, CoerceSelectedDate));
+
+    static object? CoerceSelectedDate(DependencyObject d, object? baseValue) =>
+        baseValue is DateTime dt ? TodoApp.Models.TodoItem.NormalizeWallClock(dt).Date : null;
 
     /// <summary>选中的日期（日期部分；时间由宿主的小时/分钟组合框负责）</summary>
     public DateTime? SelectedDate
@@ -199,17 +202,18 @@ public partial class DateField : UserControl
 
     void Pick(DateTime? date)
     {
+        var normalized = date is DateTime dt ? TodoApp.Models.TodoItem.NormalizeWallClock(dt).Date : (DateTime?)null;
         _suppressNotify = true;
         try
         {
-            SelectedDate = date;
+            SelectedDate = normalized;
         }
         finally
         {
             _suppressNotify = false;
         }
         CalPopup.IsOpen = false;
-        NotifyDateCommitted(date);
+        NotifyDateCommitted(normalized);
         Field.Focus();
     }
 

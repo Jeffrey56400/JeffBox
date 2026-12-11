@@ -26,16 +26,86 @@ public enum TodoRecurrence
 /// </summary>
 public class TodoItem
 {
+    DateTime? _dueAt;
+    string? _cachedPinyinSource;
+    string? _cachedPinyinInitials;
+    string? _cachedWordInitials;
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Text { get; set; } = "";
     public string Details { get; set; } = "";
     public bool IsDone { get; set; }
     public int Priority { get; set; }
-    public DateTime? DueAt { get; set; }
+
+    /// <summary>
+    /// 截止时间：统一按本地钟面时间（DateTimeKind.Unspecified）存储与比较；
+    /// 反序列化或外部传入 Utc 时先换算为本地时间再剥离 Kind，避免跨时区分裂与序列化混带偏移。
+    /// </summary>
+    public DateTime? DueAt
+    {
+        get => _dueAt;
+        set => _dueAt = NormalizeWallClock(value);
+    }
+
     public bool Remind { get; set; }
+
+    /// <summary>提前提醒分钟数（0=准点，支持 5 / 15 / 30 / 60 等；默认 0 不写入旧版 JSON）</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int RemindAdvanceMinutes { get; set; }
+
     public List<TodoItem> Children { get; set; } = new();
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime? CompletedAt { get; set; }
+
+    public static DateTime NormalizeWallClock(DateTime dt) =>
+        dt.Kind == DateTimeKind.Utc
+            ? DateTime.SpecifyKind(dt.ToLocalTime(), DateTimeKind.Unspecified)
+            : DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+
+    public static DateTime? NormalizeWallClock(DateTime? dt) =>
+        dt is DateTime v ? NormalizeWallClock(v) : null;
+
+    internal (string PinyinInitials, string WordInitials, bool HasCjk) GetCachedSearchInitials()
+    {
+        var src = Text ?? "";
+        if (!ReferenceEquals(_cachedPinyinSource, src) && _cachedPinyinSource != src)
+        {
+            _cachedPinyinSource = src;
+            _cachedPinyinInitials = TodoApp.Services.Pinyin.GetInitials(src);
+            _cachedWordInitials = BuildAsciiWordInitials(src);
+        }
+        bool hasCjk = false;
+        foreach (var ch in src)
+        {
+            if (ch is >= '\u4E00' and <= '\u9FFF')
+            {
+                hasCjk = true;
+                break;
+            }
+        }
+        return (_cachedPinyinInitials ?? "", _cachedWordInitials ?? "", hasCjk);
+    }
+
+    static string BuildAsciiWordInitials(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var sb = new System.Text.StringBuilder(8);
+        bool prevAlnum = false;
+        char prev = '\0';
+        foreach (var c in text)
+        {
+            bool alnum = char.IsAsciiLetterOrDigit(c);
+            if (alnum)
+            {
+                bool camel = prevAlnum && char.IsAsciiLetterLower(prev) && char.IsAsciiLetterUpper(c);
+                if (!prevAlnum || camel)
+                    sb.Append(char.ToLowerInvariant(c));
+            }
+            prevAlnum = alnum;
+            prev = c;
+        }
+        return sb.ToString();
+    }
 
     /// <summary>重复周期；默认 None，不写入旧版 JSON</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
