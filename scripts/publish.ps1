@@ -124,12 +124,31 @@ try {
     [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
 
     if ($RefreshRepoArtifacts) {
+        function Copy-WithLockedExeFallback([string]$SourcePath, [string]$DestPath) {
+            try {
+                Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            }
+            catch [System.IO.IOException] {
+                if (-not (Test-Path -LiteralPath $DestPath)) { throw }
+                $destRoot = [System.IO.Path]::GetPathRoot($DestPath)
+                $tempRoot = [System.IO.Path]::GetPathRoot($env:TEMP)
+                $retireDir = if ($destRoot.Equals($tempRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $env:TEMP
+                } else {
+                    Split-Path -Parent $DestPath
+                }
+                $retiredPath = Join-Path $retireDir ("JeffBox.retired-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".exe.old")
+                [System.IO.File]::Move($DestPath, $retiredPath)
+                Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            }
+        }
+
         $repoPublishDir = Join-Path $repoRoot "publish"
         $repoPublishScDir = Join-Path $repoRoot "publish-sc"
         New-Item -ItemType Directory -Force -Path $repoPublishDir | Out-Null
         New-Item -ItemType Directory -Force -Path $repoPublishScDir | Out-Null
-        Copy-Item -LiteralPath (Join-Path $resolvedOut "JeffBox.exe") -Destination (Join-Path $repoPublishDir "JeffBox.exe") -Force
-        Copy-Item -LiteralPath (Join-Path $resolvedOut "JeffBox-SelfContained.exe") -Destination (Join-Path $repoPublishScDir "JeffBox.exe") -Force
+        Copy-WithLockedExeFallback (Join-Path $resolvedOut "JeffBox.exe") (Join-Path $repoPublishDir "JeffBox.exe")
+        Copy-WithLockedExeFallback (Join-Path $resolvedOut "JeffBox-SelfContained.exe") (Join-Path $repoPublishScDir "JeffBox.exe")
         Write-Host "Refreshed repository binaries: publish\JeffBox.exe and publish-sc\JeffBox.exe"
     }
 

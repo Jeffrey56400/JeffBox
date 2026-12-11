@@ -1047,11 +1047,25 @@ public partial class MainWindow
     void NewInsertImageBtn_Click(object sender, RoutedEventArgs e)
         => InsertImageFor(NewDetailsBox, _newDraftId);
 
+    void RenderNewNotesPreview()
+    {
+        var draftId = _newDraftId;
+        MarkdownLite.Render(
+            NewPreviewPanel,
+            NewDetailsBox.Text,
+            name => Attachments.GetPath(draftId, name),
+            onTaskToggle: (block, isChecked) =>
+            {
+                if (MarkdownLite.TryToggleTaskInTextBox(NewDetailsBox, block.StartLine, isChecked) && _newPreviewOn)
+                    RenderNewNotesPreview();
+            });
+    }
+
     void NewPreviewBtn_Click(object sender, RoutedEventArgs e)
     {
         if (!_newPreviewOn)
         {
-            MarkdownLite.Render(NewPreviewPanel, NewDetailsBox.Text, name => Attachments.GetPath(_newDraftId, name));
+            RenderNewNotesPreview();
             SetNewPreview(true);
         }
         else

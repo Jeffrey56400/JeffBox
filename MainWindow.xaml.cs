@@ -99,6 +99,7 @@ public partial class MainWindow : Window
         AppSettings.SaveFailed += OnStorageSaveFailed;
         LauncherStorage.SaveFailed += OnStorageSaveFailed;
 
+        SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
         ApplyLanguage();
     }
 
@@ -165,6 +166,40 @@ public partial class MainWindow : Window
             _trayTipShown = true; // 静默启动不弹提示
         else
             _ = Dispatcher.BeginInvoke(() => _ = RunStartupPromptsIfReadyAsync(), DispatcherPriority.Loaded);
+
+        ScheduleStartupAutoBackup();
+    }
+
+    static readonly TimeSpan StartupAutoBackupDelay = TimeSpan.FromSeconds(10);
+
+    void ScheduleStartupAutoBackup()
+    {
+        var expectedDataDir = AppPaths.DataDir;
+        var token = _lifecycleCts.Token;
+        _ = RunScheduledAutoBackupAsync(StartupAutoBackupDelay, expectedDataDir, token);
+    }
+
+    internal async Task<bool> RunScheduledAutoBackupAsync(TimeSpan delay, string expectedDataDir, CancellationToken ct)
+    {
+        try
+        {
+            if (delay > TimeSpan.Zero)
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested || _shutdown.IsClosingCommitted)
+                return false;
+            if (!string.Equals(AppPaths.DataDir, expectedDataDir, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return await Task.Run(() => DataBackup.TryCreateDailyAutoBackup(), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MainWindow.AutoBackup", "Scheduled daily auto-backup failed", ex);
+            return false;
+        }
     }
 
     internal async Task RunStartupPromptsIfReadyAsync()
@@ -224,6 +259,7 @@ public partial class MainWindow : Window
         _settings = AppSettings.ResetAfterCorruption();
         Loc.SetLang(_settings.Language);
         Theme.Apply(_settings.Theme);
+        SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
         ApplyLanguage();
         ApplyAllHotkeys();
         SyncCloseBehavior();
@@ -648,12 +684,20 @@ public partial class MainWindow : Window
 
     // ---------- 窗口按钮（含标题栏置顶 Pin） ----------
 
-    public void SetAlwaysOnTop(bool on)
+    public void SetAlwaysOnTop(bool on) => SetAlwaysOnTop(on, save: true);
+
+    void SetAlwaysOnTop(bool on, bool save)
     {
         _isAlwaysOnTop = on;
         if (Topmost != on)
             Topmost = on;
         UpdatePinButtonState();
+        if (save && _settings.AlwaysOnTop != on)
+        {
+            _settings.AlwaysOnTop = on;
+            if (!_suppressSaveOnClose)
+                _settings.Save();
+        }
     }
 
     public void ToggleAlwaysOnTop() => SetAlwaysOnTop(!_isAlwaysOnTop);

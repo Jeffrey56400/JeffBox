@@ -165,7 +165,7 @@ public partial class MainWindow
             BreadcrumbTb.Text = _detailVm.Parent == null ? "" : Loc.F("BreadcrumbFmt", _detailVm.Breadcrumb);
             if (_notesPreviewOn)
             {
-                MarkdownLite.Render(NotesPreviewPanel, _detailVm.Details, name => Attachments.GetPath(_detailVm.Id, name));
+                RenderDetailNotesPreview();
             }
         }
     }
@@ -460,13 +460,34 @@ public partial class MainWindow
         }
     }
 
+    void RenderDetailNotesPreview()
+    {
+        if (_detailVm == null) return;
+        var todoId = _detailVm.Id;
+        MarkdownLite.Render(
+            NotesPreviewPanel,
+            DetailNotesBox.Text,
+            name => Attachments.GetPath(todoId, name),
+            onTaskToggle: OnDetailNotesTaskToggled);
+    }
+
+    void OnDetailNotesTaskToggled(MdBlock block, bool isChecked)
+    {
+        if (_detailVm == null) return;
+        if (!MarkdownLite.TryToggleTaskInTextBox(DetailNotesBox, block.StartLine, isChecked))
+            return;
+        DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        if (_notesPreviewOn)
+            RenderDetailNotesPreview();
+    }
+
     void PreviewBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_detailVm == null) return;
         if (!_notesPreviewOn)
         {
             DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
-            MarkdownLite.Render(NotesPreviewPanel, DetailNotesBox.Text, name => Attachments.GetPath(_detailVm.Id, name));
+            RenderDetailNotesPreview();
             SetNotesPreview(true);
         }
         else

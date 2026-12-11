@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Windows;
 using TodoApp.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -15,9 +14,6 @@ public partial class MainWindow
 
     /// <summary>测试注入点：替换「退出本实例」的实现（自动化环境不能关掉共享的 Dispatcher）；正常流程为 null</summary>
     internal static Action? ShutdownAppForTests;
-
-    static readonly MethodInfo? LaunchViewSaveDataMethod =
-        typeof(Views.LaunchToolView).GetMethod("SaveData", BindingFlags.Instance | BindingFlags.NonPublic);
 
     void BackupExportBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -92,6 +88,9 @@ public partial class MainWindow
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
             _mdView?.LeaveDraftOnDiskAtClose();
             _shutdown.PrepareForBackupRestart();
+            TodoStorage.SuppressSaveForRestore = true;
+            AppSettings.SuppressSaveForRestore = true;
+            LauncherStorage.SuppressSaveForRestore = true;
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();
 
@@ -134,6 +133,9 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            TodoStorage.SuppressSaveForRestore = false;
+            AppSettings.SuppressSaveForRestore = false;
+            LauncherStorage.SuppressSaveForRestore = false;
             _suppressSaveOnClose = false;
             _forceExit = false;
             _mdCloseConfirmed = false;
@@ -143,7 +145,7 @@ public partial class MainWindow
             ScheduleTodoSave(refreshCalendar: false);
             if (_launchView != null)
             {
-                try { LaunchViewSaveDataMethod?.Invoke(_launchView, null); }
+                try { _launchView.SaveData(); }
                 catch (Exception saveEx) { AppLog.Warn("BackupImport.RecoverLauncher", "Failed rescheduling launcher save", saveEx); }
             }
             AppLog.Error("BackupImport", ex, zipPath);

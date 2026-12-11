@@ -1898,11 +1898,13 @@
                     <TextBlock x:Name="ThemeLabelTb" Style="{StaticResource SettingsLabel}" Text="外观" />
                     <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"
                             HorizontalAlignment="Left">
-                        <UniformGrid Columns="2">
+                        <UniformGrid Columns="3">
                             <RadioButton x:Name="SetThemeLight" Style="{StaticResource SegButton}"
                                          GroupName="setTheme" Content="浅色" Checked="SetThemeLight_Checked" />
                             <RadioButton x:Name="SetThemeDark" Style="{StaticResource SegButton}"
                                          GroupName="setTheme" Content="深色" Checked="SetThemeDark_Checked" />
+                            <RadioButton x:Name="SetThemeSystem" Style="{StaticResource SegButton}"
+                                         GroupName="setTheme" Content="跟随系统" Checked="SetThemeSystem_Checked" />
                         </UniformGrid>
                     </Border>
 

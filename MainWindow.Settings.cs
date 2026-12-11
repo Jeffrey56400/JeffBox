@@ -84,6 +84,7 @@ public partial class MainWindow
         ThemeLabelTb.Text = Loc.Get("ThemeLabel");
         SetThemeLight.Content = Loc.Get("ThemeLight");
         SetThemeDark.Content = Loc.Get("ThemeDark");
+        SetThemeSystem.Content = Loc.Get("Shell.ThemeSystem");
         CloseBehaviorLabelTb.Text = Loc.Get("CloseBehaviorLabel");
         CloseTrayRadio.Content = Loc.Get("MinimizeToTray");
         CloseExitRadio.Content = Loc.Get("ExitDirectly");
@@ -222,9 +223,11 @@ public partial class MainWindow
 
     void SetThemeDark_Checked(object sender, RoutedEventArgs e) => SwitchTheme(Theme.Dark);
 
+    void SetThemeSystem_Checked(object sender, RoutedEventArgs e) => SwitchTheme(Theme.System);
+
     void SwitchTheme(string theme)
     {
-        if (_settings.Theme == theme) return;
+        if (string.Equals(_settings.Theme, theme, StringComparison.OrdinalIgnoreCase)) return;
         _settings.Theme = theme;
         _settings.Save();
         Theme.Apply(theme);
@@ -234,8 +237,13 @@ public partial class MainWindow
     void SyncThemeChecks()
     {
         if (SetThemeLight == null) return;
-        SetThemeLight.IsChecked = _settings.Theme != Theme.Dark;
-        SetThemeDark.IsChecked = _settings.Theme == Theme.Dark;
+        var mode = _settings.Theme;
+        bool isDark = string.Equals(mode, Theme.Dark, StringComparison.OrdinalIgnoreCase);
+        bool isSystem = string.Equals(mode, Theme.System, StringComparison.OrdinalIgnoreCase);
+        SetThemeLight.IsChecked = !isDark && !isSystem;
+        SetThemeDark.IsChecked = isDark;
+        if (SetThemeSystem != null)
+            SetThemeSystem.IsChecked = isSystem;
     }
 
     void SwitchLanguage(string lang)

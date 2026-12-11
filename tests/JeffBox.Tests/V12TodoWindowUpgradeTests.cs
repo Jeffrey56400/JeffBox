@@ -678,7 +678,8 @@ public class V12TodoWindowUpgradeTests
 
         var tempDir = Path.Combine(Path.GetTempPath(), "jb-v12-bak-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        var preimportsBefore = Directory.GetFiles(Path.GetTempPath(), "JeffBox-preimport-*.zip").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var preimportRoot = DataBackup.TempRoot;
+        var preimportsBefore = Directory.GetFiles(preimportRoot, "JeffBox-preimport-*.zip").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -739,7 +740,7 @@ public class V12TodoWindowUpgradeTests
                         for (int i = 0; i < 40 && !importTask.IsCompleted; i++) WpfStaHost.Pump();
                         Assert.False(importTask.Result);
 
-                        var newPreimport = Directory.GetFiles(Path.GetTempPath(), "JeffBox-preimport-*.zip")
+                        var newPreimport = Directory.GetFiles(preimportRoot, "JeffBox-preimport-*.zip")
                             .First(f => !preimportsBefore.Contains(f));
                         using var pz = ZipFile.OpenRead(newPreimport);
                         using var pts = new StreamReader(pz.GetEntry("todos.json")!.Open(), Encoding.UTF8);
@@ -765,11 +766,14 @@ public class V12TodoWindowUpgradeTests
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-            foreach (var f in Directory.GetFiles(Path.GetTempPath(), "JeffBox-preimport-*.zip"))
+            if (Directory.Exists(preimportRoot))
             {
-                if (!preimportsBefore.Contains(f))
+                foreach (var f in Directory.GetFiles(preimportRoot, "JeffBox-preimport-*.zip"))
                 {
-                    try { File.Delete(f); } catch { }
+                    if (!preimportsBefore.Contains(f))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
                 }
             }
         }

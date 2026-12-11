@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using TodoApp.Services;
@@ -6,6 +7,7 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    const int WM_SETTINGCHANGE = 0x001A;
     const int WM_TIMECHANGE = 0x001E;
     const int WM_DISPLAYCHANGE = 0x007E;
     const int WM_POWERBROADCAST = 0x0218;
@@ -104,6 +106,15 @@ public partial class MainWindow
         else if (msg == WM_DISPLAYCHANGE)
         {
             _ = Dispatcher.BeginInvoke(OnDisplayChanged);
+        }
+        else if (msg == WM_SETTINGCHANGE)
+        {
+            string? param = lParam != IntPtr.Zero ? Marshal.PtrToStringUni(lParam) : null;
+            if (string.IsNullOrEmpty(param) ||
+                string.Equals(param, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = Dispatcher.BeginInvoke(() => Theme.RefreshSystemThemeIfNeeded());
+            }
         }
         return IntPtr.Zero;
     }

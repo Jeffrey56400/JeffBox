@@ -290,6 +290,11 @@ public partial class App : System.Windows.Application
         {
             Dispatcher.BeginInvoke(() =>
             {
+                if (MainWindow is MainWindow win)
+                {
+                    win.HandleExternalQuitRequest();
+                    return;
+                }
                 try
                 {
                     Services.TodoStorage.Flush();
@@ -299,6 +304,7 @@ public partial class App : System.Windows.Application
                 {
                     LogCrash("QuitRequested", ex);
                 }
+                ReleaseSingleInstanceForRestart();
                 Shutdown(0);
             });
         };

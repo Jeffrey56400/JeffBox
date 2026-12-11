@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows;
 using TodoApp.Services;
 
 namespace TodoApp;
@@ -10,6 +11,52 @@ public partial class MainWindow
 
     /// <summary>视图忙（打开 / 另存为对话框、未保存确认、拖拽）时的重试间隔：等它结束后再继续出队</summary>
     static readonly TimeSpan OpenQueueBusyRetryDelay = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>
+    /// 响应单实例 IPC 的 QUIT 指令（--quit / 安装器升级或卸载前优雅退出）：
+    /// 刷回详情浮层未失焦编辑、笔记防抖草稿、待办与启动器挂起保存以及窗口位置/设置，
+    /// 跳过交互式未保存弹窗（脏笔记已持久化至草稿库供下次启动恢复），关闭托盘与主窗并释放单实例互斥体退出进程。
+    /// </summary>
+    public void HandleExternalQuitRequest(bool shutdownApplication = true)
+    {
+        try
+        {
+            while (Views.ThemeDialog.TryHandleEscape()) { }
+
+            if (!_suppressSaveOnClose)
+            {
+                if (IsVisible && WindowState != WindowState.Minimized)
+                    SaveWindowBounds();
+                FlushTodoOnClose();
+                _mdView?.FlushDraft();
+                LauncherStorage.Flush();
+                _settings.Save();
+            }
+
+            _forceExit = true;
+            _mdCloseConfirmed = true;
+            _shutdown.PrepareForBackupRestart();
+
+            if (IsLoaded || _hwnd != IntPtr.Zero)
+                Close();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MainWindow.QuitRequested", ex);
+        }
+        finally
+        {
+            if (shutdownApplication && System.Windows.Application.Current is { } app)
+            {
+                if (app is App jbApp)
+                    jbApp.ReleaseSingleInstanceForRestart();
+                if (ShutdownAppForTests is { } shutdownForTests)
+                    shutdownForTests();
+                else
+                    app.Shutdown(0);
+            }
+        }
+    }
 
     /// <summary>按顺序打开单个或多个外部 Markdown 文件（不在 UI 线程同步调用 File.Exists，避免离线 UNC 路径阻塞主界面）</summary>
     public void OpenExternalFiles(IEnumerable<string> paths)
