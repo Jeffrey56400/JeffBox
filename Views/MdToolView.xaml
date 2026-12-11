@@ -8,7 +8,7 @@
              SnapsToDevicePixels="True" UseLayoutRounding="True"
              Focusable="True"
              PreviewKeyDown="View_PreviewKeyDown"
-             AllowDrop="True" DragOver="View_DragOver" Drop="View_Drop">
+             AllowDrop="True" PreviewDragOver="View_DragOver" PreviewDrop="View_Drop">
     <UserControl.Resources>
         <Style x:Key="MdBtnFocusVisual">
             <Setter Property="Control.Template">

@@ -37,6 +37,7 @@ public sealed class MdFolderIndex
     readonly int _maxFiles;
     readonly long _maxTotalBytes;
     readonly object _gate = new();
+    long _generation;
     string _folder = "";
     long _totalBytes;
     bool _isTruncated;
@@ -88,6 +89,7 @@ public sealed class MdFolderIndex
     {
         lock (_gate)
         {
+            _generation++;
             _folder = "";
             _docs.Clear();
             _inverted.Clear();
@@ -100,60 +102,61 @@ public sealed class MdFolderIndex
     public Task<int> BuildOrRefreshAsync(string folder, CancellationToken ct = default)
     {
         var fullRoot = Path.GetFullPath(folder).TrimEnd('\\', '/');
+        long myGen;
+        Dictionary<string, (long WriteTicks, long Length)> existingMeta;
+        lock (_gate)
+        {
+            myGen = ++_generation;
+            existingMeta = string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase)
+                ? _docs.ToDictionary(
+                    kv => kv.Key,
+                    kv => (kv.Value.WriteTicks, kv.Value.Length),
+                    StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, (long WriteTicks, long Length)>(StringComparer.OrdinalIgnoreCase);
+        }
+
         return Task.Run(() =>
         {
+            ct.ThrowIfCancellationRequested();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var diskFiles = EnumerateSearchableFiles(fullRoot, out var hadEnumErrors);
+            var diskFiles = EnumerateSearchableFiles(fullRoot, ct, out var hadEnumErrors);
             diskFiles.Sort(StringComparer.OrdinalIgnoreCase);
             var toIndex = new List<(string Path, long WriteTicks, long Length)>();
             int keptCount = 0;
             long keptBytes = 0;
             bool truncated = false;
 
-            lock (_gate)
+            // FileInfo 磁盘采样全部在 _gate 锁外进行，避免阻塞 UI 线程 Search / Clear；
+            // 中途取消直接退出，绝不提前改写 _folder / _docs / _totalBytes
+            foreach (var f in diskFiles)
             {
-                if (!string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase))
+                ct.ThrowIfCancellationRequested();
+                try
                 {
-                    _folder = fullRoot;
-                    _docs.Clear();
-                    _inverted.Clear();
-                    _totalBytes = 0;
-                    _isTruncated = false;
-                }
+                    var info = new FileInfo(f);
+                    if (!info.Exists || info.Length > MaxSingleFileBytes) continue;
 
-                foreach (var f in diskFiles)
+                    if (keptCount >= _maxFiles || keptBytes + info.Length > _maxTotalBytes)
+                    {
+                        truncated = true;
+                        break;
+                    }
+
+                    seen.Add(f);
+                    keptCount++;
+                    keptBytes += info.Length;
+
+                    var writeTicks = info.LastWriteTimeUtc.Ticks;
+                    if (existingMeta.TryGetValue(f, out var existing) &&
+                        existing.WriteTicks == writeTicks &&
+                        existing.Length == info.Length)
+                        continue;
+                    toIndex.Add((f, writeTicks, info.Length));
+                }
+                catch (Exception ex)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var info = new FileInfo(f);
-                        if (!info.Exists || info.Length > MaxSingleFileBytes) continue;
-
-                        if (keptCount >= _maxFiles || keptBytes + info.Length > _maxTotalBytes)
-                        {
-                            truncated = true;
-                            break;
-                        }
-
-                        seen.Add(f);
-                        keptCount++;
-                        keptBytes += info.Length;
-
-                        if (_docs.TryGetValue(f, out var existing) &&
-                            existing.WriteTicks == info.LastWriteTimeUtc.Ticks &&
-                            existing.Length == info.Length)
-                            continue;
-                        toIndex.Add((f, info.LastWriteTimeUtc.Ticks, info.Length));
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Warn("MdFolderIndexStat", $"Failed to stat {f}", ex);
-                    }
+                    AppLog.Warn("MdFolderIndexStat", $"Failed to stat {f}", ex);
                 }
-
-                var removed = _docs.Keys.Where(k => !seen.Contains(k)).ToList();
-                foreach (var r in removed)
-                    RemoveDocLocked(r);
             }
 
             var updated = new List<IndexedDoc>(toIndex.Count);
@@ -183,10 +186,27 @@ public sealed class MdFolderIndex
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
             lock (_gate)
             {
-                if (!string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase))
+                ct.ThrowIfCancellationRequested();
+                // 若期间已发起更新代际的建索引或 Clear()，旧任务静默让位，绝不抹除新目录索引
+                if (_generation != myGen)
                     return _docs.Count;
+
+                if (!string.Equals(_folder, fullRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    _folder = fullRoot;
+                    _docs.Clear();
+                    _inverted.Clear();
+                }
+                else
+                {
+                    var removed = _docs.Keys.Where(k => !seen.Contains(k)).ToList();
+                    foreach (var r in removed)
+                        RemoveDocLocked(r);
+                }
+
                 foreach (var doc in updated)
                 {
                     RemoveDocLocked(doc.Path);
@@ -225,7 +245,25 @@ public sealed class MdFolderIndex
                 HashSet<string>? intersect = null;
                 foreach (var tok in qTokens)
                 {
-                    if (!_inverted.TryGetValue(tok, out var posting))
+                    HashSet<string>? posting = null;
+                    if (IsAsciiToken(tok))
+                    {
+                        // ASCII 词表按整词建索引：查询英文/数字前缀或子串（>=2 字符）时，取所有包含该子串词键的文档并集
+                        foreach (var kv in _inverted)
+                        {
+                            if (kv.Key.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                            {
+                                posting ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                posting.UnionWith(kv.Value);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _inverted.TryGetValue(tok, out posting);
+                    }
+
+                    if (posting == null || posting.Count == 0)
                     {
                         intersect = new HashSet<string>();
                         break;
@@ -238,7 +276,7 @@ public sealed class MdFolderIndex
                 }
                 candidates = intersect == null
                     ? _docs.Values.ToList()
-                    : intersect.Select(p => _docs[p]).ToList();
+                    : intersect.Where(_docs.ContainsKey).Select(p => _docs[p]).ToList();
             }
             else
             {
@@ -377,14 +415,25 @@ public sealed class MdFolderIndex
         name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("obj", StringComparison.OrdinalIgnoreCase);
 
-    static List<string> EnumerateSearchableFiles(string root, out bool hadErrors)
+    static bool IsAsciiToken(string tok)
+    {
+        foreach (char c in tok)
+            if (c > 0x7F) return false;
+        return true;
+    }
+
+    static List<string> EnumerateSearchableFiles(string root, CancellationToken ct, out bool hadErrors)
     {
         hadErrors = false;
         var result = new List<string>();
+        if (FsWalk.IsExistingLink(root))
+            return result;
+
         var stack = new Stack<string>();
         stack.Push(root);
         while (stack.Count > 0)
         {
+            ct.ThrowIfCancellationRequested();
             var dir = stack.Pop();
             List<string> subs;
             try

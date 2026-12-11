@@ -14,6 +14,10 @@ public sealed class MdBlockHost : ContentControl
     MdBlock? _renderedBlock;
     Func<string, string?>? _cachedResolver;
     string? _renderedLinkBaseDir;
+    Action<MdBlock, bool>? _renderedTaskToggle;
+
+    /// <summary>可选任务复选框点击回调（若未直接设置，自动向上查找宿主容器的 MarkdownLite.TaskToggleCallback 附加属性）。</summary>
+    public Action<MdBlock, bool>? OnTaskToggle { get; set; }
 
     public MdBlockHost()
     {
@@ -38,11 +42,13 @@ public sealed class MdBlockHost : ContentControl
             return;
         }
 
-        // 链接基目录每次都重新读取：宿主视图切换文档 / 另存为到别的目录时会更新该附加属性，
-        // 即使 MdBlock 引用没变，基目录变了也要重建（可点击链接随之增减）
+        // 链接基目录与任务勾选回调每次都重新读取：宿主视图切换文档 / 另存为 / 切只读状态时会更新附加属性，
+        // 即使 MdBlock 引用没变，基目录或交互态变了也要重建
         var linkBaseDir = FindLinkBaseDir();
+        var taskToggle = OnTaskToggle ?? FindTaskToggleCallback();
         if (ReferenceEquals(_renderedBlock, block) && Content != null &&
-            string.Equals(_renderedLinkBaseDir, linkBaseDir, StringComparison.OrdinalIgnoreCase))
+            string.Equals(_renderedLinkBaseDir, linkBaseDir, StringComparison.OrdinalIgnoreCase) &&
+            Equals(_renderedTaskToggle, taskToggle))
             return;
 
         var resolver = ResolveHostResolver();
@@ -50,7 +56,20 @@ public sealed class MdBlockHost : ContentControl
 
         _renderedBlock = block;
         _renderedLinkBaseDir = linkBaseDir;
-        Content = MarkdownLite.CreateElement(block, resolver, linkBaseDir);
+        _renderedTaskToggle = taskToggle;
+        Content = MarkdownLite.CreateElement(block, resolver, linkBaseDir, taskToggle);
+    }
+
+    Action<MdBlock, bool>? FindTaskToggleCallback()
+    {
+        DependencyObject? cur = this;
+        while (cur != null)
+        {
+            if (cur.GetValue(MarkdownLite.TaskToggleCallbackProperty) is Action<MdBlock, bool> cb)
+                return cb;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
     }
 
     /// <summary>

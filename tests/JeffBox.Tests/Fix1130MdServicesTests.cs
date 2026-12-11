@@ -63,13 +63,15 @@ public class Fix1130MdServicesTests
         var (leText, leEnc) = MdFileIo.ReadSmart(lePath);
         Assert.Equal(text, leText);
         Assert.Equal("utf-16", leEnc.WebName);
+        Assert.Empty(leEnc.GetPreamble());
         MdFileIo.WriteSmart(lePath, leText, leEnc);
         Assert.True(File.ReadAllBytes(lePath).Length > 0);
-        Assert.Equal(text, Encoding.Unicode.GetString(File.ReadAllBytes(lePath).Skip(2).ToArray()));
+        Assert.Equal(text, Encoding.Unicode.GetString(File.ReadAllBytes(lePath)));
 
         var (beText, beEnc) = MdFileIo.ReadSmart(bePath);
         Assert.Equal(text, beText);
         Assert.Equal("utf-16BE", beEnc.WebName);
+        Assert.Empty(beEnc.GetPreamble());
     }
 
     [Fact]

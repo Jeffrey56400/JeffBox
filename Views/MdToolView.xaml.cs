@@ -17,6 +17,7 @@ using DataFormats = System.Windows.DataFormats;
 using Button = System.Windows.Controls.Button;
 using DataObject = System.Windows.DataObject;
 using DataObjectPastingEventArgs = System.Windows.DataObjectPastingEventArgs;
+using IDataObject = System.Windows.IDataObject;
 
 /// <summary>
 /// Markdown 编辑阅读器：支持「编辑 ⇄ 预览」、宽窗口分屏实时预览（防抖增量刷新）、
@@ -108,8 +109,10 @@ public partial class MdToolView : UserControl
         InitializeComponent();
         _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
         PreviewList.Tag = (Func<string, string?>)ResolveImage;
+        PreviewList.SetValue(MarkdownLite.LinkNavigateCallbackProperty, (Func<Uri, bool>)OnPreviewLinkNavigate);
         PreviewList.ItemsSource = _previewBlocks;
         UpdateLinkBaseDir();
+        UpdatePreviewInteractivity();
         RecentBtn.Click += RecentBtn_Click;
 
         DataObject.AddPastingHandler(Editor, OnEditorPaste);
@@ -272,6 +275,23 @@ public partial class MdToolView : UserControl
 
     void HostWindow_Closed(object? sender, EventArgs e)
     {
+        if (_eventsHooked)
+        {
+            _eventsHooked = false;
+            Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+            if (_hostWindow != null)
+            {
+                _hostWindow.Activated -= HostWindow_Activated;
+                _hostWindow.Deactivated -= HostWindow_Deactivated;
+                _hostWindow.StateChanged -= HostWindow_StateChanged;
+                _hostWindow.Closed -= HostWindow_Closed;
+                _hostWindow = null;
+            }
+        }
+        _splitRenderTimer.Stop();
+        _draftTimer.Stop();
+        _watcherTimer.Stop();
+        _suppressRecheckTimer.Stop();
         if (!_leaveDraftOnDisk)
         {
             // 仍是脏的且用户没有选择「不保存」：留给下次启动恢复。关机时窗口被关掉不能把刚写的草稿清掉。
@@ -528,6 +548,7 @@ public partial class MdToolView : UserControl
             StopWatcher();
         }
         UpdateLinkBaseDir();
+        UpdatePreviewInteractivity();
         SetDirty(true);
         UpdatePathLabel();
         UpdateWindowTitle();
@@ -674,6 +695,7 @@ public partial class MdToolView : UserControl
             _readOnly = false;
             _fileLocked = false;
             Editor.IsReadOnly = false;
+            UpdatePreviewInteractivity();
             Editor.Clear();
             _loading = false;
             _userNew = true;
@@ -751,6 +773,7 @@ public partial class MdToolView : UserControl
             }
 
             Editor.IsReadOnly = _fileLocked;
+            UpdatePreviewInteractivity();
             if (_readOnly)
             {
                 _docText = text;
@@ -882,6 +905,7 @@ public partial class MdToolView : UserControl
                 _fileLocked = false;
             }
             Editor.IsReadOnly = _fileLocked;
+            UpdatePreviewInteractivity();
 
             // 保存后体积越过只读阈值：与 LoadFile 一致把正文搬到 _docText 并清空 Editor。
             // 否则 _readOnly==true 而 _docText 为空，CurrentText 从此恒为空串——再保存假成功、另存为写出 0 字节、
@@ -1105,17 +1129,38 @@ public partial class MdToolView : UserControl
 
     async void ExternalReloadBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_file == null || !File.Exists(_file)) { HideExternalBanner(); return; }
-        if (_dirty)
+        if (_fileActionBusy) return;
+        var targetFile = _file;
+        if (string.IsNullOrEmpty(targetFile) || !File.Exists(targetFile))
         {
-            var confirmed = await ThemeDialog.ConfirmAsync(
-                Loc.Get("Md.ReloadDiscardConfirm"),
-                Loc.Get("Md.Reload"),
-                danger: true);
-            if (!confirmed || _file == null || !File.Exists(_file)) return;
+            HideExternalBanner();
+            return;
         }
-        int line = !_previewMode ? Math.Max(0, Editor.GetFirstVisibleLineIndex()) : 0;
-        LoadFile(_file, line > 0 ? line : null);
+
+        _fileActionBusy = true;
+        try
+        {
+            if (_dirty)
+            {
+                var confirmed = await ThemeDialog.ConfirmAsync(
+                    Loc.Get("Md.ReloadDiscardConfirm"),
+                    Loc.Get("Md.Reload"),
+                    danger: true);
+                if (!confirmed) return;
+                if (!string.Equals(_file, targetFile, StringComparison.OrdinalIgnoreCase) || !File.Exists(targetFile))
+                    return;
+            }
+            int line = !_previewMode ? Math.Max(0, Editor.GetFirstVisibleLineIndex()) : 0;
+            LoadFile(targetFile, line > 0 ? line : null);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdExternalReload", ex, targetFile);
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
     }
 
     void ExternalIgnoreBtn_Click(object sender, RoutedEventArgs e)
@@ -1657,8 +1702,10 @@ public partial class MdToolView : UserControl
         int idx;
         if (backward)
         {
-            var from = Editor.SelectionStart;
-            idx = from > 0 ? text.LastIndexOf(term, from, StringComparison.OrdinalIgnoreCase) : -1;
+            int endPos = Editor.SelectionStart + term.Length - 2;
+            idx = endPos >= 0 && text.Length > 0
+                ? text.LastIndexOf(term, Math.Min(endPos, text.Length - 1), StringComparison.OrdinalIgnoreCase)
+                : -1;
             if (idx < 0) idx = text.LastIndexOf(term, StringComparison.OrdinalIgnoreCase);
         }
         else
@@ -2187,16 +2234,93 @@ public partial class MdToolView : UserControl
         return dir;
     }
 
+    void UpdatePreviewInteractivity()
+    {
+        Action<MdBlock, bool>? toggleCallback = !_readOnly && !_fileLocked && !Editor.IsReadOnly
+            ? OnPreviewTaskToggle
+            : null;
+        PreviewList.SetValue(MarkdownLite.TaskToggleCallbackProperty, toggleCallback);
+    }
+
+    void OnPreviewTaskToggle(MdBlock block, bool isChecked)
+    {
+        if (_readOnly || _fileLocked || Editor.IsReadOnly) return;
+
+        int prevSelStart = Editor.SelectionStart;
+        int prevSelLen = Editor.SelectionLength;
+        if (!MarkdownLite.TryToggleTaskInTextBox(Editor, block.StartLine, isChecked))
+            return;
+
+        if (_splitActive && prevSelStart >= 0 && prevSelStart + prevSelLen <= Editor.Text.Length)
+            Editor.Select(prevSelStart, prevSelLen);
+
+        _splitRenderTimer.Stop();
+        if (_previewMode || _splitActive)
+            ApplyIncrementalPreviewUpdate();
+    }
+
+    bool OnPreviewLinkNavigate(Uri uri)
+    {
+        if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeFile || uri.IsUnc)
+            return false;
+
+        var localPath = uri.LocalPath;
+        var ext = Path.GetExtension(localPath);
+        if (!ext.Equals(".md", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        _ = OpenRelativeNoteLinkAsync(localPath);
+        return true;
+    }
+
+    async Task OpenRelativeNoteLinkAsync(string targetPath)
+    {
+        if (_fileActionBusy) return;
+        if (MarkdownLite.IsUncPath(targetPath) || !File.Exists(targetPath)) return;
+        if (string.Equals(_file, targetPath, StringComparison.OrdinalIgnoreCase)) return;
+
+        _fileActionBusy = true;
+        try
+        {
+            if (!await ConfirmDiscardAsync()) return;
+            if (!File.Exists(targetPath)) return;
+            if (LoadFile(targetPath) && !_previewMode && !_splitActive)
+                EnterPreviewModeCore(persist: false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MdOpenRelativeLink", ex, targetPath);
+        }
+        finally
+        {
+            _fileActionBusy = false;
+        }
+    }
+
     string? ResolveImage(string name)
     {
         try
         {
-            if (Path.IsPathRooted(name))
-                return File.Exists(name) ? name : null;
+            if (MarkdownLite.IsUncPath(name)) return null;
             var dir = _file != null ? Path.GetDirectoryName(_file) : MdDraftStore.DraftDir;
-            if (string.IsNullOrEmpty(dir)) return null;
-            var p = Path.GetFullPath(Path.Combine(dir, name));
-            return File.Exists(p) ? p : null;
+            if (!string.IsNullOrEmpty(dir) && MarkdownLite.IsUncPath(dir)) return null;
+
+            foreach (var cand in MdExport.EnumerateImageTargetCandidates(name))
+            {
+                if (MarkdownLite.IsUncPath(cand)) continue;
+                if (Path.IsPathRooted(cand))
+                {
+                    if (File.Exists(cand)) return cand;
+                    continue;
+                }
+                if (string.IsNullOrEmpty(dir)) continue;
+                var p = Path.GetFullPath(Path.Combine(dir, cand.Replace('/', Path.DirectorySeparatorChar)));
+                if (!MarkdownLite.IsUncPath(p) && File.Exists(p))
+                    return p;
+            }
+            return null;
         }
         catch (Exception ex)
         {
@@ -2319,19 +2443,40 @@ public partial class MdToolView : UserControl
 
     // ---------- 拖拽打开 ----------
 
-    void View_DragOver(object sender, DragEventArgs e) => e.Handled = true;
+    static bool TryGetDroppedNoteFile(IDataObject? data, out string filePath)
+    {
+        filePath = "";
+        if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return false;
+        if (data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return false;
+        foreach (var f in files)
+        {
+            if (string.IsNullOrWhiteSpace(f) || MarkdownLite.IsUncPath(f)) continue;
+            var ext = Path.GetExtension(f);
+            if (!ext.Equals(".md", StringComparison.OrdinalIgnoreCase) &&
+                !ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) &&
+                !ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!File.Exists(f))
+                continue; // 忽略名为 demo.md 的目录或不存在路径
+            filePath = f;
+            return true;
+        }
+        return false;
+    }
+
+    void View_DragOver(object sender, DragEventArgs e)
+    {
+        // 非文件拖放（例如编辑器内部的文本选区拖拽）放行给 TextBox 原生逻辑处理
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Effects = TryGetDroppedNoteFile(e.Data, out _) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
 
     async void View_Drop(object sender, DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
-        var md = files.FirstOrDefault(f =>
-        {
-            var ext = Path.GetExtension(f).ToLowerInvariant();
-            return ext is ".md" or ".markdown" or ".txt";
-        });
-        if (md == null) return;
         e.Handled = true;
+        if (!TryGetDroppedNoteFile(e.Data, out var md)) return;
         if (_fileActionBusy) return;
         _fileActionBusy = true;
         try

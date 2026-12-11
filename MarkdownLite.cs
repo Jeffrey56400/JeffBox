@@ -1,22 +1,33 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
 using TodoApp.Services;
 using FontFamily = System.Windows.Media.FontFamily;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
+using Button = System.Windows.Controls.Button;
+using Clipboard = System.Windows.Clipboard;
+using Cursors = System.Windows.Input.Cursors;
+using FlowDirection = System.Windows.FlowDirection;
 using Image = System.Windows.Controls.Image;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
 using Orientation = System.Windows.Controls.Orientation;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace TodoApp;
 
@@ -50,11 +61,12 @@ public sealed class MdBlock
     public string Text { get; init; } = "";
     public string Extra { get; init; } = "";
     public int IntParam { get; init; }
+    public int Depth { get; init; }
     public IReadOnlyList<MdTableRow>? TableRows { get; init; }
 
     public bool ContentEquals(MdBlock other)
     {
-        if (Kind != other.Kind || IntParam != other.IntParam ||
+        if (Kind != other.Kind || IntParam != other.IntParam || Depth != other.Depth ||
             !string.Equals(Text, other.Text, StringComparison.Ordinal) ||
             !string.Equals(Extra, other.Extra, StringComparison.Ordinal))
             return false;
@@ -117,6 +129,7 @@ public static partial class MarkdownLite
     static readonly CornerRadius RadiusQuote = new(0, 6, 6, 0);
 
     static ControlTemplate? _codeScrollTemplate;
+    static ControlTemplate? _codeCopyBtnTemplate;
 
     /// <summary>
     /// 已完成任务勾选符号（✓）的 Tag 标记：它是独立的 TextBlock 但不计入 GetBlockPlainText 的纯文本口径，
@@ -124,28 +137,54 @@ public static partial class MarkdownLite
     /// </summary>
     public const string TaskCheckGlyphTag = "MdTaskCheckGlyph";
 
+    /// <summary>代码块右上角悬停复制按钮的 Tag 标记。</summary>
+    public const string CodeCopyButtonTag = "MdCodeCopyBtn";
+
+    /// <summary>
+    /// 本地相对链接允许导航的安全非可执行文件扩展名白名单：
+    /// 严禁 .exe/.bat/.cmd/.hta/.lnk/.ps1/.vbs/.js/.msi 等可执行或脚本文件到达 UseShellExecute。
+    /// </summary>
+    static readonly HashSet<string> SafeNavigateExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".md", ".markdown", ".txt", ".pdf",
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+        ".html",
+    };
+
     /// <summary>
     /// 附加属性：预览宿主列表设置的链接基目录（当前文档所在目录，如 MdToolView 在 PreviewList 上设置）。
-    /// 相对链接仅在该目录下组合出的绝对路径是已存在的普通文件时才会成为可点击链接；
+    /// 相对链接仅在该目录下组合出的绝对路径是已存在的白名单普通文件时才会成为可点击链接；
     /// 未设置时相对链接一律降级为纯文本（不交给 ShellExecute 按 PATH/进程 CWD 解析）。
     /// 待办详情等其它 MarkdownLite.Render 调用方不设置该属性，基目录为 null。
     /// </summary>
     public static readonly DependencyProperty LinkBaseDirProperty = DependencyProperty.RegisterAttached(
         "LinkBaseDir", typeof(string), typeof(MarkdownLite), new PropertyMetadata(null));
 
+    /// <summary>
+    /// 附加属性：预览宿主提供的交互式任务复选框点击回调（只读文档或禁用时置 null）。
+    /// </summary>
+    public static readonly DependencyProperty TaskToggleCallbackProperty = DependencyProperty.RegisterAttached(
+        "TaskToggleCallback", typeof(Action<MdBlock, bool>), typeof(MarkdownLite), new PropertyMetadata(null));
+
+    /// <summary>
+    /// 附加属性：预览宿主提供的链接拦截回调（返回 true 表示已由宿主直接打开，如应用内打开相对 .md/.txt）。
+    /// </summary>
+    public static readonly DependencyProperty LinkNavigateCallbackProperty = DependencyProperty.RegisterAttached(
+        "LinkNavigateCallback", typeof(Func<Uri, bool>), typeof(MarkdownLite), new PropertyMetadata(null));
+
     // 行内语法统一口径（与 MdExport.InlineToken 保持一致）：单星斜体按侧翼规则收紧——
     // 开标记之后、闭标记之前不能是空白（CommonMark 侧翼），"a * b * c" 不再误判为斜体；
-    // $…$ 行内公式同理要求内容两端非空白；== 高亮保持现状（内容两侧允许空白）
-    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
+    // $…$ 行内公式同理要求内容两端非空白；== 高亮保持现状（内容两侧允许空白）；支持多反引号行内代码与单层平衡括号链接
+    [GeneratedRegex(@"(==[^=\n]+==)|(```[^`\n]+```|``[^`\n]+``|`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(~~[^~\n]+~~)|(\[(?:[^\[\]\n]|\[[^\[\]\n]*\])+\]\((?:<[^>\r\n]+>(?:[ \t]+[""'][^""'\r\n]*[""'])?|(?:[^()\r\n]|\([^()\r\n]*\))+)\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
     private static partial Regex InlineToken();
 
-    [GeneratedRegex(@"^\[([^\]]+)\]\(([^)]+)\)$")]
+    [GeneratedRegex(@"^\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\((<[^>\r\n]+>(?:[ \t]+[""'][^""'\r\n]*[""'])?|(?:[^()\r\n]|\([^()\r\n]*\))+)\)$")]
     private static partial Regex LinkToken();
 
-    [GeneratedRegex(@"^!\[([^\]]*)\]\(([^)]+)\)$")]
+    [GeneratedRegex(@"^!\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]\((<[^>\r\n]+>(?:[ \t]+[""'][^""'\r\n]*[""'])?|(?:[^()\r\n]|\([^()\r\n]*\))+)\)$")]
     private static partial Regex ImageLine();
 
-    [GeneratedRegex(@"^[-*]\s+\[([\ xX])\]\s+(.*)$")]
+    [GeneratedRegex(@"^(\s*)[-*+]\s+\[([\ xX])\](?:\s+(.*))?$")]
     private static partial Regex TaskLine();
 
     [GeneratedRegex(@"^(\d+)\.\s+(.*)$")]
@@ -180,6 +219,10 @@ public static partial class MarkdownLite
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <ScrollContentPresenter Grid.Row="0" />
+                    <ContentPresenter Grid.Row="0"
+                                      Content="{TemplateBinding Tag}"
+                                      HorizontalAlignment="Right"
+                                      VerticalAlignment="Top" />
                     <ScrollBar x:Name="PART_HorizontalScrollBar"
                                Grid.Row="1"
                                Orientation="Horizontal"
@@ -247,12 +290,18 @@ public static partial class MarkdownLite
         });
     }
 
-    public static void Render(StackPanel host, string md, Func<string, string?> imageResolver)
+    public static void Render(
+        StackPanel host,
+        string md,
+        Func<string, string?> imageResolver,
+        Action<MdBlock, bool>? onTaskToggle = null)
     {
         host.Children.Clear();
         try
         {
-            foreach (var el in EnumerateBlocks(md, imageResolver))
+            var effectiveToggle = onTaskToggle ?? (host.GetValue(TaskToggleCallbackProperty) as Action<MdBlock, bool>);
+            var linkBaseDir = host.GetValue(LinkBaseDirProperty) as string;
+            foreach (var el in EnumerateBlocks(md, imageResolver, linkBaseDir, effectiveToggle))
                 host.Children.Add(el);
         }
         catch (Exception ex)
@@ -279,7 +328,11 @@ public static partial class MarkdownLite
 
         var codeBuf = new List<string>();
         var codeStartLine = 0;
+        var codeFenceLen = 0;
         var inCode = false;
+        var mathBuf = new List<string>();
+        var mathStartLine = 0;
+        var inMath = false;
         var tableBuf = new List<string>();
         var tableStartLine = 0;
         var inTable = false;
@@ -295,10 +348,11 @@ public static partial class MarkdownLite
             var rawSpan = md.AsSpan(pos, rawLen);
             var trimSpan = rawSpan.Trim();
 
-            if (trimSpan.StartsWith("```"))
+            int fenceTicks = CountLeadingBackticks(trimSpan);
+            if (inCode)
             {
-                if (inTable) FlushTable(lineIdx - 1);
-                if (inCode)
+                // CommonMark 闭合围栏：至少达到开启围栏的反引号数，且剥去首尾空白后仅由反引号组成
+                if (fenceTicks >= codeFenceLen && fenceTicks == trimSpan.Length)
                 {
                     blocks.Add(new MdBlock
                     {
@@ -309,18 +363,51 @@ public static partial class MarkdownLite
                     });
                     codeBuf.Clear();
                     inCode = false;
+                    codeFenceLen = 0;
                 }
                 else
                 {
-                    codeStartLine = lineIdx;
-                    inCode = true;
+                    codeBuf.Add(rawSpan.ToString());
                 }
                 goto NextLine;
             }
 
-            if (inCode)
+            if (inMath)
             {
-                codeBuf.Add(rawSpan.ToString());
+                if (trimSpan.SequenceEqual("$$"))
+                {
+                    blocks.Add(new MdBlock
+                    {
+                        Kind = MdBlockKind.MathBlock,
+                        StartLine = mathStartLine,
+                        EndLine = lineIdx,
+                        Text = string.Join("\n", mathBuf).Trim(),
+                    });
+                    mathBuf.Clear();
+                    inMath = false;
+                }
+                else
+                {
+                    mathBuf.Add(rawSpan.ToString());
+                }
+                goto NextLine;
+            }
+
+            // CommonMark 开启围栏：至少 3 个反引号，且 info string 中不含反引号（排除单行 ```foo``` 行内代码）
+            if (fenceTicks >= 3 && trimSpan[fenceTicks..].IndexOf('`') < 0)
+            {
+                if (inTable) FlushTable(lineIdx - 1);
+                codeStartLine = lineIdx;
+                codeFenceLen = fenceTicks;
+                inCode = true;
+                goto NextLine;
+            }
+
+            if (trimSpan.SequenceEqual("$$"))
+            {
+                if (inTable) FlushTable(lineIdx - 1);
+                mathStartLine = lineIdx;
+                inMath = true;
                 goto NextLine;
             }
 
@@ -351,7 +438,9 @@ public static partial class MarkdownLite
                 goto NextLine;
             }
 
-            int hLevel = trimSpan.StartsWith("#### ") ? 4
+            int hLevel = trimSpan.StartsWith("###### ") ? 6
+                : trimSpan.StartsWith("##### ") ? 5
+                : trimSpan.StartsWith("#### ") ? 4
                 : trimSpan.StartsWith("### ") ? 3
                 : trimSpan.StartsWith("## ") ? 2
                 : trimSpan.StartsWith("# ") ? 1 : 0;
@@ -443,18 +532,21 @@ public static partial class MarkdownLite
                 }
             }
 
-            if (tStr.Length >= 5 && (tStr[0] == '-' || tStr[0] == '*'))
+            if (tStr.Length >= 5 && (tStr[0] == '-' || tStr[0] == '*' || tStr[0] == '+'))
             {
-                var task = TaskLine().Match(tStr);
+                var rawStr = rawSpan.ToString();
+                var task = TaskLine().Match(rawStr);
                 if (task.Success)
                 {
+                    int depth = ComputeListIndentDepth(task.Groups[1].Value);
                     blocks.Add(new MdBlock
                     {
                         Kind = MdBlockKind.Task,
                         StartLine = lineIdx,
                         EndLine = lineIdx,
-                        Text = task.Groups[2].Value.Trim(),
-                        IntParam = task.Groups[1].Value.Equals("x", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                        Text = task.Groups[3].Success ? task.Groups[3].Value.Trim() : "",
+                        IntParam = task.Groups[2].Value.Equals("x", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                        Depth = depth,
                     });
                     goto NextLine;
                 }
@@ -466,9 +558,7 @@ public static partial class MarkdownLite
                 var ul = UnorderedLine().Match(rawStr);
                 if (ul.Success)
                 {
-                    int depth = 0;
-                    foreach (var ch in ul.Groups[1].Value) depth += ch == '\t' ? 2 : 1;
-                    depth = Math.Min(depth / 2, 5);
+                    int depth = ComputeListIndentDepth(ul.Groups[1].Value);
                     blocks.Add(new MdBlock
                     {
                         Kind = MdBlockKind.UnorderedList,
@@ -524,6 +614,16 @@ public static partial class MarkdownLite
                 Text = string.Join("\n", codeBuf),
             });
         }
+        if (inMath)
+        {
+            blocks.Add(new MdBlock
+            {
+                Kind = MdBlockKind.MathBlock,
+                StartLine = mathStartLine,
+                EndLine = lineIdx - 1,
+                Text = string.Join("\n", mathBuf).Trim(),
+            });
+        }
         if (inTable) FlushTable(lineIdx - 1);
 
         if (blocks.Count == 0)
@@ -535,6 +635,20 @@ public static partial class MarkdownLite
         {
             inTable = false;
             if (tableBuf.Count == 0) return;
+            // 单行 '|x + y|'（无分隔行也无第二行）按普通段落处理，避免数学绝对值等单行竖线被误判为 1×1 表格
+            if (tableBuf.Count == 1)
+            {
+                blocks.Add(new MdBlock
+                {
+                    Kind = MdBlockKind.Paragraph,
+                    StartLine = tableStartLine,
+                    EndLine = endLine,
+                    Text = tableBuf[0],
+                });
+                tableBuf.Clear();
+                return;
+            }
+
             var hasHeader = tableBuf.Count >= 2 && TableDivider().IsMatch(tableBuf[1]);
             int rowCount = hasHeader ? tableBuf.Count - 1 : tableBuf.Count;
             if (rowCount <= 0) { tableBuf.Clear(); return; }
@@ -570,18 +684,86 @@ public static partial class MarkdownLite
         }
     }
 
+    static int CountLeadingBackticks(ReadOnlySpan<char> span)
+    {
+        int n = 0;
+        while (n < span.Length && span[n] == '`') n++;
+        return n;
+    }
+
+    static int ComputeListIndentDepth(string leadingWhitespace)
+    {
+        int cols = 0;
+        foreach (var ch in leadingWhitespace)
+            cols += ch == '\t' ? 2 : 1;
+        return Math.Min(cols / 2, 5);
+    }
+
+    /// <summary>
+    /// 在 Markdown 原文中精确定位指定逻辑行（0-based，与 Parse 的 '\n' 行号口径一致）任务复选框内的单字符偏移（即 `[ ]` / `[x]` 括号内字符下标）。
+    /// 不依赖 TextBox 折行后的视觉行号，即便启用了 TextWrapping 或编辑器处于折叠态也能准确定位。
+    /// </summary>
+    public static bool TryFindTaskCheckCharOffset(string? markdown, int targetLine, out int checkCharIndex)
+    {
+        checkCharIndex = -1;
+        if (string.IsNullOrEmpty(markdown) || targetLine < 0) return false;
+
+        int pos = 0;
+        int lineIdx = 0;
+        while (pos <= markdown.Length)
+        {
+            int nl = markdown.IndexOf('\n', pos);
+            int end = nl >= 0 ? nl : markdown.Length;
+            if (lineIdx == targetLine)
+            {
+                int rawLen = end - pos;
+                if (rawLen > 0 && markdown[pos + rawLen - 1] == '\r') rawLen--;
+                var lineStr = markdown.Substring(pos, rawLen);
+                var m = TaskLine().Match(lineStr);
+                if (!m.Success) return false;
+                checkCharIndex = pos + m.Groups[2].Index;
+                return true;
+            }
+            lineIdx++;
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 在 WPF TextBox 中通过局部选区替换（Select + SelectedText）切换指定行的任务复选框 `[ ]` ⇄ `[x]`，保留编辑器 Undo 撤销历史。
+    /// </summary>
+    public static bool TryToggleTaskInTextBox(TextBox editor, int targetLine, bool isChecked)
+    {
+        if (editor == null || editor.IsReadOnly) return false;
+        var text = editor.Text;
+        if (!TryFindTaskCheckCharOffset(text, targetLine, out int checkCharIdx))
+            return false;
+
+        char current = text[checkCharIdx];
+        if (isChecked && (current == 'x' || current == 'X')) return false;
+        if (!isChecked && current == ' ') return false;
+
+        editor.Select(checkCharIdx, 1);
+        editor.SelectedText = isChecked ? "x" : " ";
+        return true;
+    }
+
     static List<string> SplitTableCells(string line)
     {
         var span = line.AsSpan();
         if (span.Length > 0 && span[0] == '|') span = span[1..];
         if (span.Length > 0 && span[^1] == '|') span = span[..^1];
         var cells = new List<string>();
-        // 先扫转义再切列：'\|' 是字面竖线（CommonMark 表格转义），不拆列，归一为 '|'；
-        // 其余转义序列原样保留反斜杠，与既有行为一致
+        // 先扫转义与闭合反引号行内代码再切列：'\|' 是字面竖线（归一为 '|'），
+        // 行内代码 `a | b` 中的 '|' 保留在单元格内不拆列
         var cur = new StringBuilder();
         var escaped = false;
-        foreach (var ch in span)
+        int inCodeTicks = 0;
+        for (int i = 0; i < span.Length; i++)
         {
+            char ch = span[i];
             if (escaped)
             {
                 if (ch == '|') cur.Append('|');
@@ -591,12 +773,34 @@ public static partial class MarkdownLite
                     cur.Append(ch);
                 }
                 escaped = false;
+                continue;
             }
-            else if (ch == '\\')
+
+            if (inCodeTicks == 0 && ch == '\\')
             {
                 escaped = true;
+                continue;
             }
-            else if (ch == '|')
+
+            if (ch == '`')
+            {
+                int run = 1;
+                while (i + run < span.Length && span[i + run] == '`') run++;
+                cur.Append(span.Slice(i, run));
+                if (inCodeTicks == 0)
+                {
+                    if (HasClosingTickRun(span, i + run, run))
+                        inCodeTicks = run;
+                }
+                else if (inCodeTicks == run)
+                {
+                    inCodeTicks = 0;
+                }
+                i += run - 1;
+                continue;
+            }
+
+            if (ch == '|' && inCodeTicks == 0)
             {
                 cells.Add(cur.ToString().Trim());
                 cur.Clear();
@@ -611,15 +815,36 @@ public static partial class MarkdownLite
         return cells;
     }
 
+    static bool HasClosingTickRun(ReadOnlySpan<char> span, int from, int tickLen)
+    {
+        for (int i = from; i <= span.Length - tickLen; i++)
+        {
+            if (span[i] != '`') continue;
+            int run = 1;
+            while (i + run < span.Length && span[i + run] == '`') run++;
+            if (run == tickLen) return true;
+            i += run - 1;
+        }
+        return false;
+    }
+
     /// <summary>惰性逐块产出元素：调用方可分块消费，超大文件无需一次性建完整视觉树</summary>
-    public static IEnumerable<FrameworkElement> EnumerateBlocks(string md, Func<string, string?> imageResolver)
+    public static IEnumerable<FrameworkElement> EnumerateBlocks(
+        string md,
+        Func<string, string?> imageResolver,
+        string? linkBaseDir = null,
+        Action<MdBlock, bool>? onTaskToggle = null)
     {
         var doc = Parse(md);
         foreach (var block in doc.Blocks)
-            yield return CreateElement(block, imageResolver);
+            yield return CreateElement(block, imageResolver, linkBaseDir, onTaskToggle);
     }
 
-    public static FrameworkElement CreateElement(MdBlock block, Func<string, string?> imageResolver, string? linkBaseDir = null)
+    public static FrameworkElement CreateElement(
+        MdBlock block,
+        Func<string, string?> imageResolver,
+        string? linkBaseDir = null,
+        Action<MdBlock, bool>? onTaskToggle = null)
     {
         switch (block.Kind)
         {
@@ -634,7 +859,15 @@ public static partial class MarkdownLite
 
             case MdBlockKind.Heading:
             {
-                var size = block.IntParam switch { 4 => 13.0, 3 => 13.5, 2 => 14.5, _ => 16.5 };
+                var size = block.IntParam switch
+                {
+                    6 => 12.0,
+                    5 => 12.5,
+                    4 => 13.0,
+                    3 => 13.5,
+                    2 => 14.5,
+                    _ => 16.5,
+                };
                 return MakeHeading(block.Text, size, block.IntParam, linkBaseDir);
             }
 
@@ -651,7 +884,7 @@ public static partial class MarkdownLite
                 return MakeImage(block.Extra, block.Text, imageResolver);
 
             case MdBlockKind.Task:
-                return MakeTask(block.Text, block.IntParam != 0, linkBaseDir);
+                return MakeTask(block, linkBaseDir, onTaskToggle);
 
             case MdBlockKind.UnorderedList:
             {
@@ -715,7 +948,12 @@ public static partial class MarkdownLite
             if (m.Index > pos)
                 sb.Append(text, pos, m.Index - pos);
             var tok = m.Value;
-            if (tok.StartsWith('`') || tok.StartsWith('$'))
+            if (tok.StartsWith('`'))
+            {
+                int ticks = CountLeadingInlineTicks(tok);
+                sb.Append(tok, ticks, tok.Length - ticks * 2);
+            }
+            else if (tok.StartsWith('$'))
                 sb.Append(tok, 1, tok.Length - 2);
             else if (tok.StartsWith("**") || tok.StartsWith("==") || tok.StartsWith("~~"))
                 sb.Append(tok, 2, tok.Length - 4);
@@ -738,6 +976,25 @@ public static partial class MarkdownLite
         return sb.ToString();
     }
 
+    static int CountLeadingInlineTicks(string tok)
+    {
+        int n = 0;
+        while (n < tok.Length / 2 && tok[n] == '`') n++;
+        return Math.Max(1, n);
+    }
+
+    internal static bool IsUncPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        var s = path.AsSpan().TrimStart();
+        if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith(@"\\?\", StringComparison.Ordinal) || s.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        return s.StartsWith(@"\\", StringComparison.Ordinal) || s.StartsWith("//", StringComparison.Ordinal);
+    }
+
+    public static bool IsSafeNavigateExtension(string? ext) =>
+        !string.IsNullOrEmpty(ext) && SafeNavigateExtensions.Contains(ext);
+
     /// <summary>
     /// 预览链接安全白名单（供纯文本提取等场景使用；传入与渲染相同的基目录以保证口径一致）：
     /// 绝对 URI 仅放行 http / https / mailto；无基目录时相对链接按不可点击处理。
@@ -746,15 +1003,13 @@ public static partial class MarkdownLite
 
     /// <summary>
     /// 判定预览链接是否允许导航，并给出导航目标：
-    /// 1) 解析前先拒绝含控制字符（&lt; 0x20，含 tab/CR/LF）的目标，防止 "java\tscript:" 之类
-    ///    借控制字符绕过 scheme 白名单（下游解析/浏览器会剥离这些字符还原出危险协议）；
+    /// 1) 解析前先拒绝含控制字符（&lt; 0x20，含 tab/CR/LF）的目标，防止 "java\tscript:" 之类借控制字符绕过协议白名单；
     /// 2) 绝对 URI 仅放行 http / https / mailto，file 等字面量协议一律拒绝；
-    /// 3) 相对链接不再交给 ShellExecute（其会按 App Paths/PATH/进程 CWD 解析目标，可被用来拉起任意程序）：
-    ///    仅当 linkBaseDir 非空、目标是纯相对路径、规范化后仍位于基目录之下、且是已存在的普通文件时，
-    ///    才生成 file 绝对 URI 允许导航，否则降级为纯文本。基目录由宿主视图经 LinkBaseDir 附加属性提供，
-    ///    调用方（如待办详情）不设置则为 null。StripInlineSyntax/GetBlockPlainText 传入同一基目录即为同一口径。
+    /// 3) 相对链接先剥离 &lt;...&gt;/标题，支持剥离 ?query/#fragment 与 URL 解码（%20 等），拒绝 UNC 基目录同步磁盘 I/O，
+    ///    且强制执行安全非可执行扩展名白名单（.md/.markdown/.txt/.pdf/.png/.jpg/.jpeg/.gif/.webp/.svg/.html），
+    ///    严禁 .exe/.bat/.cmd/.hta/.lnk/.ps1/.vbs/.js/.msi 等可执行或脚本文件到达 UseShellExecute。
     /// </summary>
-    static bool TryGetSafeNavigateUri(string raw, string? linkBaseDir, out Uri uri)
+    public static bool TryGetSafeNavigateUri(string raw, string? linkBaseDir, out Uri uri)
     {
         uri = null!;
         if (string.IsNullOrEmpty(raw)) return false;
@@ -762,10 +1017,17 @@ public static partial class MarkdownLite
         {
             if (ch < ' ') return false; // 控制字符（tab/CR/LF 及其它 <0x20）先拒绝再解析
         }
+
+        var cleaned = MdAssetCleaner.StripAngleAndTitle(raw);
+        if (cleaned.Length == 0) return false;
+        foreach (var ch in cleaned)
+        {
+            if (ch < ' ') return false;
+        }
+
         try
         {
-            var parsed = new Uri(raw, UriKind.RelativeOrAbsolute);
-            if (parsed.IsAbsoluteUri)
+            if (Uri.TryCreate(cleaned, UriKind.RelativeOrAbsolute, out var parsed) && parsed.IsAbsoluteUri)
             {
                 if (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps ||
                     parsed.Scheme == Uri.UriSchemeMailto)
@@ -776,26 +1038,81 @@ public static partial class MarkdownLite
                 return false;
             }
 
-            // 相对链接：相对基目录解析，且必须落在基目录之内、是已存在的普通文件才允许导航
-            if (string.IsNullOrWhiteSpace(linkBaseDir)) return false;
-            // 根相对（/Windows/...）、盘符 / UNC（\\host\share\...）路径会让 Path.Combine 丢弃基目录、越出笔记目录：
-            // 在任何 File.Exists（UNC 可能卡 UI 线程几十秒）之前直接拒绝
-            if (raw[0] == '/' || raw[0] == '\\' || Path.IsPathRooted(raw)) return false;
-            var full = Path.GetFullPath(Path.Combine(linkBaseDir, raw));
+            // 相对链接：基目录为空或位于 UNC 网络路径（同步 File.Exists 可能卡死 UI 线程几十秒）时直接拒绝
+            if (string.IsNullOrWhiteSpace(linkBaseDir) || IsUncPath(linkBaseDir))
+                return false;
+            if (cleaned[0] == '/' || cleaned[0] == '\\' || Path.IsPathRooted(cleaned))
+                return false;
+
             var baseFull = Path.GetFullPath(linkBaseDir);
+            if (IsUncPath(baseFull)) return false;
             var basePrefix = baseFull.EndsWith(Path.DirectorySeparatorChar)
                 ? baseFull
                 : baseFull + Path.DirectorySeparatorChar;
-            // 规范化后必须位于基目录之下（带分隔符，兄弟目录 notes2 不算在 notes 之下）；.. 越界在此被挡住
-            if (!full.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!File.Exists(full)) return false;
-            uri = new Uri(full, UriKind.Absolute);
-            return true;
+
+            foreach (var rel in EnumerateRelativeLinkCandidates(cleaned))
+            {
+                if (TryResolveSafeLocalFile(rel, baseFull, basePrefix, out var fullPath))
+                {
+                    uri = new Uri(fullPath, UriKind.Absolute);
+                    return true;
+                }
+            }
+            return false;
         }
         catch (Exception ex) when (ex is UriFormatException or ArgumentException or NotSupportedException)
         {
             return false;
         }
+    }
+
+    static IEnumerable<string> EnumerateRelativeLinkCandidates(string cleaned)
+    {
+        var unescapedLiteral = MdAssetCleaner.UnescapePercentSafe(cleaned);
+        if (unescapedLiteral.Length > 0)
+            yield return unescapedLiteral;
+
+        var stripped = MdAssetCleaner.StripQueryAndFragment(cleaned, useLastHash: false);
+        if (stripped.Length > 0)
+        {
+            var unescapedStripped = MdAssetCleaner.UnescapePercentSafe(stripped);
+            if (!string.Equals(unescapedStripped, unescapedLiteral, StringComparison.Ordinal))
+                yield return unescapedStripped;
+        }
+
+        if (cleaned.IndexOf('#') != cleaned.LastIndexOf('#'))
+        {
+            var strippedLast = MdAssetCleaner.StripQueryAndFragment(cleaned, useLastHash: true);
+            if (strippedLast.Length > 0)
+            {
+                var unescapedLast = MdAssetCleaner.UnescapePercentSafe(strippedLast);
+                if (!string.Equals(unescapedLast, unescapedLiteral, StringComparison.Ordinal))
+                    yield return unescapedLast;
+            }
+        }
+    }
+
+    static bool TryResolveSafeLocalFile(string rel, string baseFull, string basePrefix, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrWhiteSpace(rel)) return false;
+        foreach (var ch in rel)
+        {
+            if (ch < ' ' || ch == ':') return false; // 拦截解码出的控制字符、盘符与 NTFS ADS (:)
+        }
+        if (rel[0] == '/' || rel[0] == '\\' || rel[^1] == '.' || rel[^1] == ' ' || Path.IsPathRooted(rel))
+            return false;
+        if (!IsSafeNavigateExtension(Path.GetExtension(rel)))
+            return false;
+
+        var full = Path.GetFullPath(Path.Combine(baseFull, rel.Replace('/', Path.DirectorySeparatorChar)));
+        if (IsUncPath(full)) return false;
+        if (!full.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!IsSafeNavigateExtension(Path.GetExtension(full))) return false;
+        if (FsWalk.IsExistingLink(full) || !File.Exists(full)) return false;
+
+        fullPath = full;
+        return true;
     }
 
     static Grid MakeTable(MdBlock block, string? linkBaseDir = null)
@@ -896,8 +1213,9 @@ public static partial class MarkdownLite
         return bd;
     }
 
-    static FrameworkElement MakeTask(string text, bool done, string? linkBaseDir = null)
+    static FrameworkElement MakeTask(MdBlock block, string? linkBaseDir = null, Action<MdBlock, bool>? onTaskToggle = null)
     {
+        bool done = block.IntParam != 0;
         var box = new Border
         {
             Width = 14,
@@ -917,16 +1235,37 @@ public static partial class MarkdownLite
                 FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                // \u6807\u8bb0\u4e3a\u52fe\u9009\u7b26\u53f7\uff1a\u4e0d\u8ba1\u5165\u7eaf\u6587\u672c\u53e3\u5f84\uff0c\u641c\u7d22\u9ad8\u4eae\u5b9a\u4f4d\u65f6\u8df3\u8fc7
+                // 标记为勾选符号：不计入纯文本口径，搜索高亮定位时跳过
                 Tag = TaskCheckGlyphTag,
             };
             check.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
             box.Child = check;
         }
-        var label = MakeText(text, 12.5, FontWeights.Normal, done ? "TextFaint" : "TextBody", linkBaseDir);
+        else if (onTaskToggle != null)
+        {
+            // 透明背景使空心复选框整个 14x14 内部均可命中点击
+            box.Background = Brushes.Transparent;
+        }
+
+        if (onTaskToggle != null)
+        {
+            box.Cursor = Cursors.Hand;
+            box.ToolTip = Loc.Get("Md.ToggleTask");
+            AutomationProperties.SetName(box, Loc.Get("Md.ToggleTask"));
+            box.MouseEnter += (_, _) => box.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            box.MouseLeave += (_, _) => box.SetResourceReference(Border.BorderBrushProperty, done ? "Accent" : "TrackOff");
+            box.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                onTaskToggle(block, !done);
+            };
+        }
+
+        var label = MakeText(block.Text, 12.5, FontWeights.Normal, done ? "TextFaint" : "TextBody", linkBaseDir);
         if (done)
             label.TextDecorations = TextDecorations.Strikethrough;
-        var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = MarginTask };
+        var margin = block.Depth > 0 ? new Thickness(2 + block.Depth * 16, 2, 0, 2) : MarginTask;
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = margin };
         sp.Children.Add(box);
         sp.Children.Add(label);
         return sp;
@@ -954,6 +1293,169 @@ public static partial class MarkdownLite
         return tb;
     }
 
+    /// <summary>
+    /// 零 TextBlock 的轻量矢量文本绘制图元（用于代码块右上角复制按钮）：
+    /// 避免在代码块视觉树中引入额外 TextBlock 干扰 MdPreviewSelection 的跨段划词复制与搜索高亮偏移。
+    /// </summary>
+    sealed class CodeCopyGlyph : FrameworkElement
+    {
+        static readonly FontFamily UiFont = new("Segoe UI, Microsoft YaHei UI");
+
+        public static readonly DependencyProperty TextProperty = DependencyProperty.Register(
+            nameof(Text), typeof(object), typeof(CodeCopyGlyph),
+            new FrameworkPropertyMetadata("", FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+        public static readonly DependencyProperty ForegroundProperty = DependencyProperty.Register(
+            nameof(Foreground), typeof(Brush), typeof(CodeCopyGlyph),
+            new FrameworkPropertyMetadata(Brushes.Gray, FrameworkPropertyMetadataOptions.AffectsRender));
+
+        public object? Text
+        {
+            get => GetValue(TextProperty);
+            set => SetValue(TextProperty, value);
+        }
+
+        public Brush Foreground
+        {
+            get => (Brush)GetValue(ForegroundProperty);
+            set => SetValue(ForegroundProperty, value);
+        }
+
+        FormattedText BuildFormattedText()
+        {
+            var str = Text?.ToString() ?? "";
+            double ppd = 1.0;
+            try { ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip; }
+            catch { }
+            return new FormattedText(
+                str,
+                CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new Typeface(UiFont, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal),
+                11.0,
+                Foreground ?? Brushes.Gray,
+                ppd);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var ft = BuildFormattedText();
+            return new Size(Math.Ceiling(ft.Width), Math.Ceiling(ft.Height));
+        }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            var ft = BuildFormattedText();
+            double x = Math.Max(0, (ActualWidth - ft.Width) / 2);
+            double y = Math.Max(0, (ActualHeight - ft.Height) / 2);
+            drawingContext.DrawText(ft, new Point(x, y));
+        }
+    }
+
+    static ControlTemplate GetCodeCopyBtnTemplate()
+    {
+        if (_codeCopyBtnTemplate != null) return _codeCopyBtnTemplate;
+
+        var tpl = new ControlTemplate(typeof(Button));
+        var bdFactory = new FrameworkElementFactory(typeof(Border), "Bd");
+        bdFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+        bdFactory.SetValue(Border.PaddingProperty, new Thickness(7, 2, 7, 2));
+        bdFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        bdFactory.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        bdFactory.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+
+        var glyphFactory = new FrameworkElementFactory(typeof(CodeCopyGlyph));
+        glyphFactory.SetBinding(CodeCopyGlyph.TextProperty, new System.Windows.Data.Binding(nameof(ContentControl.Content))
+        {
+            RelativeSource = RelativeSource.TemplatedParent,
+        });
+        glyphFactory.SetBinding(CodeCopyGlyph.ForegroundProperty, new System.Windows.Data.Binding(nameof(Control.Foreground))
+        {
+            RelativeSource = RelativeSource.TemplatedParent,
+        });
+        bdFactory.AppendChild(glyphFactory);
+        tpl.VisualTree = bdFactory;
+        tpl.Seal();
+        _codeCopyBtnTemplate = tpl;
+        return _codeCopyBtnTemplate;
+    }
+
+    static Button MakeCodeCopyButton(string code, Border hostBorder)
+    {
+        var copyLabel = Loc.Get("Md.Copy");
+        var copyTip = Loc.Get("Md.CopyCode");
+        var btn = new Button
+        {
+            Tag = CodeCopyButtonTag,
+            Content = copyLabel,
+            ToolTip = copyTip,
+            Cursor = Cursors.Hand,
+            Focusable = false,
+            IsTabStop = false,
+            Opacity = 0,
+            Margin = new Thickness(6, 0, 0, 0),
+            Template = GetCodeCopyBtnTemplate(),
+        };
+        AutomationProperties.SetName(btn, copyTip);
+        btn.SetResourceReference(Control.BackgroundProperty, "Card");
+        btn.SetResourceReference(Control.BorderBrushProperty, "Line");
+        btn.SetResourceReference(Control.ForegroundProperty, "Accent");
+
+        bool showingCopied = false;
+        DispatcherTimer? resetTimer = null;
+
+        btn.MouseEnter += (_, _) => btn.SetResourceReference(Control.BackgroundProperty, "HoverBg");
+        btn.MouseLeave += (_, _) => btn.SetResourceReference(Control.BackgroundProperty, "Card");
+
+        hostBorder.MouseEnter += (_, _) => btn.Opacity = 1;
+        hostBorder.MouseLeave += (_, _) =>
+        {
+            if (!showingCopied) btn.Opacity = 0;
+        };
+
+        btn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            try
+            {
+                Clipboard.SetDataObject(code ?? "", true);
+            }
+            catch
+            {
+                try { Clipboard.SetText(code ?? ""); }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("MarkdownCopyCode", "Failed to copy code block to clipboard", ex);
+                    return;
+                }
+            }
+
+            showingCopied = true;
+            btn.Content = "\u2713";
+            btn.ToolTip = Loc.Get("Md.Copied");
+            btn.SetResourceReference(Control.ForegroundProperty, "Success");
+            btn.Opacity = 1;
+
+            resetTimer?.Stop();
+            resetTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            resetTimer.Tick += ResetTick;
+            resetTimer.Start();
+
+            void ResetTick(object? s, EventArgs args)
+            {
+                resetTimer.Stop();
+                resetTimer.Tick -= ResetTick;
+                showingCopied = false;
+                btn.Content = Loc.Get("Md.Copy");
+                btn.ToolTip = Loc.Get("Md.CopyCode");
+                btn.SetResourceReference(Control.ForegroundProperty, "Accent");
+                btn.Opacity = hostBorder.IsMouseOver ? 1 : 0;
+            }
+        };
+
+        return btn;
+    }
+
     static Border MakeCode(string code)
     {
         var tb = new TextBlock
@@ -965,6 +1467,15 @@ public static partial class MarkdownLite
         };
         tb.SetResourceReference(TextBlock.ForegroundProperty, "TextBody");
 
+        var bd = new Border
+        {
+            CornerRadius = Radius8,
+            Padding = PaddingCode,
+            Margin = MarginCode,
+        };
+        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
+
+        var copyBtn = MakeCodeCopyButton(code, bd);
         var sv = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -972,24 +1483,17 @@ public static partial class MarkdownLite
             CanContentScroll = false,
             Focusable = false,
             Template = GetCodeScrollTemplate(),
+            Tag = copyBtn,
             Content = tb,
         };
         sv.PreviewMouseWheel += CodeScroll_PreviewMouseWheel;
-
-        var bd = new Border
-        {
-            CornerRadius = Radius8,
-            Padding = PaddingCode,
-            Margin = MarginCode,
-            Child = sv,
-        };
-        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
+        bd.Child = sv;
         return bd;
     }
 
     static FrameworkElement MakeImage(string alt, string file, Func<string, string?> resolver)
     {
-        var path = resolver(file);
+        var path = MdExport.ResolveExportImage(file, resolver);
         var bmp = path != null ? MdImageCache.GetOrLoad(path, MdImageCache.DefaultDecodeWidth) : null;
         if (bmp == null)
         {
@@ -1037,7 +1541,8 @@ public static partial class MarkdownLite
             var tok = m.Value;
             if (tok.StartsWith('`'))
             {
-                var r = new Run(tok[1..^1]) { FontFamily = Mono };
+                int ticks = CountLeadingInlineTicks(tok);
+                var r = new Run(tok[ticks..^ticks]) { FontFamily = Mono };
                 r.SetResourceReference(TextElement.BackgroundProperty, "Pill");
                 tb.Inlines.Add(r);
             }
@@ -1083,13 +1588,21 @@ public static partial class MarkdownLite
                 var inner = LinkToken().Match(tok);
                 Inline? linkInline = null;
                 // 白名单见 TryGetSafeNavigateUri：仅绝对的 http/https/mailto，
-                // 或基目录下已存在的普通文件（生成 file 绝对 URI）；其余一律降级为纯文本
+                // 或基目录下已存在的安全白名单普通文件（生成 file 绝对 URI）；其余一律降级为纯文本
                 if (inner.Success && TryGetSafeNavigateUri(inner.Groups[2].Value, linkBaseDir, out var uri))
                 {
                     var link = new Hyperlink(new Run(inner.Groups[1].Value)) { NavigateUri = uri };
                     link.SetResourceReference(TextElement.ForegroundProperty, "Accent");
-                    link.RequestNavigate += (_, e) =>
+                    link.RequestNavigate += (sender, e) =>
                     {
+                        e.Handled = true;
+                        if (FindLinkNavigateCallback(sender as DependencyObject) is { } customHandler &&
+                            customHandler(e.Uri))
+                        {
+                            return;
+                        }
+                        if (!IsAllowedShellExecuteUri(e.Uri))
+                            return;
                         try { Process.Start(new ProcessStartInfo(e.Uri.ToString()) { UseShellExecute = true }); }
                         catch (Exception ex) { AppLog.Warn("MarkdownOpenLink", $"Failed to open link {e.Uri}", ex); }
                     };
@@ -1105,5 +1618,31 @@ public static partial class MarkdownLite
         }
         if (pos < text.Length)
             tb.Inlines.Add(new Run(text[pos..]));
+    }
+
+    static bool IsAllowedShellExecuteUri(Uri? uri)
+    {
+        if (uri == null || !uri.IsAbsoluteUri) return false;
+        if (uri.Scheme == Uri.UriSchemeHttp ||
+            uri.Scheme == Uri.UriSchemeHttps ||
+            uri.Scheme == Uri.UriSchemeMailto)
+            return true;
+        if (uri.Scheme == Uri.UriSchemeFile)
+            return !uri.IsUnc && IsSafeNavigateExtension(Path.GetExtension(uri.LocalPath));
+        return false;
+    }
+
+    static Func<Uri, bool>? FindLinkNavigateCallback(DependencyObject? start)
+    {
+        var cur = start;
+        while (cur != null)
+        {
+            if (cur.GetValue(LinkNavigateCallbackProperty) is Func<Uri, bool> cb)
+                return cb;
+            cur = (cur is Visual || cur is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(cur)
+                : null) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
     }
 }
