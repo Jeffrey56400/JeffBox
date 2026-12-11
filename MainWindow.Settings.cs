@@ -76,6 +76,7 @@ public partial class MainWindow
         MinBtn.ToolTip = Loc.Get("Minimize");
         MaxBtn.ToolTip = Loc.Get("Shell.MaxBtnTip");
         SettingsBtn.ToolTip = Loc.Get("SettingsTip");
+        UpdatePinButtonState();
 
         // 设置浮层
         SettingsTitleTb.Text = Loc.Get("SettingsTitle");

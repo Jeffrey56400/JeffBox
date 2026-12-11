@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -26,6 +28,8 @@ public partial class MainWindow : Window
     bool _suppressSaveOnClose;
     bool _handlingWindowDrop;
     bool _startupPromptsRan;
+    bool _isAlwaysOnTop;
+    Rect? _lastNormalBoundsPx;
     readonly bool _launchedWithExternalFiles;
     readonly ShutdownCoordinator _shutdown = new();
     readonly CancellationTokenSource _lifecycleCts = new();
@@ -33,13 +37,15 @@ public partial class MainWindow : Window
     static string AppVersion =>
         typeof(MainWindow).Assembly.GetName().Version is { } v
             ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.1.0";
+            : "1.2.0";
 
     bool _mdCloseConfirmed;
 
     public ICommand SwitchTodoCommand { get; }
     public ICommand SwitchMdCommand { get; }
     public ICommand SwitchLaunchCommand { get; }
+
+    public bool IsAlwaysOnTop => _isAlwaysOnTop;
 
     public MainWindow()
     {
@@ -60,7 +66,6 @@ public partial class MainWindow : Window
 
         if (App.PendingOpenFiles.Count > 0)
         {
-            // 双击 .md / "打开方式" 直接启动本应用：进入笔记工具的阅读模式
             _launchedWithExternalFiles = true;
             _shownOnce = true;
             var files = App.PendingOpenFiles.ToArray();
@@ -70,7 +75,6 @@ public partial class MainWindow : Window
         }
         else if (App.StartMinimized)
         {
-            // 静默启动只记住页签与导航选中态，延迟实例化工具页并跳过不必要渲染
             _tab = _settings.LastTool == "md" ? ToolTab.Md
                  : _settings.LastTool == "launch" ? ToolTab.Launch
                  : ToolTab.Todo;
@@ -91,7 +95,6 @@ public partial class MainWindow : Window
         InitDetail();
         InitReminders();
 
-        // 三存储写盘失败 → 托盘警告（节流）；静态事件，OnClosed 里取消订阅
         TodoStorage.SaveFailed += OnStorageSaveFailed;
         AppSettings.SaveFailed += OnStorageSaveFailed;
         LauncherStorage.SaveFailed += OnStorageSaveFailed;
@@ -125,16 +128,22 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         LoadTodosOnInit();
 
-        // 托盘 + 全局快捷键
         _hwnd = new WindowInteropHelper(this).Handle;
         _hookSource = HwndSource.FromHwnd(_hwnd);
         _hookSource?.AddHook(WndProc);
         InitDetailOnInit();
         RestoreWindowBounds();
-        // 打开位置：鼠标屏居中 / 鼠标附近（设置项）。静默启动不定屏，等用户真正呼出再说
-        if (!App.StartMinimized) ApplyOpenPosition();
-        // 启动即恢复最大化时 OnStateChanged 早于实际尺寸，补偿边距要等布局后再算
-        SizeChanged += (_, _) => FixMaximizedMargin();
+        // 打开位置：鼠标屏居中 / 鼠标附近（设置项）。remember 已由 RestoreWindowBounds 校验；静默启动等首次呼出再定位
+        if (!App.StartMinimized && _settings.OpenPosition is "screen" or "near")
+            ApplyOpenPosition();
+        LocationChanged += (_, _) => CaptureNormalPhysicalBounds();
+        SizeChanged += (_, _) =>
+        {
+            FixMaximizedMargin();
+            CaptureNormalPhysicalBounds();
+        };
+        CaptureNormalPhysicalBounds();
+
         SystemIntegration.HealOnStartup(_settings.AutoStart, _settings.MdAssociate);
         InitTray();
         if (AppSettings.LastLoadFailed)
@@ -150,6 +159,7 @@ public partial class MainWindow : Window
         InitHotkeyBoxes();
         ApplyAllHotkeys();
         UpdateCloseTooltip();
+        UpdatePinButtonState();
 
         if (App.StartMinimized)
             _trayTipShown = true; // 静默启动不弹提示
@@ -168,8 +178,6 @@ public partial class MainWindow : Window
             if (!_settings.FirstRunGuideShown && !AppSettings.LastLoadFailed)
                 ShowFirstRunGuide();
 
-            // 上次备份导入被强杀 / 回滚有滞留：提示用户隔离目录与安全副本的位置（各路径已以 Error 级别写进日志）；
-            // 用户确认后删标记与暂存目录，隔离目录与安全副本保留
             if (DataBackup.FindInterruptedImport() is { } interruptedImport &&
                 await Views.ThemeDialog.ConfirmAsync(DataBackup.BuildInterruptedImportPrompt(interruptedImport),
                     okText: Loc.Get("Backup.ImportInterruptedAction")))
@@ -193,7 +201,6 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    // 启动时用户拒绝了草稿恢复提示：本会话内首次进入笔记页不再重复询问（由 MdToolView 构造时消费）
                     Views.MdToolView.NoteStartupDraftPromptDeclined();
                 }
             }
@@ -255,8 +262,6 @@ public partial class MainWindow : Window
 
             case CloseAction.PromptConfirm:
                 e.Cancel = true;
-                // WPF 在 OnClosing 返回前处于关闭中状态，直接 Show()/Close() 会抛 InvalidOperationException；
-                // 排到本轮关闭流程结束后再显示窗口并弹出主题化确认框
                 _ = Dispatcher.BeginInvoke(async () =>
                 {
                     try
@@ -329,6 +334,7 @@ public partial class MainWindow : Window
         TodoStorage.SaveFailed -= OnStorageSaveFailed;
         AppSettings.SaveFailed -= OnStorageSaveFailed;
         LauncherStorage.SaveFailed -= OnStorageSaveFailed;
+        Services.Theme.Changed -= OnTodoThemeChanged;
 
         try { _lifecycleCts.Cancel(); }
         catch (ObjectDisposedException) { }
@@ -346,6 +352,34 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
+    Grid? GetActiveThemeDialogOverlay()
+    {
+        if (!Views.ThemeDialog.IsOpen || RootGrid == null) return null;
+        for (int i = RootGrid.Children.Count - 1; i >= 0; i--)
+        {
+            if (RootGrid.Children[i] is not Grid g) continue;
+            if (ReferenceEquals(g, ToolHost) ||
+                ReferenceEquals(g, DetailOverlay) ||
+                ReferenceEquals(g, MoveOverlay) ||
+                ReferenceEquals(g, SettingsOverlay) ||
+                ReferenceEquals(g, BannerHost) ||
+                i == 0)
+                continue;
+            return g;
+        }
+        return null;
+    }
+
+    internal void FocusActiveThemeDialog()
+    {
+        var overlay = GetActiveThemeDialogOverlay();
+        if (overlay == null) return;
+        if (IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, overlay))
+            return;
+        overlay.UpdateLayout();
+        overlay.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && Views.ThemeDialog.TryHandleEscape())
@@ -355,6 +389,15 @@ public partial class MainWindow : Window
         }
         if (Views.ThemeDialog.IsOpen)
         {
+            var tdOverlay = GetActiveThemeDialogOverlay();
+            var focused = Keyboard.FocusedElement as DependencyObject;
+            if (tdOverlay != null && !IsDescendantOrOwnedPopup(focused, tdOverlay))
+            {
+                if (e.Key == Key.Tab)
+                    FocusActiveThemeDialog();
+                e.Handled = true;
+                return;
+            }
             if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
                 e.Handled = true;
             return;
@@ -370,8 +413,45 @@ public partial class MainWindow : Window
         }
 
         if (TryHandleDetailKey(e)) return;
-        if (DetailOverlay.Visibility == Visibility.Visible || MoveOverlay.Visibility == Visibility.Visible)
+
+        if (MoveOverlay.Visibility == Visibility.Visible)
+        {
+            var focused = Keyboard.FocusedElement as DependencyObject;
+            if (!IsDescendantOrOwnedPopup(focused, MoveOverlay))
+            {
+                if (e.Key == Key.Tab)
+                    MoveSearchBox.Focus();
+                e.Handled = true;
+                return;
+            }
+            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+                e.Handled = true;
             return;
+        }
+
+        if (DetailOverlay.Visibility == Visibility.Visible)
+        {
+            var focused = Keyboard.FocusedElement as DependencyObject;
+            bool inDetail = IsDescendantOrOwnedPopup(focused, DetailOverlay) ||
+                            (UndoToast.Visibility == Visibility.Visible && IsDescendantOrOwnedPopup(focused, UndoToast));
+            if (!inDetail)
+            {
+                if (e.Key == Key.Tab)
+                    DetailTitleBox.Focus();
+                e.Handled = true;
+                return;
+            }
+            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+                e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
+        {
+            ToggleAlwaysOnTop();
+            e.Handled = true;
+            return;
+        }
 
         if (TryHandleToolSwitchShortcut(e.Key, Keyboard.Modifiers))
         {
@@ -411,10 +491,32 @@ public partial class MainWindow : Window
 
     void Window_PreviewTextInput(object sender, TextCompositionEventArgs e)
     {
+        var focused = Keyboard.FocusedElement as DependencyObject;
+        if (Views.ThemeDialog.IsOpen)
+        {
+            var tdOverlay = GetActiveThemeDialogOverlay();
+            if (tdOverlay == null || !IsDescendantOrOwnedPopup(focused, tdOverlay))
+            {
+                e.Handled = true;
+                FocusActiveThemeDialog();
+            }
+            return;
+        }
         if (SettingsOverlay.Visibility == Visibility.Visible)
         {
-            var focused = Keyboard.FocusedElement as DependencyObject;
             if (!IsDescendantOrOwnedPopup(focused, SettingsOverlay))
+                e.Handled = true;
+            return;
+        }
+        if (MoveOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDescendantOrOwnedPopup(focused, MoveOverlay))
+                e.Handled = true;
+            return;
+        }
+        if (DetailOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDescendantOrOwnedPopup(focused, DetailOverlay))
                 e.Handled = true;
         }
     }
@@ -469,6 +571,8 @@ public partial class MainWindow : Window
     {
         if ((mods & ModifierKeys.Control) != 0)
         {
+            if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.T)
+                return true;
             return key is Key.S or Key.N or Key.F
                 or Key.D1 or Key.D2 or Key.D3
                 or Key.NumPad1 or Key.NumPad2 or Key.NumPad3
@@ -542,7 +646,31 @@ public partial class MainWindow : Window
         return false;
     }
 
-    // ---------- 窗口按钮 ----------
+    // ---------- 窗口按钮（含标题栏置顶 Pin） ----------
+
+    public void SetAlwaysOnTop(bool on)
+    {
+        _isAlwaysOnTop = on;
+        if (Topmost != on)
+            Topmost = on;
+        UpdatePinButtonState();
+    }
+
+    public void ToggleAlwaysOnTop() => SetAlwaysOnTop(!_isAlwaysOnTop);
+
+    void PinBtn_Click(object sender, RoutedEventArgs e) => SetAlwaysOnTop(PinBtn.IsChecked == true);
+
+    internal void UpdatePinButtonState()
+    {
+        if (PinBtn == null) return;
+        if (PinBtn.IsChecked != _isAlwaysOnTop)
+            PinBtn.IsChecked = _isAlwaysOnTop;
+        if (PinBtnIcon != null)
+            PinBtnIcon.Text = _isAlwaysOnTop ? "\uE840" : "\uE718";
+        var tip = Loc.Get(_isAlwaysOnTop ? "Todo.UnpinWindowTip" : "Todo.PinWindowTip");
+        PinBtn.ToolTip = tip;
+        AutomationProperties.SetName(PinBtn, tip);
+    }
 
     void MinBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
@@ -556,7 +684,6 @@ public partial class MainWindow : Window
     protected override void OnStateChanged(EventArgs e)
     {
         base.OnStateChanged(e);
-        // 最大化 ⇄ 还原时切换按钮图标（E922 □ / E923 ❐）
         if (MaxBtnIcon != null)
             MaxBtnIcon.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         FixMaximizedMargin();
@@ -569,10 +696,6 @@ public partial class MainWindow : Window
         _tray?.ReloadIcon((uint)Math.Max(96, Math.Round(newDpi.PixelsPerInchX)));
     }
 
-    /// <summary>
-    /// WPF 最大化时窗口 HWND 比屏幕四边各大出一圈边框（SM_CXSIZEFRAME+SM_CXPADDEDBORDER），
-    /// 内容从 HWND(0,0) 绘制，屏幕外的 8px 会被裁掉。按目标显示器 DPI 的系统指标给根布局加补偿边距。
-    /// </summary>
     void FixMaximizedMargin(DpiScale? dpiOverride = null)
     {
         if (RootGrid == null) return;
@@ -612,8 +735,6 @@ public partial class MainWindow : Window
         if (ToolHost == null) return;
         var changing = tab != _tab;
         _tab = tab;
-        // 同步左侧导航选中态：程序化切换（打开MD/热键直达/上次工具恢复）不会自动勾选，
-        // 不同步会导致导航高亮停留在待办、内容却是其他工具页
         var nav = tab == ToolTab.Md ? NavMd : tab == ToolTab.Launch ? NavLaunch : NavTodo;
         if (nav.IsChecked != true)
         {
@@ -627,7 +748,7 @@ public partial class MainWindow : Window
             _settings.Save();
         }
         if (tab != ToolTab.Md)
-            Title = Loc.Get("AppTitle"); // MD 页会带文件名，切走时复位
+            Title = Loc.Get("AppTitle");
 
         TodoView.Visibility = tab == ToolTab.Todo ? Visibility.Visible : Visibility.Collapsed;
         if (_mdView != null) _mdView.Visibility = tab == ToolTab.Md ? Visibility.Visible : Visibility.Collapsed;
@@ -667,10 +788,11 @@ public partial class MainWindow : Window
             var md = Array.Find(files, f =>
             {
                 var ext = Path.GetExtension(f).ToLowerInvariant();
-                return ext is ".md" or ".markdown" or ".txt";
+                return (ext is ".md" or ".markdown" or ".txt") && File.Exists(f);
             });
             if (md == null) return;
             e.Handled = true;
+            CloseOverlaysBeforeToolSwitch();
             SwitchTool(ToolTab.Md);
             await EnsureMdView().OpenExternalAsync(md);
         }
@@ -684,16 +806,92 @@ public partial class MainWindow : Window
         }
     }
 
-    // ---------- 窗口状态持久化 ----------
+    // ---------- 窗口状态持久化与混合 DPI / 多屏热插拔可见性保护 ----------
+
+    bool TryGetPhysicalNormalRect(out Rect pxRect)
+    {
+        pxRect = default;
+        if (_hwnd == IntPtr.Zero || WindowState != WindowState.Normal)
+            return false;
+        if (!Native.GetWindowRect(_hwnd, out var wr))
+            return false;
+        int w = wr.right - wr.left;
+        int h = wr.bottom - wr.top;
+        if (w <= 0 || h <= 0 || wr.left <= -30000 || wr.top <= -30000)
+            return false;
+        pxRect = new Rect(wr.left, wr.top, w, h);
+        return true;
+    }
+
+    void CaptureNormalPhysicalBounds()
+    {
+        if (IsLoaded && TryGetPhysicalNormalRect(out var px))
+            _lastNormalBoundsPx = px;
+    }
+
+    internal static bool IsPhysicalWindowVisibleOnMonitors(
+        Rect physicalWindowBounds,
+        IReadOnlyList<(Native.RECT WorkArea, bool IsPrimary, uint Dpi)> monitors)
+    {
+        if (monitors == null || monitors.Count == 0) return false;
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var m = monitors[i];
+            double scale = (m.Dpi > 0 ? m.Dpi : 96.0) / 96.0;
+            var waPx = new Rect(
+                m.WorkArea.left,
+                m.WorkArea.top,
+                m.WorkArea.right - m.WorkArea.left,
+                m.WorkArea.bottom - m.WorkArea.top);
+            if (WindowBounds.IsTitleBarVisibleInAnyWorkArea(
+                    physicalWindowBounds,
+                    [waPx],
+                    titleBarHeight: 44.0 * scale,
+                    minVisibleWidth: 80.0 * scale,
+                    minVisibleHeight: 24.0 * scale))
+                return true;
+        }
+        return false;
+    }
+
+    internal bool IsCurrentWindowVisibleOnAnyMonitor()
+    {
+        if (_hwnd == IntPtr.Zero || !Native.GetWindowRect(_hwnd, out var wr))
+            return false;
+        int w = wr.right - wr.left;
+        int h = wr.bottom - wr.top;
+        if (w <= 0 || h <= 0) return false;
+        var monitors = Native.EnumMonitorInfos();
+        if (monitors.Count == 0) return true;
+        return IsPhysicalWindowVisibleOnMonitors(new Rect(wr.left, wr.top, w, h), monitors);
+    }
+
+    void OnDisplayChanged()
+    {
+        if (IsVisible && WindowState != WindowState.Minimized && !IsCurrentWindowVisibleOnAnyMonitor())
+            ApplyOpenPositionCore("screen");
+        FixMaximizedMargin();
+    }
 
     /// <summary>
-    /// 按设置把窗口挪到鼠标处：screen=鼠标所在显示器工作区居中，near=以鼠标为中心。
-    /// 按目标屏幕 DPI 换算物理尺寸后再夹回工作区，保证跨混合 DPI 显示器不溢出、不压任务栏。
+    /// 按设置把窗口挪到目标位置：
+    /// - screen=鼠标所在显示器工作区居中，near=以鼠标为中心；
+    /// - remember=保持上次位置，但若外接副屏已拔除导致标题栏不在任一在位显示器工作区内，自动回退到鼠标所在屏居中。
     /// </summary>
-    void ApplyOpenPosition()
+    internal void ApplyOpenPosition()
     {
         var mode = _settings.OpenPosition;
-        if (mode != "screen" && mode != "near") return;
+        if (mode != "screen" && mode != "near")
+        {
+            if (_hwnd == IntPtr.Zero || IsCurrentWindowVisibleOnAnyMonitor())
+                return;
+            mode = "screen";
+        }
+        ApplyOpenPositionCore(mode);
+    }
+
+    void ApplyOpenPositionCore(string mode)
+    {
         if (_hwnd == IntPtr.Zero) return;
         try
         {
@@ -701,13 +899,12 @@ public partial class MainWindow : Window
             var mon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
             var mi = new Native.MONITORINFO
             {
-                cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>(),
+                cbSize = Marshal.SizeOf<Native.MONITORINFO>(),
             };
             if (!Native.GetMonitorInfo(mon, ref mi)) return;
             var work = mi.rcWork;
             if (work.right <= work.left || work.bottom <= work.top) return;
 
-            // 记住的是最大化：先还原、挪屏、再最大化（最大化会落在窗口所在的那块屏）
             bool wasMax = WindowState == WindowState.Maximized;
             if (wasMax) WindowState = WindowState.Normal;
 
@@ -737,6 +934,7 @@ public partial class MainWindow : Window
                 }
             }
 
+            CaptureNormalPhysicalBounds();
             if (wasMax) WindowState = WindowState.Maximized;
         }
         catch (Exception ex)
@@ -745,41 +943,147 @@ public partial class MainWindow : Window
         }
     }
 
+    internal static (bool Restored, PixelRect PhysicalBounds, double LogicalW, double LogicalH) ResolveMixedDpiRestoreBounds(
+        double winX,
+        double winY,
+        double winW,
+        double winH,
+        double minW,
+        double minH,
+        double defaultW,
+        double defaultH,
+        IReadOnlyList<(Native.RECT WorkArea, bool IsPrimary, uint Dpi)> monitors,
+        (Native.RECT WorkArea, uint Dpi) fallbackMonitor)
+    {
+        if (double.IsFinite(winX) && double.IsFinite(winY) &&
+            double.IsFinite(winW) && double.IsFinite(winH) &&
+            winW >= minW && winH >= minH &&
+            monitors != null)
+        {
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                var m = monitors[i];
+                double scale = (m.Dpi > 0 ? m.Dpi : 96.0) / 96.0;
+                var waPx = new Rect(
+                    m.WorkArea.left,
+                    m.WorkArea.top,
+                    m.WorkArea.right - m.WorkArea.left,
+                    m.WorkArea.bottom - m.WorkArea.top);
+                var candPx = new Rect(winX, winY, winW * scale, winH * scale);
+                if (WindowBounds.IsTitleBarVisibleInAnyWorkArea(
+                        candPx,
+                        [waPx],
+                        titleBarHeight: 44.0 * scale,
+                        minVisibleWidth: 80.0 * scale,
+                        minVisibleHeight: 24.0 * scale))
+                {
+                    int px = (int)Math.Round(winX);
+                    int py = (int)Math.Round(winY);
+                    int pw = Math.Max(1, (int)Math.Round(winW * scale));
+                    int ph = Math.Max(1, (int)Math.Round(winH * scale));
+                    return (true, new PixelRect(px, py, pw, ph), winW, winH);
+                }
+            }
+        }
+
+        double fbScale = (fallbackMonitor.Dpi > 0 ? fallbackMonitor.Dpi : 96.0) / 96.0;
+        double fbWaW = (fallbackMonitor.WorkArea.right - fallbackMonitor.WorkArea.left) / fbScale;
+        double fbWaH = (fallbackMonitor.WorkArea.bottom - fallbackMonitor.WorkArea.top) / fbScale;
+
+        double w = (double.IsFinite(winW) && winW >= minW) ? winW : defaultW;
+        double h = (double.IsFinite(winH) && winH >= minH) ? winH : defaultH;
+        if (fbWaW > 0) w = Math.Clamp(w, Math.Min(minW, fbWaW), fbWaW);
+        if (fbWaH > 0) h = Math.Clamp(h, Math.Min(minH, fbWaH), fbWaH);
+
+        int fpw = Math.Max(1, (int)Math.Round(w * fbScale));
+        int fph = Math.Max(1, (int)Math.Round(h * fbScale));
+        int waPxW = fallbackMonitor.WorkArea.right - fallbackMonitor.WorkArea.left;
+        int waPxH = fallbackMonitor.WorkArea.bottom - fallbackMonitor.WorkArea.top;
+        int fpx = fallbackMonitor.WorkArea.left + Math.Max(0, (waPxW - fpw) / 2);
+        int fpy = fallbackMonitor.WorkArea.top + Math.Max(0, (waPxH - fph) / 2);
+
+        return (false, new PixelRect(fpx, fpy, fpw, fph), w, h);
+    }
+
     void RestoreWindowBounds()
     {
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-        double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
-
-        var workAreas = new List<Rect>();
-        Rect primaryWork = SystemParameters.WorkArea;
-        foreach (var m in Native.EnumMonitorInfos())
-        {
-            var r = new Rect(
-                m.WorkArea.left / sx,
-                m.WorkArea.top / sy,
-                (m.WorkArea.right - m.WorkArea.left) / sx,
-                (m.WorkArea.bottom - m.WorkArea.top) / sy);
-            workAreas.Add(r);
-            if (m.IsPrimary)
-                primaryWork = r;
-        }
-        if (workAreas.Count == 0)
-            workAreas.Add(primaryWork);
-
         bool hasSaved = !double.IsNaN(_settings.WinX) && !double.IsNaN(_settings.WinY) &&
                         !double.IsNaN(_settings.WinW) && !double.IsNaN(_settings.WinH);
-        if (hasSaved || _settings.WinMax)
+        if (!hasSaved && !_settings.WinMax)
+            return;
+
+        var monitors = Native.EnumMonitorInfos();
+        (Native.RECT WorkArea, uint Dpi) fallbackMon = default;
+        bool hasFallback = false;
+
+        if (Native.GetCursorPos(out var pt))
         {
-            var resolved = WindowBounds.ResolveRestoreBounds(
-                _settings.WinX, _settings.WinY, _settings.WinW, _settings.WinH,
-                MinWidth, MinHeight, Width, Height, workAreas, primaryWork);
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = resolved.Bounds.Left;
-            Top = resolved.Bounds.Top;
-            Width = resolved.Bounds.Width;
-            Height = resolved.Bounds.Height;
+            var hMon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
+            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+            if (hMon != IntPtr.Zero && Native.GetMonitorInfo(hMon, ref mi) &&
+                mi.rcWork.right > mi.rcWork.left && mi.rcWork.bottom > mi.rcWork.top)
+            {
+                fallbackMon = (mi.rcWork, Native.GetMonitorDpiSafe(hMon));
+                hasFallback = true;
+            }
         }
+        if (!hasFallback)
+        {
+            foreach (var m in monitors)
+            {
+                if (m.IsPrimary || !hasFallback)
+                {
+                    fallbackMon = (m.WorkArea, m.Dpi);
+                    hasFallback = true;
+                    if (m.IsPrimary) break;
+                }
+            }
+        }
+        if (!hasFallback)
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            uint curDpi = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchX));
+            double sx = curDpi / 96.0;
+            var wa = SystemParameters.WorkArea;
+            fallbackMon = (new Native.RECT
+            {
+                left = (int)Math.Round(wa.Left * sx),
+                top = (int)Math.Round(wa.Top * sx),
+                right = (int)Math.Round(wa.Right * sx),
+                bottom = (int)Math.Round(wa.Bottom * sx),
+            }, curDpi);
+        }
+
+        var resolved = ResolveMixedDpiRestoreBounds(
+            _settings.WinX, _settings.WinY, _settings.WinW, _settings.WinH,
+            MinWidth, MinHeight, Width, Height,
+            monitors, fallbackMon);
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        if (_hwnd != IntPtr.Zero)
+        {
+            Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                resolved.PhysicalBounds.Left,
+                resolved.PhysicalBounds.Top,
+                resolved.PhysicalBounds.Width,
+                resolved.PhysicalBounds.Height,
+                Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        }
+        else
+        {
+            Left = resolved.PhysicalBounds.Left;
+            Top = resolved.PhysicalBounds.Top;
+        }
+        Width = resolved.LogicalW;
+        Height = resolved.LogicalH;
+        _lastNormalBoundsPx = new Rect(
+            resolved.PhysicalBounds.Left,
+            resolved.PhysicalBounds.Top,
+            resolved.PhysicalBounds.Width,
+            resolved.PhysicalBounds.Height);
+
         if (_settings.WinMax)
             WindowState = WindowState.Maximized;
     }
@@ -789,8 +1093,33 @@ public partial class MainWindow : Window
         try
         {
             if (WindowState == WindowState.Minimized) return;
-            // 最大化的窗口用 RestoreBounds 记住还原尺寸
-            var b = WindowState == WindowState.Maximized ? RestoreBounds : new Rect(Left, Top, Width, Height);
+
+            double logicalW = WindowState == WindowState.Maximized ? RestoreBounds.Width : Width;
+            double logicalH = WindowState == WindowState.Maximized ? RestoreBounds.Height : Height;
+            double physX;
+            double physY;
+
+            if (WindowState == WindowState.Normal && TryGetPhysicalNormalRect(out var curPx))
+            {
+                physX = curPx.X;
+                physY = curPx.Y;
+            }
+            else if (_lastNormalBoundsPx is Rect lastPx)
+            {
+                physX = lastPx.X;
+                physY = lastPx.Y;
+            }
+            else
+            {
+                var fallback = WindowState == WindowState.Maximized ? RestoreBounds : new Rect(Left, Top, Width, Height);
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                physX = Math.Round(fallback.X * sx);
+                physY = Math.Round(fallback.Y * sy);
+            }
+
+            var b = new Rect(physX, physY, logicalW, logicalH);
             if (ShutdownCoordinator.ShouldSaveWindowBounds(WindowState, b))
             {
                 _settings.WinX = b.X; _settings.WinY = b.Y;

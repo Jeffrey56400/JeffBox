@@ -45,17 +45,28 @@ public partial class MainWindow
             e.Handled = true;
             return true;
         }
-        if (DetailOverlay.Visibility == Visibility.Visible && e.Key == Key.Escape)
+        if (DetailOverlay.Visibility == Visibility.Visible)
         {
-            if (TryCloseOpenDetailDropdown(e.OriginalSource as DependencyObject, out bool deferToControl))
+            if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && _pendingUndo is { Count: > 0 })
             {
-                if (!deferToControl)
-                    e.Handled = true;
-                return !deferToControl;
+                if (Keyboard.FocusedElement is TextBox tb && tb.CanUndo)
+                    return false;
+                UndoPendingDelete();
+                e.Handled = true;
+                return true;
             }
-            CloseDetail();
-            e.Handled = true;
-            return true;
+            if (e.Key == Key.Escape)
+            {
+                if (TryCloseOpenDetailDropdown(e.OriginalSource as DependencyObject, out bool deferToControl))
+                {
+                    if (!deferToControl)
+                        e.Handled = true;
+                    return !deferToControl;
+                }
+                CloseDetail();
+                e.Handled = true;
+                return true;
+            }
         }
         return false;
     }
@@ -84,6 +95,12 @@ public partial class MainWindow
         {
             DetailRecurrenceCombo.IsDropDownOpen = false;
             DetailRecurrenceCombo.Focus();
+            return true;
+        }
+        if (DetailRemindAdvanceCombo.IsDropDownOpen)
+        {
+            DetailRemindAdvanceCombo.IsDropDownOpen = false;
+            DetailRemindAdvanceCombo.Focus();
             return true;
         }
         if (DueDatePicker.FindName("CalPopup") is Popup { IsOpen: true } calPopup)
@@ -130,12 +147,20 @@ public partial class MainWindow
         DueDatePicker.RefreshLocale();
     }
 
+    internal static string FormatDetailMetaText(TodoViewModel vm)
+    {
+        var created = Loc.F("CreatedAtFmt", vm.CreatedText);
+        if (vm.IsDone && !string.IsNullOrEmpty(vm.CompletedText))
+            return $"{created} · {Loc.F("Todo.CompletedAtFmt", vm.CompletedText)}";
+        return created;
+    }
+
     void RefreshDetailOnLanguageChanged()
     {
         // 预览开着时切语言：用新语言重渲染
         if (_detailVm != null)
         {
-            DetailMetaText.Text = Loc.F("CreatedAtFmt", _detailVm.CreatedText);
+            DetailMetaText.Text = FormatDetailMetaText(_detailVm);
             SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
             BreadcrumbTb.Text = _detailVm.Parent == null ? "" : Loc.F("BreadcrumbFmt", _detailVm.Breadcrumb);
             if (_notesPreviewOn)
@@ -145,10 +170,32 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// 强制提交详情浮层中所有 UpdateSourceTrigger=LostFocus 的输入框修改。
+    /// 关闭详情、重入切换详情任务、直接退出窗口/注销/导出导入备份前统一调用，防止未失焦编辑丢失。
+    /// </summary>
+    internal void CommitDetailEdits()
+    {
+        if (_detailVm == null) return;
+        DetailTitleBox?.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        DetailNotesBox?.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        if (OverlaySubList != null)
+        {
+            foreach (var tb in FindChildren<TextBox>(OverlaySubList))
+                tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        }
+    }
+
     // ---------- 详情浮层（实时编辑，任意层级） ----------
 
     void OpenDetail(TodoViewModel vm)
     {
+        _hoverTimer.Stop();
+        _popupCloseTimer.Stop();
+        ClosePreview();
+        if (_detailVm != null)
+            CommitDetailEdits();
+
         _detailVm = vm;
         _populatingDetail = true;
 
@@ -159,6 +206,7 @@ public partial class MainWindow
         DueDatePicker.SelectedDate = vm.DueAt?.Date;
         HourCombo.SelectedIndex = vm.DueAt?.Hour ?? 9;
         SetMinuteCombo(MinCombo, vm.DueAt?.Minute ?? 0);
+        PopulateRemindAdvanceCombo(DetailRemindAdvanceCombo, vm.RemindAdvanceMinutes);
         UpdateDetailRemindEnabled(vm.DueAt != null);
         SetPriorityRadio(vm.Priority);
         if (_combosReady) DetailRecurrenceCombo.SelectedIndex = (int)vm.Recurrence;
@@ -167,11 +215,14 @@ public partial class MainWindow
         SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {vm.Children.Count}";
         AddSubtaskBox.Clear();
 
-        DetailMetaText.Text = Loc.F("CreatedAtFmt", vm.CreatedText);
+        DetailMetaText.Text = FormatDetailMetaText(vm);
         SetNotesPreview(false);
         _populatingDetail = false;
 
         DetailOverlay.Visibility = Visibility.Visible;
+        DetailOverlay.UpdateLayout();
+        DetailTitleBox.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
+        DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
         _overlayShownAt = Environment.TickCount64;
         var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180));
         var scale = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(220))
@@ -189,12 +240,7 @@ public partial class MainWindow
 
     void CloseDetail()
     {
-        // 标题/详情/子任务均是 LostFocus 触发更新：Esc、遮罩、✕ 都不会转移焦点，
-        // 必须在这里强制写回数据源，否则最后一段编辑会丢
-        DetailTitleBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
-        DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
-        foreach (var tb in FindChildren<TextBox>(OverlaySubList))
-            tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        CommitDetailEdits();
         var closedId = _detailVm?.Id;
         DetailOverlay.Visibility = Visibility.Collapsed;
         _detailVm = null;
@@ -214,7 +260,7 @@ public partial class MainWindow
         {
             int h = HourCombo.SelectedIndex >= 0 ? HourCombo.SelectedIndex : 9;
             int m = ReadMinuteCombo(MinCombo);
-            due = dd.Date.AddHours(h).AddMinutes(m);
+            due = DateTime.SpecifyKind(dd.Date.AddHours(h).AddMinutes(m), DateTimeKind.Unspecified);
         }
         else
         {
@@ -253,12 +299,45 @@ public partial class MainWindow
         return combo.SelectedIndex >= 0 ? Math.Clamp(combo.SelectedIndex, 0, 11) * 5 : 0;
     }
 
+    static void PopulateRemindAdvanceCombo(ComboBox combo, int currentMinutes)
+    {
+        if (combo == null) return;
+        int target = Math.Max(0, currentMinutes);
+        var values = TodoQuery.RemindAdvancePresets.ToList();
+        if (!values.Contains(target))
+        {
+            values.Add(target);
+            values.Sort();
+        }
+        combo.Items.Clear();
+        int selIdx = 0;
+        for (int i = 0; i < values.Count; i++)
+        {
+            int v = values[i];
+            if (v == target) selIdx = i;
+            combo.Items.Add(new ComboBoxItem { Content = TodoQuery.RemindAdvanceLabel(v), Tag = v });
+        }
+        combo.SelectedIndex = selIdx;
+    }
+
+    void DetailRemindAdvanceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_populatingDetail || !_combosReady || _detailVm == null) return;
+        if (DetailRemindAdvanceCombo.SelectedItem is not ComboBoxItem { Tag: int mins }) return;
+        _detailVm.RemindAdvanceMinutes = mins;
+    }
+
     void UpdateDetailRemindEnabled(bool hasDue)
     {
         RemindToggle.IsEnabled = hasDue;
         RemindToggle.Opacity = hasDue ? 1.0 : 0.45;
         RemindTextTb.Opacity = hasDue ? 1.0 : 0.55;
         RemindHintTb.Opacity = hasDue ? 1.0 : 0.55;
+        if (DetailRemindAdvanceCombo != null)
+        {
+            DetailRemindAdvanceCombo.IsEnabled = hasDue;
+            DetailRemindAdvanceCombo.Opacity = hasDue ? 1.0 : 0.45;
+        }
         DetailSnoozePanel.Visibility = hasDue && _detailVm is { IsDone: false }
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -333,6 +412,11 @@ public partial class MainWindow
         var text = AddSubtaskBox.Text.Trim();
         if (text.Length == 0) return;
         e.Handled = true;
+        if (!CanAddChildUnder(_detailVm))
+        {
+            ShowTrayWarning(Loc.F("Todo.MaxDepthReachedFmt", MaxTodoDepth));
+            return;
+        }
         var child = _detailVm.AddChild(new TodoItem { Text = text });
         Attach(child);
         AddSubtaskBox.Clear();

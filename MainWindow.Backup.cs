@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Windows;
 using TodoApp.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -14,6 +15,9 @@ public partial class MainWindow
 
     /// <summary>测试注入点：替换「退出本实例」的实现（自动化环境不能关掉共享的 Dispatcher）；正常流程为 null</summary>
     internal static Action? ShutdownAppForTests;
+
+    static readonly MethodInfo? LaunchViewSaveDataMethod =
+        typeof(Views.LaunchToolView).GetMethod("SaveData", BindingFlags.Instance | BindingFlags.NonPublic);
 
     void BackupExportBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -32,7 +36,10 @@ public partial class MainWindow
     {
         try
         {
-            // 待办与启动器都是 300ms 防抖写盘：先把最近修改落盘，否则备份里缺防抖窗口内的这一笔
+            // 先刷回未失焦详情绑定、1.5s 防抖期笔记草稿及 300ms 防抖待办/启动器数据，避免备份缺最新一笔
+            if (_detailVm != null)
+                CommitDetailEdits();
+            _mdView?.FlushDraft();
             TodoStorage.Flush();
             LauncherStorage.Flush();
             DataBackup.Export(zipPath);
@@ -66,11 +73,20 @@ public partial class MainWindow
         if (!skipConfirm && !await Views.ThemeDialog.ConfirmAsync(Loc.Get("BackupImportConfirm"),
                 Loc.Get("BackupImport"), danger: true))
             return false;
-        // 覆盖前把当前数据先存一份临时安全副本，误导入还能救；路径带回失败提示，强杀/回滚不完整时有迹可循
+        // 覆盖前先把当前未失焦编辑、防抖草稿与待办/启动器刷盘（保留 5s 撤销期附件在磁盘上），
+        // 打完完整安全副本 ExportToTemp() 后再开启关闭抑制并取消/提交挂起写盘与删除
         string? preimportCopy = null;
         try
         {
-            // 抑制关闭流程里的旧数据落盘，避免覆盖刚恢复的备份文件
+            if (_detailVm != null)
+                CommitDetailEdits();
+            _mdView?.FlushDraft();
+            TodoStorage.Flush();
+            LauncherStorage.Flush();
+
+            preimportCopy = DataBackup.ExportToTemp();
+
+            // 安全副本已完整落盘：现在抑制后续旧数据落盘并清理挂起队列，准备全量恢复
             _suppressSaveOnClose = true;
             _forceExit = true;
             _mdCloseConfirmed = true; // 导入是全量覆盖，不再问未保存
@@ -79,12 +95,8 @@ public partial class MainWindow
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();
 
-            preimportCopy = DataBackup.ExportToTemp();
             DataBackup.Restore(zipPath);
 
-            // 先释放 IPC 与单实例互斥体，再拉起新进程并传入 --wait-pid 等待本进程彻底退出
-            if (System.Windows.Application.Current is App app)
-                app.ReleaseSingleInstanceForRestart();
             var exe = Environment.ProcessPath ?? "";
             var restartFailed = false;
             if (shutdownApp && !string.IsNullOrEmpty(exe))
@@ -102,8 +114,7 @@ public partial class MainWindow
                 }
                 catch (Exception startEx)
                 {
-                    // 数据已恢复为备份，但新实例没拉起来：不能带着恢复前的内存数据继续运行
-                    // （之后的任何编辑都会把旧数据写回、覆盖刚恢复的文件），提示用户手动重开后照常退出
+                    // 数据已恢复为备份，但新实例没拉起来：弹窗等待期间必须继续持有单实例 Mutex，防止用户双击引发双实例并发
                     restartFailed = true;
                     AppLog.Error("BackupImport", startEx, $"Failed to start new instance: {exe}");
                 }
@@ -112,6 +123,10 @@ public partial class MainWindow
                 await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("Shell.BackupRestoredRestartFailed"));
             if (shutdownApp)
             {
+                // 仅在新进程成功拉起并即将退出前主动释放单实例句柄（restartFailed 时保持 Mutex，交由真实退出 OnExit 释放）
+                if (!restartFailed && System.Windows.Application.Current is App app)
+                    app.ReleaseSingleInstanceForRestart();
+
                 if (ShutdownAppForTests is { } shutdownForTests) shutdownForTests();
                 else System.Windows.Application.Current.Shutdown();
             }
@@ -123,16 +138,18 @@ public partial class MainWindow
             _forceExit = false;
             _mdCloseConfirmed = false;
             _shutdown.ResetAfterBackupFailure();
-            // 视图侧的恢复抑制同样要撤销：否则本会话待办保存静默失效、关窗草稿处理被永久跳过
             ResetRestoreSuppression();
             _mdView?.ResetLeaveDraftOnDisk();
-            // 导入前取消的待办防抖写盘补回来，磁盘重新跟上内存（否则直接关窗会丢掉导入前的最后一次修改）
             ScheduleTodoSave(refreshCalendar: false);
+            if (_launchView != null)
+            {
+                try { LaunchViewSaveDataMethod?.Invoke(_launchView, null); }
+                catch (Exception saveEx) { AppLog.Warn("BackupImport.RecoverLauncher", "Failed rescheduling launcher save", saveEx); }
+            }
             AppLog.Error("BackupImport", ex, zipPath);
             var detail = Loc.Get("ImportFailed") + " · " + zipPath;
             if (!string.IsNullOrEmpty(preimportCopy))
                 detail += "\n" + Loc.F("Shell.BackupPreimportKeptFmt", preimportCopy);
-            // 回滚不完整：把隔离目录位置与滞留清单告诉用户（原文件还在那里，不要删）
             if (ex is ImportRollbackIncompleteException incomplete)
                 detail += "\n" + Loc.F("Backup.RollbackIncompleteFmt", incomplete.QuarantineRoot,
                     string.Join("\n", incomplete.Stranded.Select(s => s.Original)));
