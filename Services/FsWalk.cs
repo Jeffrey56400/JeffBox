@@ -63,8 +63,36 @@ internal static class FsWalk
     internal static IEnumerable<string> EnumerateFiles(string root, FsWalkOptions? options = null, Func<string, bool>? descendInto = null) =>
         Walk(root, options ?? FsWalkOptions.Default, descendInto, dirsOnly: false);
 
+    /// <summary>
+    /// 入口根目录或已存在条目的链接判定：
+    /// 若条目确实存在（或为悬空符号链接/junction，GetAttributes 仍返回 ReparsePoint）且 LinkTarget 非 null 则返回 true；
+    /// 若目录本身不存在或无权限读取属性，返回 false 交给后续枚举按 IgnoreInaccessible 策略抛错或跳过。
+    /// </summary>
+    internal static bool IsExistingLink(string fullPath)
+    {
+        if (IsLinkOverride?.Invoke(fullPath) is { } forced) return forced;
+        try
+        {
+            var attrs = File.GetAttributes(fullPath);
+            if ((attrs & FileAttributes.ReparsePoint) == 0) return false;
+            return (attrs & FileAttributes.Directory) != 0
+                ? new DirectoryInfo(fullPath).LinkTarget != null
+                : new FileInfo(fullPath).LinkTarget != null;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
     static IEnumerable<string> Walk(string root, FsWalkOptions options, Func<string, bool>? descendInto, bool dirsOnly)
     {
+        if (IsExistingLink(root)) yield break;
+
         var stack = new Stack<string>();
         stack.Push(root);
         while (stack.Count > 0)
@@ -79,7 +107,7 @@ internal static class FsWalk
                 subs = subDirs.ToArray(); // 在 try 内物化：注入的枚举在这里抛出，不可访问的子目录不会被静默略过
                 files = dirsOnly ? [] : Directory.GetFiles(dir);
             }
-            catch (Exception ex) when (options.IgnoreInaccessible && ex is UnauthorizedAccessException)
+            catch (Exception ex) when (options.IgnoreInaccessible && (ex is UnauthorizedAccessException or DirectoryNotFoundException))
             {
                 continue;
             }

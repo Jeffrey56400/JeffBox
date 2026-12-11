@@ -103,8 +103,13 @@ public static class MdClipboard
                 var assetsDir = GetAssetsDir(docFilePath, draftAssetsDir);
                 var (rel, blank) = SaveBitmapToAssets(assetsDir, bmp);
                 blankDetected = blank;
-                if (rel != null) relativePaths.Add(rel);
-                return true;
+                if (rel != null)
+                {
+                    relativePaths.Add(rel);
+                    return true;
+                }
+                // 空白截图由调用方弹提示并取消默认粘贴；写盘/编码异常（rel==null && !blank）则不吞粘贴也不误报空白图
+                return blank;
             }
             // 剪贴板声称有图片但取不到位图：放行默认粘贴，避免取消粘贴后无任何内容插入
             return false;
@@ -120,18 +125,36 @@ public static class MdClipboard
         var docDir = Path.GetDirectoryName(savedDocPath);
         if (string.IsNullOrEmpty(docDir)) return;
 
-        var targetAssets = Path.Combine(docDir, "assets");
-        foreach (var src in Directory.GetFiles(draftAssetsDir))
+        string[] files;
+        try
         {
-            var name = Path.GetFileName(src);
-            if (!markdownText.Contains("assets/" + name, StringComparison.OrdinalIgnoreCase) &&
-                !markdownText.Contains("assets\\" + name, StringComparison.OrdinalIgnoreCase))
-                continue;
+            files = Directory.GetFiles(draftAssetsDir);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdMigrateDraftAssetsEnum", $"Failed to enumerate {draftAssetsDir}", ex);
+            return;
+        }
 
-            Directory.CreateDirectory(targetAssets);
-            var dst = Path.Combine(targetAssets, name);
-            if (!File.Exists(dst))
-                File.Copy(src, dst, overwrite: false);
+        var targetAssets = Path.Combine(docDir, "assets");
+        foreach (var src in files)
+        {
+            try
+            {
+                var name = Path.GetFileName(src);
+                if (!markdownText.Contains("assets/" + name, StringComparison.OrdinalIgnoreCase) &&
+                    !markdownText.Contains("assets\\" + name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Directory.CreateDirectory(targetAssets);
+                var dst = Path.Combine(targetAssets, name);
+                if (!File.Exists(dst))
+                    File.Copy(src, dst, overwrite: false);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MdMigrateDraftAsset", $"Failed to migrate draft asset {src}", ex);
+            }
         }
     }
 
@@ -227,11 +250,6 @@ public static class MdClipboard
                 final = rtb;
             }
 
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(final));
-            using var ms = new MemoryStream();
-            enc.Save(ms);
-
             var check = new FormatConvertedBitmap(final, PixelFormats.Bgra32, null, 0);
             var checkBuf = new byte[w * h * 4];
             check.CopyPixels(checkBuf, w * 4, 0);
@@ -243,12 +261,21 @@ public static class MdClipboard
                 if (!transparent && !white) { blank = false; break; }
             }
 
-            return (SaveBytesToAssets(assetsDir, ms.ToArray(), ".png"), blank);
+            // 全白/全透明空白图绝不落盘产生孤儿 PNG
+            if (blank)
+                return (null, true);
+
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(final));
+            using var ms = new MemoryStream();
+            enc.Save(ms);
+
+            return (SaveBytesToAssets(assetsDir, ms.ToArray(), ".png"), false);
         }
         catch (Exception ex)
         {
             AppLog.Error("MdSaveClipboardBitmap", ex, assetsDir);
-            return (null, true);
+            return (null, false);
         }
     }
 }

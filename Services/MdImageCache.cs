@@ -20,17 +20,29 @@ public static class MdImageCache
     }
 
     const int MaxEntries = 64;
+    const int MaxNegativeEntries = 128;
+    const long NegativeTtlMs = 15_000;
     const long MaxTotalBytes = 48L * 1024 * 1024;
+    public const long MaxSingleImageBytes = 32L * 1024 * 1024;
     public const int DefaultDecodeWidth = 520;
 
     static readonly object Gate = new();
     static readonly Dictionary<CacheKey, LinkedListNode<Entry>> Map = new();
     static readonly LinkedList<Entry> Lru = new();
+    static readonly Dictionary<CacheKey, long> NegativeUntil = new();
     static long _totalBytes;
+
+    static bool IsUncPath(string path)
+    {
+        var s = path.AsSpan().TrimStart();
+        if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith(@"\\?\", StringComparison.Ordinal) || s.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        return s.StartsWith(@"\\", StringComparison.Ordinal) || s.StartsWith("//", StringComparison.Ordinal);
+    }
 
     public static BitmapSource? GetOrLoad(string filePath, int maxDecodeWidth = DefaultDecodeWidth)
     {
-        if (string.IsNullOrWhiteSpace(filePath)) return null;
+        if (string.IsNullOrWhiteSpace(filePath) || IsUncPath(filePath)) return null;
 
         string fullPath;
         long writeTicks;
@@ -38,8 +50,9 @@ public static class MdImageCache
         try
         {
             fullPath = Path.GetFullPath(filePath);
+            if (IsUncPath(fullPath)) return null;
             var info = new FileInfo(fullPath);
-            if (!info.Exists || info.Length <= 0) return null;
+            if (!info.Exists || info.Length <= 0 || info.Length > MaxSingleImageBytes) return null;
             writeTicks = info.LastWriteTimeUtc.Ticks;
             fileLen = info.Length;
         }
@@ -58,17 +71,26 @@ public static class MdImageCache
                 Lru.AddFirst(existing);
                 return existing.Value.Bitmap;
             }
+            if (NegativeUntil.TryGetValue(key, out var expireTick))
+            {
+                if (Environment.TickCount64 < expireTick)
+                    return null;
+                NegativeUntil.Remove(key);
+            }
         }
 
         BitmapSource? decoded;
         try
         {
-            var bytes = File.ReadAllBytes(fullPath);
-            using var ms = new MemoryStream(bytes, writable: false);
+            using var fs = new FileStream(
+                fullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
             int pixelWidth = 0;
             try
             {
-                var dec = BitmapDecoder.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
                 if (dec.Frames.Count > 0)
                     pixelWidth = dec.Frames[0].PixelWidth;
             }
@@ -77,13 +99,13 @@ public static class MdImageCache
                 // 部分格式 DelayCreation 探测不到尺寸时回退直接设 DecodePixelWidth
             }
 
-            ms.Position = 0;
+            fs.Position = 0;
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             if (maxDecodeWidth > 0 && (pixelWidth == 0 || pixelWidth > maxDecodeWidth))
                 bmp.DecodePixelWidth = maxDecodeWidth;
-            bmp.StreamSource = ms;
+            bmp.StreamSource = fs;
             bmp.EndInit();
             bmp.Freeze();
             decoded = bmp;
@@ -91,6 +113,12 @@ public static class MdImageCache
         catch (Exception ex)
         {
             AppLog.Error("MdImageCacheDecode", ex, fullPath);
+            lock (Gate)
+            {
+                if (NegativeUntil.Count >= MaxNegativeEntries)
+                    NegativeUntil.Clear();
+                NegativeUntil[key] = Environment.TickCount64 + NegativeTtlMs;
+            }
             return null;
         }
 
@@ -131,12 +159,18 @@ public static class MdImageCache
         get { lock (Gate) return Map.Count; }
     }
 
+    internal static int NegativeCachedCount
+    {
+        get { lock (Gate) return NegativeUntil.Count; }
+    }
+
     public static void Clear()
     {
         lock (Gate)
         {
             Map.Clear();
             Lru.Clear();
+            NegativeUntil.Clear();
             _totalBytes = 0;
         }
     }

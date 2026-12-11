@@ -34,11 +34,11 @@ public static partial class MdExport
 
     // 行内语法统一口径（与 MarkdownLite.InlineToken 保持一致）：单星斜体按侧翼规则收紧——
     // 开标记之后、闭标记之前不能是空白（CommonMark 侧翼），"a * b * c" 不再误判为斜体；
-    // $…$ 行内公式同理要求内容两端非空白；== 高亮保持现状（内容两侧允许空白）
-    [GeneratedRegex(@"(==[^=\n]+==)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\([^)\n]+\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
+    // $…$ 行内公式同理要求内容两端非空白；== 高亮保持现状（内容两侧允许空白）；支持多反引号行内代码与单层平衡括号链接
+    [GeneratedRegex(@"(==[^=\n]+==)|(```[^`\n]+```|``[^`\n]+``|`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(~~[^~\n]+~~)|(\[(?:[^\[\]\n]|\[[^\[\]\n]*\])+\]\((?:<[^>\r\n]+>(?:[ \t]+[""'][^""'\r\n]*[""'])?|(?:[^()\r\n]|\([^()\r\n]*\))+)\))|(\[\^[^\]\n]+\])|(\$[^\s$](?:[^$\n]*[^\s$])?\$)")]
     private static partial Regex InlineToken();
 
-    [GeneratedRegex(@"^\[([^\]]+)\]\(([^)]+)\)$")]
+    [GeneratedRegex(@"^\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\((<[^>\r\n]+>(?:[ \t]+[""'][^""'\r\n]*[""'])?|(?:[^()\r\n]|\([^()\r\n]*\))+)\)$")]
     private static partial Regex LinkToken();
 
     // 导出/打印只内嵌图片扩展名白名单内的文件，且单文件不超过上限；超限或类型不符降级为「未内嵌」占位（与文件缺失区分）。
@@ -103,7 +103,7 @@ public static partial class MdExport
                     break;
                 case MdBlockKind.Heading:
                 {
-                    var lvl = Math.Clamp(b.IntParam, 1, 4);
+                    var lvl = Math.Clamp(b.IntParam, 1, 6);
                     sb.Append($"<h{lvl}>").Append(RenderHtmlInlines(b.Text)).AppendLine($"</h{lvl}>");
                     break;
                 }
@@ -124,7 +124,8 @@ public static partial class MdExport
                 {
                     var chk = b.IntParam != 0 ? "checked" : "";
                     var doneCls = b.IntParam != 0 ? " task-done" : "";
-                    sb.Append($"<div class=\"task-item{doneCls}\"><span class=\"task-box {chk}\">")
+                    var padStyle = b.Depth > 0 ? $" style=\"padding-left:{b.Depth * 16}px\"" : "";
+                    sb.Append($"<div class=\"task-item{doneCls}\"{padStyle}><span class=\"task-box {chk}\">")
                       .Append(b.IntParam != 0 ? "✓" : "")
                       .Append("</span><span>").Append(RenderHtmlInlines(b.Text)).AppendLine("</span></div>");
                     break;
@@ -168,9 +169,59 @@ public static partial class MdExport
         return sb.ToString();
     }
 
+    /// <summary>
+    /// 导出/打印图片目标归一化求值：依次尝试原始串、剥离 &lt;...&gt; 与标题后的路径、URL 解码（保留字面 '#'）、
+    /// 以及剥离 ?query/#fragment 后的原串与 URL 解码路径，确保含 %20、括号、标题或 C# 文件名的图片正常内嵌。
+    /// </summary>
+    internal static string? ResolveExportImage(string rawPath, Func<string, string?> imageResolver)
+    {
+        string? firstNonNull = null;
+        foreach (var cand in EnumerateImageTargetCandidates(rawPath))
+        {
+            var r = imageResolver(cand);
+            if (r == null) continue;
+            firstNonNull ??= r;
+            if (File.Exists(r)) return r;
+        }
+        return firstNonNull;
+    }
+
+    internal static IEnumerable<string> EnumerateImageTargetCandidates(string rawPath)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(rawPath) && seen.Add(rawPath))
+            yield return rawPath;
+
+        var core = MdAssetCleaner.StripAngleAndTitle(rawPath);
+        if (core.Length == 0) yield break;
+        if (seen.Add(core)) yield return core;
+
+        var unescapedCore = MdAssetCleaner.UnescapePercentSafe(core);
+        if (seen.Add(unescapedCore)) yield return unescapedCore;
+
+        var stripped = MdAssetCleaner.StripQueryAndFragment(core, useLastHash: false);
+        if (stripped.Length > 0)
+        {
+            if (seen.Add(stripped)) yield return stripped;
+            var unescapedStripped = MdAssetCleaner.UnescapePercentSafe(stripped);
+            if (seen.Add(unescapedStripped)) yield return unescapedStripped;
+        }
+
+        if (core.IndexOf('#') != core.LastIndexOf('#'))
+        {
+            var strippedLast = MdAssetCleaner.StripQueryAndFragment(core, useLastHash: true);
+            if (strippedLast.Length > 0)
+            {
+                if (seen.Add(strippedLast)) yield return strippedLast;
+                var unescapedLast = MdAssetCleaner.UnescapePercentSafe(strippedLast);
+                if (seen.Add(unescapedLast)) yield return unescapedLast;
+            }
+        }
+    }
+
     static void AppendHtmlImage(StringBuilder sb, string alt, string rawPath, Func<string, string?> imageResolver)
     {
-        var resolved = imageResolver(rawPath);
+        var resolved = ResolveExportImage(rawPath, imageResolver);
         var exists = resolved != null && File.Exists(resolved);
         if (exists && resolved != null && IsEmbeddableImageFile(resolved))
         {
@@ -217,7 +268,10 @@ public static partial class MdExport
                 sb.Append(WebUtility.HtmlEncode(text[pos..m.Index]));
             var tok = m.Value;
             if (tok.StartsWith('`'))
-                sb.Append("<code>").Append(WebUtility.HtmlEncode(tok[1..^1])).Append("</code>");
+            {
+                int ticks = CountLeadingTicks(tok);
+                sb.Append("<code>").Append(WebUtility.HtmlEncode(tok[ticks..^ticks])).Append("</code>");
+            }
             else if (tok.StartsWith("**"))
                 sb.Append("<strong>").Append(WebUtility.HtmlEncode(tok[2..^2])).Append("</strong>");
             else if (tok.StartsWith('*'))
@@ -233,9 +287,10 @@ public static partial class MdExport
             else
             {
                 var inner = LinkToken().Match(tok);
-                if (inner.Success && IsSafeHtmlHref(inner.Groups[2].Value))
+                var linkHref = inner.Success ? MdAssetCleaner.StripAngleAndTitle(inner.Groups[2].Value) : "";
+                if (inner.Success && IsSafeHtmlHref(linkHref))
                 {
-                    sb.Append("<a href=\"").Append(WebUtility.HtmlEncode(inner.Groups[2].Value))
+                    sb.Append("<a href=\"").Append(WebUtility.HtmlEncode(linkHref))
                       .Append("\" target=\"_blank\" rel=\"noopener noreferrer\">")
                       .Append(WebUtility.HtmlEncode(inner.Groups[1].Value)).Append("</a>");
                 }
@@ -251,10 +306,18 @@ public static partial class MdExport
         return sb.ToString();
     }
 
+    static int CountLeadingTicks(string tok)
+    {
+        int n = 0;
+        while (n < tok.Length / 2 && tok[n] == '`') n++;
+        return Math.Max(1, n);
+    }
+
     static bool IsSafeHtmlHref(string raw)
     {
         try
         {
+            if (string.IsNullOrEmpty(raw)) return false;
             if (raw.StartsWith('#')) return true;
             // 解析前先拒绝含控制字符（< 0x20，含 tab/CR/LF）的目标：
             // 浏览器解析 href 前会剥离这些字符，"java\tscript:" 之类可借此还原成危险协议绕过白名单
@@ -295,8 +358,8 @@ public static partial class MdExport
                 background: {{card}}; border: 1px solid {{line}};
                 border-radius: 14px; padding: 32px 38px;
             }
-            h1, h2, h3, h4 { color: {{textMain}}; margin: 16px 0 8px; font-weight: 600; }
-            h1 { font-size: 22px; } h2 { font-size: 18px; } h3 { font-size: 15.5px; } h4 { font-size: 14px; }
+            h1, h2, h3, h4, h5, h6 { color: {{textMain}}; margin: 16px 0 8px; font-weight: 600; }
+            h1 { font-size: 22px; } h2 { font-size: 18px; } h3 { font-size: 15.5px; } h4 { font-size: 14px; } h5 { font-size: 13px; } h6 { font-size: 12.5px; }
             p { margin: 5px 0; }
             .spacer { height: 8px; }
             .faint { color: {{textFaint}}; font-size: 12.5px; }
@@ -397,7 +460,7 @@ public static partial class MdExport
                 {
                     var p = new Paragraph
                     {
-                        FontSize = b.IntParam switch { 4 => 13, 3 => 14.5, 2 => 16.5, _ => 19.5 },
+                        FontSize = b.IntParam switch { 6 => 11.5, 5 => 12.2, 4 => 13, 3 => 14.5, 2 => 16.5, _ => 19.5 },
                         FontWeight = FontWeights.SemiBold,
                         Foreground = fgMain,
                         KeepWithNext = true,
@@ -465,7 +528,7 @@ public static partial class MdExport
                 case MdBlockKind.Task:
                 {
                     var done = b.IntParam != 0;
-                    var p = new Paragraph { Margin = new Thickness(2, 2, 0, 2) };
+                    var p = new Paragraph { Margin = new Thickness(2 + b.Depth * 16, 2, 0, 2) };
                     p.Inlines.Add(new Run(done ? "☑ " : "☐ ") { Foreground = done ? fgAccent : fgSub });
                     var span = new Span();
                     FillFlowInlines(span.Inlines, b.Text, fgAccent, bgSurface, bgHighlight);
@@ -529,7 +592,7 @@ public static partial class MdExport
                 }
                 case MdBlockKind.Image:
                 {
-                    var resolved = imageResolver(b.Text);
+                    var resolved = ResolveExportImage(b.Text, imageResolver);
                     var exists = resolved != null && File.Exists(resolved);
                     if (exists && resolved != null && IsEmbeddableImageFile(resolved))
                     {
@@ -600,7 +663,10 @@ public static partial class MdExport
             if (m.Index > pos) inlines.Add(new Run(text[pos..m.Index]));
             var tok = m.Value;
             if (tok.StartsWith('`'))
-                inlines.Add(new Run(tok[1..^1]) { FontFamily = MonoFont, Background = codeBg });
+            {
+                int ticks = CountLeadingTicks(tok);
+                inlines.Add(new Run(tok[ticks..^ticks]) { FontFamily = MonoFont, Background = codeBg });
+            }
             else if (tok.StartsWith("**"))
                 inlines.Add(new Bold(new Run(tok[2..^2])));
             else if (tok.StartsWith('*'))
@@ -616,7 +682,8 @@ public static partial class MdExport
             else
             {
                 var inner = LinkToken().Match(tok);
-                if (inner.Success && IsSafeHtmlHref(inner.Groups[2].Value))
+                var linkHref = inner.Success ? MdAssetCleaner.StripAngleAndTitle(inner.Groups[2].Value) : "";
+                if (inner.Success && IsSafeHtmlHref(linkHref))
                     inlines.Add(new Run(inner.Groups[1].Value) { Foreground = accent, TextDecorations = TextDecorations.Underline });
                 else
                     inlines.Add(new Run(tok));
@@ -647,6 +714,7 @@ public static partial class MdExport
             var outRoot = Path.GetFullPath(outputDir).TrimEnd('\\', '/');
             int ok = 0;
             int fail = 0;
+            var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // 流式枚举边导出：每个文件检查一次取消令牌，不再先 ToList 全量物化
             // （否则环状目录或超大目录会让枚举永不返回且完全无法取消）
             foreach (var file in EnumerateMarkdownFiles(srcRoot, outRoot))
@@ -658,18 +726,41 @@ public static partial class MdExport
                     var docDir = Path.GetDirectoryName(file) ?? srcRoot;
                     string? Resolver(string name)
                     {
-                        try
+                        foreach (var cand in EnumerateImageTargetCandidates(name))
                         {
-                            if (Path.IsPathRooted(name)) return File.Exists(name) ? name : null;
-                            var p = Path.GetFullPath(Path.Combine(docDir, name));
-                            return File.Exists(p) ? p : null;
+                            try
+                            {
+                                if (Path.IsPathRooted(cand))
+                                {
+                                    if (File.Exists(cand)) return cand;
+                                    continue;
+                                }
+                                var p = Path.GetFullPath(Path.Combine(docDir, cand.Replace('/', Path.DirectorySeparatorChar)));
+                                if (File.Exists(p)) return p;
+                            }
+                            catch { }
                         }
-                        catch { return null; }
+                        return null;
                     }
 
                     var rel = Path.GetRelativePath(srcRoot, file);
                     var relHtml = Path.ChangeExtension(rel, ".html");
-                    var dst = Path.Combine(outRoot, relHtml);
+                    var dst = Path.GetFullPath(Path.Combine(outRoot, relHtml));
+                    if (!usedTargets.Add(dst))
+                    {
+                        // 同目录下存在 note.md 与 note.markdown 等同名不同扩展名文档时自动消歧，避免静默互相覆盖
+                        var dstDir = Path.GetDirectoryName(dst) ?? outRoot;
+                        var stem = Path.GetFileNameWithoutExtension(dst);
+                        var extTag = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
+                        var candidate = Path.Combine(dstDir, $"{stem}-{extTag}.html");
+                        int suffix = 2;
+                        while (!usedTargets.Add(candidate))
+                        {
+                            candidate = Path.Combine(dstDir, $"{stem}-{extTag}-{suffix}.html");
+                            suffix++;
+                        }
+                        dst = candidate;
+                    }
                     var html = ToHtml(md, Resolver, Path.GetFileNameWithoutExtension(file), darkTheme);
                     MdFileIo.WriteSmart(dst, html, MdFileIo.Utf8NoBom);
                     ok++;
@@ -686,6 +777,9 @@ public static partial class MdExport
 
     static IEnumerable<string> EnumerateMarkdownFiles(string root, string excludeDir)
     {
+        if (FsWalk.IsExistingLink(root))
+            yield break;
+
         var stack = new Stack<string>();
         stack.Push(root);
         while (stack.Count > 0)
@@ -714,17 +808,25 @@ public static partial class MdExport
                 stack.Push(sub);
             }
 
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(dir); }
+            List<string> mdFiles;
+            try
+            {
+                mdFiles = Directory.EnumerateFiles(dir)
+                    .Where(f =>
+                    {
+                        var ext = Path.GetExtension(f);
+                        return ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
+                               ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .OrderBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(f => Path.GetExtension(f).Length)
+                    .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
             catch { continue; }
 
-            foreach (var f in files)
-            {
-                var ext = Path.GetExtension(f);
-                if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase))
-                    yield return f;
-            }
+            foreach (var f in mdFiles)
+                yield return f;
         }
     }
 }
