@@ -108,6 +108,17 @@ public class AppSettings
     /// <summary>硬件监控采样刷新间隔（毫秒，500..10000）</summary>
     public int HwMonitorIntervalMs { get; set; } = 1500;
 
+    /// <summary>硬件监控悬浮窗字体大小（9..22pt，默认 12）</summary>
+    public double HwMonitorFontSize { get; set; } = 12.0;
+
+    /// <summary>硬件监控悬浮窗各指标显示开关（至少保留 1 项可见）</summary>
+    public bool HwMonitorShowCpu { get; set; } = true;
+    public bool HwMonitorShowGpu { get; set; } = true;
+    public bool HwMonitorShowRam { get; set; } = true;
+    public bool HwMonitorShowVram { get; set; } = true;
+    public bool HwMonitorShowNet { get; set; } = true;
+    public bool HwMonitorShowDisk { get; set; } = true;
+
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
 
@@ -293,7 +304,17 @@ public class AppSettings
             ? "vertical"
             : "horizontal";
         s.HwMonitorIntervalMs = Math.Clamp(s.HwMonitorIntervalMs, 500, 10000);
+        s.HwMonitorFontSize = double.IsFinite(s.HwMonitorFontSize) && s.HwMonitorFontSize > 0
+            ? Math.Clamp(Math.Round(s.HwMonitorFontSize), 9.0, 22.0)
+            : 12.0;
+        if (!s.HwMonitorShowCpu && !s.HwMonitorShowGpu && !s.HwMonitorShowRam &&
+            !s.HwMonitorShowVram && !s.HwMonitorShowNet && !s.HwMonitorShowDisk)
+        {
+            s.HwMonitorShowCpu = true;
+        }
     }
+
+    internal void Normalize() => Normalize(this);
 
     public void Save()
     {
