@@ -1,11 +1,14 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using TodoApp.Services;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace TodoApp;
 
@@ -101,6 +104,7 @@ public partial class MainWindow
         HkTodo.RefreshLocale();
         HkMd.RefreshLocale();
         HkLaunch.RefreshLocale();
+        ApplyHwMonitorLanguage();
         BackupLabelTb.Text = Loc.Get("BackupLabel");
         BackupExportBtn.Content = Loc.Get("BackupExport");
         BackupImportBtn.Content = Loc.Get("BackupImport");
@@ -159,6 +163,8 @@ public partial class MainWindow
         SyncLaunchHide();
         SyncMdAssoc();
         SyncHotkeyChecks();
+        RefreshHwMonitorScreenList();
+        SyncHwMonitorSettingsUi();
         RemoveIntegrationBtn.IsEnabled = !AppPaths.IsSandbox;
 
         SettingsOverlay.Visibility = Visibility.Visible;
@@ -459,5 +465,242 @@ public partial class MainWindow
         if (cur.HideAfterLaunch == on) return;
         cur.HideAfterLaunch = on;
         cur.Save();
+    }
+
+    // ---------- 硬件监控悬浮窗设置 ----------
+
+    const int HwOffsetNudgeStep = 8;
+
+    void ApplyHwMonitorLanguage()
+    {
+        if (HwMonitorLabelTb == null) return;
+        HwMonitorLabelTb.Text = Loc.Get("Shell.HwMonitorSection");
+        HwMonitorToggleTb.Text = Loc.Get("Shell.HwMonitorToggle");
+        AutomationProperties.SetName(SetHwMonitorCheck, Loc.Get("Shell.HwMonitorSection"));
+        HkHwMonitor.RefreshLocale();
+
+        HwMonitorScreenLabelTb.Text = Loc.Get("Shell.HwMonitorScreenLabel");
+        AutomationProperties.SetName(SetHwMonitorScreenCombo, Loc.Get("Shell.HwMonitorScreenLabel"));
+        RefreshHwMonitorScreenList();
+
+        HwMonitorAnchorLabelTb.Text = Loc.Get("Shell.HwMonitorAnchorLabel");
+        SetHwAnchorTopLeft.Content = Loc.Get("Shell.HwMonitorAnchorTopLeft");
+        SetHwAnchorTopCenter.Content = Loc.Get("Shell.HwMonitorAnchorTopCenter");
+        SetHwAnchorTopRight.Content = Loc.Get("Shell.HwMonitorAnchorTopRight");
+        SetHwAnchorBottomLeft.Content = Loc.Get("Shell.HwMonitorAnchorBottomLeft");
+        SetHwAnchorBottomCenter.Content = Loc.Get("Shell.HwMonitorAnchorBottomCenter");
+        SetHwAnchorBottomRight.Content = Loc.Get("Shell.HwMonitorAnchorBottomRight");
+        SetHwAnchorCustom.Content = Loc.Get("Shell.HwMonitorAnchorCustom");
+
+        HwMonitorOffsetLabelTb.Text = Loc.Get("Shell.HwMonitorOffsetLabel");
+        HwMonitorOffsetXLabelTb.Text = Loc.Get("Shell.HwMonitorOffsetX");
+        HwMonitorOffsetYLabelTb.Text = Loc.Get("Shell.HwMonitorOffsetY");
+        SetHwOffsetXDecBtn.ToolTip = Loc.Get("Shell.HwMonitorOffsetDecXTip");
+        SetHwOffsetXIncBtn.ToolTip = Loc.Get("Shell.HwMonitorOffsetIncXTip");
+        SetHwOffsetYDecBtn.ToolTip = Loc.Get("Shell.HwMonitorOffsetDecYTip");
+        SetHwOffsetYIncBtn.ToolTip = Loc.Get("Shell.HwMonitorOffsetIncYTip");
+        AutomationProperties.SetName(SetHwOffsetXDecBtn, Loc.Get("Shell.HwMonitorOffsetDecXTip"));
+        AutomationProperties.SetName(SetHwOffsetXIncBtn, Loc.Get("Shell.HwMonitorOffsetIncXTip"));
+        AutomationProperties.SetName(SetHwOffsetYDecBtn, Loc.Get("Shell.HwMonitorOffsetDecYTip"));
+        AutomationProperties.SetName(SetHwOffsetYIncBtn, Loc.Get("Shell.HwMonitorOffsetIncYTip"));
+        AutomationProperties.SetName(SetHwOffsetXBox, Loc.Get("Shell.HwMonitorOffsetX"));
+        AutomationProperties.SetName(SetHwOffsetYBox, Loc.Get("Shell.HwMonitorOffsetY"));
+
+        HwMonitorOpacityLabelTb.Text = Loc.Get("Shell.HwMonitorOpacityLabel");
+        AutomationProperties.SetName(SetHwOpacitySlider, Loc.Get("Shell.HwMonitorOpacityLabel"));
+
+        HwMonitorLayoutLabelTb.Text = Loc.Get("Shell.HwMonitorLayoutLabel");
+        SetHwLayoutHoriz.Content = Loc.Get("Shell.HwMonitorLayoutHoriz");
+        SetHwLayoutVert.Content = Loc.Get("Shell.HwMonitorLayoutVert");
+
+        HwMonitorIntervalLabelTb.Text = Loc.Get("Shell.HwMonitorIntervalLabel");
+        SetHwInterval1000.Content = Loc.Get("Shell.HwMonitorInterval1s");
+        SetHwInterval1500.Content = Loc.Get("Shell.HwMonitorInterval1500ms");
+        SetHwInterval2000.Content = Loc.Get("Shell.HwMonitorInterval2s");
+        SetHwInterval3000.Content = Loc.Get("Shell.HwMonitorInterval3s");
+
+        SyncHwMonitorSettingsUi();
+    }
+
+    internal void SyncHwMonitorSettingsUi()
+    {
+        if (SetHwMonitorCheck == null) return;
+        _hwUiSyncing = true;
+        try
+        {
+            SetHwMonitorCheck.IsChecked = _settings.HwMonitorEnabled;
+            SelectHwMonitorScreenByDevice(_settings.HwMonitorDevice);
+
+            var anchor = _settings.HwMonitorAnchor;
+            bool isTopLeft = string.Equals(anchor, "top-left", StringComparison.OrdinalIgnoreCase);
+            bool isTopCenter = string.Equals(anchor, "top-center", StringComparison.OrdinalIgnoreCase);
+            bool isBottomLeft = string.Equals(anchor, "bottom-left", StringComparison.OrdinalIgnoreCase);
+            bool isBottomCenter = string.Equals(anchor, "bottom-center", StringComparison.OrdinalIgnoreCase);
+            bool isBottomRight = string.Equals(anchor, "bottom-right", StringComparison.OrdinalIgnoreCase);
+            bool isCustom = string.Equals(anchor, "custom", StringComparison.OrdinalIgnoreCase);
+            bool isTopRight = !(isTopLeft || isTopCenter || isBottomLeft || isBottomCenter || isBottomRight || isCustom);
+
+            SetHwAnchorTopLeft.IsChecked = isTopLeft;
+            SetHwAnchorTopCenter.IsChecked = isTopCenter;
+            SetHwAnchorTopRight.IsChecked = isTopRight;
+            SetHwAnchorBottomLeft.IsChecked = isBottomLeft;
+            SetHwAnchorBottomCenter.IsChecked = isBottomCenter;
+            SetHwAnchorBottomRight.IsChecked = isBottomRight;
+            SetHwAnchorCustom.IsChecked = isCustom;
+
+            SetHwOffsetXBox.Text = _settings.HwMonitorOffsetX.ToString(CultureInfo.InvariantCulture);
+            SetHwOffsetYBox.Text = _settings.HwMonitorOffsetY.ToString(CultureInfo.InvariantCulture);
+
+            double safeOpacity = double.IsFinite(_settings.HwMonitorOpacity) ? _settings.HwMonitorOpacity : 0.72;
+            int pct = Math.Clamp((int)Math.Round(safeOpacity * 100.0), 0, 95);
+            SetHwOpacitySlider.Value = pct;
+            SetHwOpacityValueTb.Text = $"{pct}%";
+
+            bool isVert = string.Equals(_settings.HwMonitorLayout, "vertical", StringComparison.OrdinalIgnoreCase);
+            SetHwLayoutHoriz.IsChecked = !isVert;
+            SetHwLayoutVert.IsChecked = isVert;
+
+            int interval = _settings.HwMonitorIntervalMs;
+            SetHwInterval1000.IsChecked = interval == 1000;
+            SetHwInterval1500.IsChecked = interval == 1500;
+            SetHwInterval2000.IsChecked = interval == 2000;
+            SetHwInterval3000.IsChecked = interval == 3000;
+
+            RefreshHwMonitorSensorStatusText();
+        }
+        finally
+        {
+            _hwUiSyncing = false;
+        }
+    }
+
+    void SetHwMonitorCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_hwUiSyncing || SetHwMonitorCheck?.IsChecked == null) return;
+        SetHwMonitorEnabled(SetHwMonitorCheck.IsChecked == true);
+    }
+
+    void SetHwMonitorScreenCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_hwUiSyncing || SetHwMonitorScreenCombo?.SelectedItem is not ComboBoxItem item) return;
+        var device = item.Tag as string ?? "";
+        if (string.Equals(_settings.HwMonitorDevice, device, StringComparison.OrdinalIgnoreCase)) return;
+        _settings.HwMonitorDevice = device;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwAnchor_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_hwUiSyncing || sender is not RadioButton rb || rb.Tag is not string anchor) return;
+        if (string.Equals(_settings.HwMonitorAnchor, anchor, StringComparison.OrdinalIgnoreCase)) return;
+        _settings.HwMonitorAnchor = anchor;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwOffsetXBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_hwUiSyncing || SetHwOffsetXBox == null) return;
+        if (!int.TryParse(SetHwOffsetXBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
+            return;
+        int clamped = Math.Clamp(raw, -4000, 4000);
+        if (_settings.HwMonitorOffsetX == clamped) return;
+        _settings.HwMonitorOffsetX = clamped;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwOffsetYBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_hwUiSyncing || SetHwOffsetYBox == null) return;
+        if (!int.TryParse(SetHwOffsetYBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
+            return;
+        int clamped = Math.Clamp(raw, -4000, 4000);
+        if (_settings.HwMonitorOffsetY == clamped) return;
+        _settings.HwMonitorOffsetY = clamped;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwOffsetBox_LostFocus(object sender, RoutedEventArgs e) => NormalizeHwOffsetBoxes();
+
+    void SetHwOffsetBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            NormalizeHwOffsetBoxes();
+            e.Handled = true;
+        }
+    }
+
+    void NormalizeHwOffsetBoxes()
+    {
+        if (SetHwOffsetXBox == null || SetHwOffsetYBox == null) return;
+        _hwUiSyncing = true;
+        try
+        {
+            SetHwOffsetXBox.Text = _settings.HwMonitorOffsetX.ToString(CultureInfo.InvariantCulture);
+            SetHwOffsetYBox.Text = _settings.HwMonitorOffsetY.ToString(CultureInfo.InvariantCulture);
+        }
+        finally
+        {
+            _hwUiSyncing = false;
+        }
+    }
+
+    void SetHwOffsetXDecBtn_Click(object sender, RoutedEventArgs e) => NudgeHwOffset(-HwOffsetNudgeStep, 0);
+
+    void SetHwOffsetXIncBtn_Click(object sender, RoutedEventArgs e) => NudgeHwOffset(HwOffsetNudgeStep, 0);
+
+    void SetHwOffsetYDecBtn_Click(object sender, RoutedEventArgs e) => NudgeHwOffset(0, -HwOffsetNudgeStep);
+
+    void SetHwOffsetYIncBtn_Click(object sender, RoutedEventArgs e) => NudgeHwOffset(0, HwOffsetNudgeStep);
+
+    void NudgeHwOffset(int dx, int dy)
+    {
+        int nextX = Math.Clamp(_settings.HwMonitorOffsetX + dx, -4000, 4000);
+        int nextY = Math.Clamp(_settings.HwMonitorOffsetY + dy, -4000, 4000);
+        bool changed = nextX != _settings.HwMonitorOffsetX || nextY != _settings.HwMonitorOffsetY;
+        _settings.HwMonitorOffsetX = nextX;
+        _settings.HwMonitorOffsetY = nextY;
+        NormalizeHwOffsetBoxes();
+        if (!changed) return;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwOpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_hwUiSyncing || SetHwOpacitySlider == null || SetHwOpacityValueTb == null) return;
+        int pct = Math.Clamp((int)Math.Round(e.NewValue), 0, 95);
+        double opacity = pct / 100.0;
+        SetHwOpacityValueTb.Text = $"{pct}%";
+        if (Math.Abs(_settings.HwMonitorOpacity - opacity) < 0.0001) return;
+        _settings.HwMonitorOpacity = opacity;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwLayout_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_hwUiSyncing) return;
+        var layout = SetHwLayoutVert?.IsChecked == true ? "vertical" : "horizontal";
+        if (string.Equals(_settings.HwMonitorLayout, layout, StringComparison.OrdinalIgnoreCase)) return;
+        _settings.HwMonitorLayout = layout;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
+    }
+
+    void SetHwInterval_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_hwUiSyncing || sender is not RadioButton rb) return;
+        if (rb.Tag is not string raw || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            return;
+        int clamped = Math.Clamp(parsed, 500, 10000);
+        if (_settings.HwMonitorIntervalMs == clamped) return;
+        _settings.HwMonitorIntervalMs = clamped;
+        _settings.Save();
+        SyncHwMonitorFromSettings();
     }
 }

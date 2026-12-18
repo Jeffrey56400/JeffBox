@@ -687,6 +687,130 @@
             </Setter>
         </Style>
 
+        <!-- ============ 设置页子标签与硬件监控控件 ============ -->
+        <Style x:Key="SettingsSubLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+            <Setter Property="Margin" Value="2,8,0,4" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="HwSegButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="6,5" Margin="1,0">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.FontWeight="Medium" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line}" />
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+                                <Setter TargetName="Bd" Property="TextElement.FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HwNumericInput" TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            <Setter Property="BorderThickness" Value="1.2" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBody}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource Accent}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SlimSlider" TargetType="Slider">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="IsMoveToPointEnabled" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Background="Transparent">
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" CornerRadius="2,0,0,2"
+                                                        Background="{DynamicResource Accent}" VerticalAlignment="Center" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" CornerRadius="0,2,2,0"
+                                                        Background="{DynamicResource TrackOff}" VerticalAlignment="Center" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="14" Height="14" Focusable="False">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse x:Name="Knob" Width="14" Height="14"
+                                                         Fill="{DynamicResource Accent}"
+                                                         Stroke="{DynamicResource Card}" StrokeThickness="2" />
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource AccentHover}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource AccentPress}" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ============ 浮层内控件 ============ -->
         
 
@@ -1960,6 +2084,147 @@
                         <views:HotkeyBox x:Name="HkMd" Margin="0,8,0,0" />
                         <views:HotkeyBox x:Name="HkLaunch" Margin="0,8,0,0" />
                     </StackPanel>
+
+                    <TextBlock x:Name="HwMonitorLabelTb" Style="{StaticResource SettingsLabel}" Text="硬件监控悬浮窗" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox x:Name="SetHwMonitorCheck" Grid.Column="0"
+                                  Style="{StaticResource SwitchCheck}" VerticalAlignment="Center"
+                                  Checked="SetHwMonitorCheck_Changed" Unchecked="SetHwMonitorCheck_Changed" />
+                        <TextBlock x:Name="HwMonitorToggleTb" Grid.Column="2" Text="显示独立悬浮窗（置顶且鼠标穿透）"
+                                   FontSize="11.5" Foreground="{DynamicResource TextSub}"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </Grid>
+                    <views:HotkeyBox x:Name="HkHwMonitor" Margin="0,8,0,0" LabelKey="HotkeyHwMonitorLabel" />
+
+                    <TextBlock x:Name="HwMonitorScreenLabelTb" Style="{StaticResource SettingsSubLabel}" Text="目标显示器" />
+                    <ComboBox x:Name="SetHwMonitorScreenCombo" Style="{StaticResource FlatCombo}"
+                              HorizontalAlignment="Stretch" SelectionChanged="SetHwMonitorScreenCombo_SelectionChanged" />
+
+                    <TextBlock x:Name="HwMonitorAnchorLabelTb" Style="{StaticResource SettingsSubLabel}" Text="停靠位置" />
+                    <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"
+                            HorizontalAlignment="Stretch">
+                        <StackPanel>
+                            <UniformGrid Columns="3">
+                                <RadioButton x:Name="SetHwAnchorTopLeft" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="top-left" Content="左上" Checked="SetHwAnchor_Checked" />
+                                <RadioButton x:Name="SetHwAnchorTopCenter" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="top-center" Content="顶中" Checked="SetHwAnchor_Checked" />
+                                <RadioButton x:Name="SetHwAnchorTopRight" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="top-right" Content="右上" Checked="SetHwAnchor_Checked" />
+                            </UniformGrid>
+                            <UniformGrid Columns="3" Margin="0,2,0,0">
+                                <RadioButton x:Name="SetHwAnchorBottomLeft" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="bottom-left" Content="左下" Checked="SetHwAnchor_Checked" />
+                                <RadioButton x:Name="SetHwAnchorBottomCenter" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="bottom-center" Content="底中" Checked="SetHwAnchor_Checked" />
+                                <RadioButton x:Name="SetHwAnchorBottomRight" Style="{StaticResource HwSegButton}"
+                                             GroupName="setHwAnchor" Tag="bottom-right" Content="右下" Checked="SetHwAnchor_Checked" />
+                            </UniformGrid>
+                            <RadioButton x:Name="SetHwAnchorCustom" Style="{StaticResource HwSegButton}"
+                                         Margin="0,2,0,0" GroupName="setHwAnchor" Tag="custom" Content="自定义"
+                                         Checked="SetHwAnchor_Checked" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock x:Name="HwMonitorOffsetLabelTb" Style="{StaticResource SettingsSubLabel}" Text="坐标偏移 (px)" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="HwMonitorOffsetXLabelTb" Grid.Column="0" Text="X"
+                                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSub}"
+                                       VerticalAlignment="Center" Margin="2,0,6,0" />
+                            <Button x:Name="SetHwOffsetXDecBtn" Grid.Column="1" Style="{StaticResource ChipBtn}"
+                                    Content="−" Width="26" Height="28" Padding="0" FontSize="13"
+                                    Click="SetHwOffsetXDecBtn_Click" />
+                            <TextBox x:Name="SetHwOffsetXBox" Grid.Column="2" Style="{StaticResource HwNumericInput}"
+                                     Margin="4,0" TextChanged="SetHwOffsetXBox_TextChanged"
+                                     LostFocus="SetHwOffsetBox_LostFocus" KeyDown="SetHwOffsetBox_KeyDown" />
+                            <Button x:Name="SetHwOffsetXIncBtn" Grid.Column="3" Style="{StaticResource ChipBtn}"
+                                    Content="+" Width="26" Height="28" Padding="0" FontSize="13"
+                                    Click="SetHwOffsetXIncBtn_Click" />
+                        </Grid>
+                        <Grid Grid.Column="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="HwMonitorOffsetYLabelTb" Grid.Column="0" Text="Y"
+                                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSub}"
+                                       VerticalAlignment="Center" Margin="2,0,6,0" />
+                            <Button x:Name="SetHwOffsetYDecBtn" Grid.Column="1" Style="{StaticResource ChipBtn}"
+                                    Content="−" Width="26" Height="28" Padding="0" FontSize="13"
+                                    Click="SetHwOffsetYDecBtn_Click" />
+                            <TextBox x:Name="SetHwOffsetYBox" Grid.Column="2" Style="{StaticResource HwNumericInput}"
+                                     Margin="4,0" TextChanged="SetHwOffsetYBox_TextChanged"
+                                     LostFocus="SetHwOffsetBox_LostFocus" KeyDown="SetHwOffsetBox_KeyDown" />
+                            <Button x:Name="SetHwOffsetYIncBtn" Grid.Column="3" Style="{StaticResource ChipBtn}"
+                                    Content="+" Width="26" Height="28" Padding="0" FontSize="13"
+                                    Click="SetHwOffsetYIncBtn_Click" />
+                        </Grid>
+                    </Grid>
+
+                    <Grid Margin="2,8,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="HwMonitorOpacityLabelTb" Grid.Column="0" Text="背景透明度"
+                                   FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSub}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="SetHwOpacityValueTb" Grid.Column="1" Text="72%"
+                                   FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                    <Slider x:Name="SetHwOpacitySlider" Style="{StaticResource SlimSlider}"
+                            Minimum="0" Maximum="95" SmallChange="1" LargeChange="10"
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ValueChanged="SetHwOpacitySlider_ValueChanged" />
+
+                    <TextBlock x:Name="HwMonitorLayoutLabelTb" Style="{StaticResource SettingsSubLabel}" Text="布局样式" />
+                    <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"
+                            HorizontalAlignment="Left">
+                        <UniformGrid Columns="2">
+                            <RadioButton x:Name="SetHwLayoutHoriz" Style="{StaticResource SegButton}"
+                                         GroupName="setHwLayout" Content="横向条" Checked="SetHwLayout_Checked" />
+                            <RadioButton x:Name="SetHwLayoutVert" Style="{StaticResource SegButton}"
+                                         GroupName="setHwLayout" Content="竖向卡片" Checked="SetHwLayout_Checked" />
+                        </UniformGrid>
+                    </Border>
+
+                    <TextBlock x:Name="HwMonitorIntervalLabelTb" Style="{StaticResource SettingsSubLabel}" Text="刷新间隔" />
+                    <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"
+                            HorizontalAlignment="Stretch">
+                        <UniformGrid Columns="4">
+                            <RadioButton x:Name="SetHwInterval1000" Style="{StaticResource HwSegButton}"
+                                         GroupName="setHwInterval" Tag="1000" Content="1 秒" Checked="SetHwInterval_Checked" />
+                            <RadioButton x:Name="SetHwInterval1500" Style="{StaticResource HwSegButton}"
+                                         GroupName="setHwInterval" Tag="1500" Content="1.5 秒" Checked="SetHwInterval_Checked" />
+                            <RadioButton x:Name="SetHwInterval2000" Style="{StaticResource HwSegButton}"
+                                         GroupName="setHwInterval" Tag="2000" Content="2 秒" Checked="SetHwInterval_Checked" />
+                            <RadioButton x:Name="SetHwInterval3000" Style="{StaticResource HwSegButton}"
+                                         GroupName="setHwInterval" Tag="3000" Content="3 秒" Checked="SetHwInterval_Checked" />
+                        </UniformGrid>
+                    </Border>
+
+                    <TextBlock x:Name="SetHwSensorStatusText" FontSize="11" Margin="2,8,0,0" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFaint}" />
 
                     <TextBlock x:Name="MdAssocLabelTb" Style="{StaticResource SettingsLabel}" Text="MD 文件关联" />
                     <Grid>

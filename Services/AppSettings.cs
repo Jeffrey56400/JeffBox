@@ -20,6 +20,9 @@ public class AppSettings
     public string HotkeyMd { get; set; } = "";
     public string HotkeyLaunch { get; set; } = "";
 
+    /// <summary>独立硬件监控悬浮窗全局开关快捷键，空串表示停用</summary>
+    public string HotkeyHwMonitor { get; set; } = "";
+
     /// <summary>界面语言：zh / en</summary>
     public string Language { get; set; } = "zh";
 
@@ -80,6 +83,30 @@ public class AppSettings
 
     /// <summary>是否已展示过首次启动功能引导</summary>
     public bool FirstRunGuideShown { get; set; }
+
+    /// <summary>独立硬件监控悬浮窗开关</summary>
+    public bool HwMonitorEnabled { get; set; }
+
+    /// <summary>硬件监控悬浮窗目标显示器设备名（空串表示主显示器自动，或如 \\.\DISPLAY2）</summary>
+    public string HwMonitorDevice { get; set; } = "";
+
+    /// <summary>硬件监控悬浮窗停靠位置：top-left / top-center / top-right / bottom-left / bottom-center / bottom-right / custom</summary>
+    public string HwMonitorAnchor { get; set; } = "top-right";
+
+    /// <summary>硬件监控悬浮窗 X 轴像素偏移（-4000..4000）</summary>
+    public int HwMonitorOffsetX { get; set; } = 16;
+
+    /// <summary>硬件监控悬浮窗 Y 轴像素偏移（-4000..4000）</summary>
+    public int HwMonitorOffsetY { get; set; } = 16;
+
+    /// <summary>硬件监控悬浮窗背景透明度（0.0..0.95）</summary>
+    public double HwMonitorOpacity { get; set; } = 0.72;
+
+    /// <summary>硬件监控悬浮窗布局样式：horizontal / vertical</summary>
+    public string HwMonitorLayout { get; set; } = "horizontal";
+
+    /// <summary>硬件监控采样刷新间隔（毫秒，500..10000）</summary>
+    public int HwMonitorIntervalMs { get; set; } = 1500;
 
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
@@ -220,12 +247,13 @@ public class AppSettings
             backup != null ? $"Corrupt settings.json backed up to {backup}" : $"Corrupt settings.json at {path}");
     }
 
-    static void Normalize(AppSettings s)
+    internal static void Normalize(AppSettings s)
     {
         s.Hotkey ??= "";
         s.HotkeyTodo ??= "";
         s.HotkeyMd ??= "";
         s.HotkeyLaunch ??= "";
+        s.HotkeyHwMonitor = string.IsNullOrWhiteSpace(s.HotkeyHwMonitor) ? "" : s.HotkeyHwMonitor.Trim();
         // Language/Theme 归一到合法常量：界面语言判断与设置页单选都用精确等值比较，
         // "zh-CN"/"en-US"/"Dark" 之类的手写值不归一会让两组单选全部落空
         s.Language = string.IsNullOrWhiteSpace(s.Language)
@@ -248,6 +276,23 @@ public class AppSettings
         s.TodoSort = string.IsNullOrWhiteSpace(s.TodoSort) ? "manual" : s.TodoSort;
         if (!double.IsFinite(s.MdSplitRatio)) s.MdSplitRatio = 0.5;
         s.MdSearchFolder ??= "";
+
+        s.HwMonitorDevice = string.IsNullOrWhiteSpace(s.HwMonitorDevice) ? "" : s.HwMonitorDevice.Trim();
+        var rawAnchor = s.HwMonitorAnchor?.Trim().ToLowerInvariant();
+        s.HwMonitorAnchor = rawAnchor is "top-left" or "top-center" or "top-right"
+            or "bottom-left" or "bottom-center" or "bottom-right" or "custom"
+            ? rawAnchor
+            : "top-right";
+        s.HwMonitorOffsetX = Math.Clamp(s.HwMonitorOffsetX, -4000, 4000);
+        s.HwMonitorOffsetY = Math.Clamp(s.HwMonitorOffsetY, -4000, 4000);
+        s.HwMonitorOpacity = double.IsFinite(s.HwMonitorOpacity)
+            ? Math.Clamp(s.HwMonitorOpacity, 0.0, 0.95)
+            : 0.72;
+        var rawLayout = s.HwMonitorLayout?.Trim();
+        s.HwMonitorLayout = string.Equals(rawLayout, "vertical", StringComparison.OrdinalIgnoreCase)
+            ? "vertical"
+            : "horizontal";
+        s.HwMonitorIntervalMs = Math.Clamp(s.HwMonitorIntervalMs, 500, 10000);
     }
 
     public void Save()

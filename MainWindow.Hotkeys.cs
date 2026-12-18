@@ -19,19 +19,20 @@ public partial class MainWindow
     IntPtr _hwnd;
     HwndSource? _hookSource;
 
-    // ---------- 全局快捷键：主热键 + 三工具直达，共四槽位 ----------
+    // ---------- 全局快捷键：主热键 + 三工具直达 + 硬件监控开关，共五槽位 ----------
 
-    enum HkSlot { Main = 0, Todo = 1, Md = 2, Launch = 3 }
+    internal enum HkSlot { Main = 0, Todo = 1, Md = 2, Launch = 3, HwMonitor = 4 }
 
-    static readonly int[] HkIds = { 0x3230, 0x3231, 0x3232, 0x3233 };
-    readonly bool[] _slotOk = new bool[4];
+    static readonly int[] HkIds = { 0x3230, 0x3231, 0x3232, 0x3233, 0x3234 };
+    readonly bool[] _slotOk = new bool[5];
 
-    string SlotText(HkSlot s) => s switch
+    internal string SlotText(HkSlot s) => s switch
     {
         HkSlot.Main => _settings.Hotkey,
         HkSlot.Todo => _settings.HotkeyTodo,
         HkSlot.Md => _settings.HotkeyMd,
         HkSlot.Launch => _settings.HotkeyLaunch,
+        HkSlot.HwMonitor => _settings.HotkeyHwMonitor,
         _ => "",
     };
 
@@ -43,15 +44,17 @@ public partial class MainWindow
             case HkSlot.Todo: _settings.HotkeyTodo = v; break;
             case HkSlot.Md: _settings.HotkeyMd = v; break;
             case HkSlot.Launch: _settings.HotkeyLaunch = v; break;
+            case HkSlot.HwMonitor: _settings.HotkeyHwMonitor = v; break;
         }
     }
 
-    static string SlotLabel(HkSlot s) => Loc.Get(s switch
+    internal static string SlotLabel(HkSlot s) => Loc.Get(s switch
     {
         HkSlot.Main => "HotkeyMainLabel",
         HkSlot.Todo => "HotkeyTodoLabel",
         HkSlot.Md => "HotkeyMdLabel",
-        _ => "HotkeyLaunchLabel",
+        HkSlot.Launch => "HotkeyLaunchLabel",
+        _ => "HotkeyHwMonitorLabel",
     });
 
     /// <summary>该槽位的采集框是否正在录制热键</summary>
@@ -61,6 +64,7 @@ public partial class MainWindow
         HkSlot.Todo => HkTodo?.IsCapturing == true,
         HkSlot.Md => HkMd?.IsCapturing == true,
         HkSlot.Launch => HkLaunch?.IsCapturing == true,
+        HkSlot.HwMonitor => HkHwMonitor?.IsCapturing == true,
         _ => false,
     };
 
@@ -90,13 +94,22 @@ public partial class MainWindow
                 if (!IsSlotCapturing(HkSlot.Launch)) SummonTool(ToolTab.Launch);
                 handled = true;
             }
+            else if (id == HkIds[(int)HkSlot.HwMonitor])
+            {
+                if (!IsSlotCapturing(HkSlot.HwMonitor)) ToggleHwMonitor();
+                handled = true;
+            }
         }
         else if (msg == WM_POWERBROADCAST)
         {
             int powerEvent = (int)(wParam.ToInt64() & 0xFFFF);
             if (powerEvent is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND)
             {
-                _ = Dispatcher.BeginInvoke(OnSystemResumeOrTimeChanged);
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    OnSystemResumeOrTimeChanged();
+                    RepositionHwMonitor();
+                });
             }
         }
         else if (msg == WM_TIMECHANGE)
@@ -153,22 +166,26 @@ public partial class MainWindow
         HkTodo.LabelKey = "HotkeyTodoLabel";
         HkMd.LabelKey = "HotkeyMdLabel";
         HkLaunch.LabelKey = "HotkeyLaunchLabel";
+        HkHwMonitor.LabelKey = "HotkeyHwMonitorLabel";
         HkMain.Apply += t => TrySetSlot(HkSlot.Main, t);
         HkTodo.Apply += t => TrySetSlot(HkSlot.Todo, t);
         HkMd.Apply += t => TrySetSlot(HkSlot.Md, t);
         HkLaunch.Apply += t => TrySetSlot(HkSlot.Launch, t);
+        HkHwMonitor.Apply += t => TrySetSlot(HkSlot.HwMonitor, t);
         HkMain.Disable += () => TrySetSlot(HkSlot.Main, "");
         HkTodo.Disable += () => TrySetSlot(HkSlot.Todo, "");
         HkMd.Disable += () => TrySetSlot(HkSlot.Md, "");
         HkLaunch.Disable += () => TrySetSlot(HkSlot.Launch, "");
+        HkHwMonitor.Disable += () => TrySetSlot(HkSlot.HwMonitor, "");
         // 捕获时吞掉与自己其他槽位重复的组合，避免按键真实触发那个槽
         HkMain.ShouldSwallow = t => DupInOtherSlot(HkSlot.Main, t);
         HkTodo.ShouldSwallow = t => DupInOtherSlot(HkSlot.Todo, t);
         HkMd.ShouldSwallow = t => DupInOtherSlot(HkSlot.Md, t);
         HkLaunch.ShouldSwallow = t => DupInOtherSlot(HkSlot.Launch, t);
+        HkHwMonitor.ShouldSwallow = t => DupInOtherSlot(HkSlot.HwMonitor, t);
     }
 
-    bool DupInOtherSlot(HkSlot self, string text) =>
+    internal bool DupInOtherSlot(HkSlot self, string text) =>
         !string.IsNullOrEmpty(text) && Enum.GetValues<HkSlot>().Any(o =>
             o != self && SlotText(o).Equals(text, StringComparison.OrdinalIgnoreCase));
 
@@ -230,7 +247,7 @@ public partial class MainWindow
     /// 用户录入后尝试启用。失败时回滚旧热键并恢复注册（回滚后 _slotOk 会变回 true，
     /// 判定必须用返回值）。返回 null 表示成功，否则返回给用户看的原因。
     /// </summary>
-    string? TrySetSlot(HkSlot s, string text)
+    internal string? TrySetSlot(HkSlot s, string text)
     {
         // 一个组合只能绑一个功能：先查其他槽位
         if (!string.IsNullOrEmpty(text))
@@ -269,6 +286,7 @@ public partial class MainWindow
         HkTodo?.SetHotkey(SlotText(HkSlot.Todo), _slotOk[(int)HkSlot.Todo]);
         HkMd?.SetHotkey(SlotText(HkSlot.Md), _slotOk[(int)HkSlot.Md]);
         HkLaunch?.SetHotkey(SlotText(HkSlot.Launch), _slotOk[(int)HkSlot.Launch]);
+        HkHwMonitor?.SetHotkey(SlotText(HkSlot.HwMonitor), _slotOk[(int)HkSlot.HwMonitor]);
     }
 
     void UpdateHotkeyPill()
