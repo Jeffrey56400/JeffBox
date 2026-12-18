@@ -27,7 +27,7 @@ public readonly record struct HardwareSnapshot(
     double? VramUsedGb,
     double? VramTotalGb,
     string? GpuName,
-    string? CpuTempSource,        // e.g. "HWiNFO", "LHM", "ThermalZone", "ACPI", null
+    string? CpuTempSource,        // e.g. "HWiNFO", "LHM", "ESIF", "ThermalZone", "ACPI", null
     string? GpuSource,            // e.g. "NVML", "ADL", "D3DKMT+DXGI", "PDH+DXGI", null
     double? NetDownBytesPerSec = null,
     double? NetUpBytesPerSec = null,
@@ -46,6 +46,14 @@ public sealed class HardwareMonitorService : IDisposable
     private const double BytesPerGb = 1024.0 * 1024.0 * 1024.0;
     private const double MinPlausibleTempCelsius = 5.0;
     private const double MaxPlausibleTempCelsius = 125.0;
+
+    // Windows 10/11 Task Manager CPU % counter (accounts for Turbo Boost & hybrid P/E core frequency scaling)
+    private const string ProcessorUtilityCounterPath = @"\Processor Information(_Total)\% Processor Utility";
+    private const uint PdhFmtDouble = 0x00000200u;
+    private const uint PdhCstatusValidData = 0x00000000u;
+    private const uint PdhCstatusNewData = 0x00000001u;
+    internal const int CpuPdhFailureBackoffThreshold = 3;
+    internal const long CpuPdhFailureBackoffMs = 60_000;
 
     private readonly object _gate = new();
     private readonly object _sampleGate = new();
@@ -70,11 +78,29 @@ public sealed class HardwareMonitorService : IDisposable
     private ulong _prevUser;
     private double? _lastCpuUsage;
 
+    // PDH % Processor Utility state (guarded by _sampleGate)
+    private IntPtr _cpuPdhQuery;
+    private IntPtr _cpuPdhUtilityCounter;
+    private bool _cpuPdhHasBaseline;
+    private int _cpuPdhConsecutiveFailures;
+    private long _cpuPdhLastCollectMs = long.MinValue;
+    private long _cpuPdhBackoffUntilMs = long.MinValue;
+
+    internal readonly record struct PdhCpuUtilitySampleResult(
+        bool Success,
+        bool WarmupOnly,
+        double UtilityPercent,
+        bool TransientZeroDelta = false);
+
     public event Action<HardwareSnapshot>? Updated;
 
     /// <summary>测试扩展点：在 _sampleGate 锁内采样开始前触发（用于确定性验证非阻塞 Stop/Dispose）。</summary>
     internal Action? SampleTestHook { get; set; }
     internal NetworkDiskProbe NetworkDiskProbeForTest => _networkDiskProbe;
+    internal CpuTempProbe CpuTempProbeForTest => _cpuTempProbe;
+    internal Func<long>? CpuClockMsOverride { get; set; }
+    internal Func<PdhCpuUtilitySampleResult>? CpuPdhUtilityOverride { get; set; }
+    internal Func<(bool Success, ulong Idle, ulong Kernel, ulong User)>? SystemTimesOverride { get; set; }
     internal int CpuSampleCount { get; private set; }
     internal int GpuSampleCount { get; private set; }
     internal int RamSampleCount { get; private set; }
@@ -199,6 +225,7 @@ public sealed class HardwareMonitorService : IDisposable
         // Serialize against any in-flight SampleInternal call before releasing native probes.
         lock (_sampleGate)
         {
+            CloseCpuPdh();
             _gpuProbe.Dispose();
             _cpuTempProbe.Dispose();
             _networkDiskProbe.Dispose();
@@ -259,7 +286,10 @@ public sealed class HardwareMonitorService : IDisposable
             if (Interlocked.Exchange(ref _cpuBaselineResetPending, 0) != 0)
             {
                 _hasCpuBaseline = false;
+                _cpuPdhHasBaseline = false;
+                _cpuPdhLastCollectMs = long.MinValue;
                 _lastCpuUsage = null;
+                _cpuTempProbe.ResetTransientState();
             }
             if (Interlocked.Exchange(ref _netBaselineResetPending, 0) != 0)
             {
@@ -374,14 +404,94 @@ public sealed class HardwareMonitorService : IDisposable
 
     private double? ReadCpuUsagePercent()
     {
+        // Always advance GetSystemTimes baseline alongside PDH so immediate warmup ticks and fallback never accumulate stale deltas.
+        var (hadSysTimesBaseline, sysTimesPct) = ReadSystemTimesCpuDelta();
+
+        long nowMs = CpuClockMsOverride?.Invoke() ?? Environment.TickCount64;
+        bool pdhInBackoff = _cpuPdhBackoffUntilMs != long.MinValue && nowMs < _cpuPdhBackoffUntilMs;
+
+        if (!pdhInBackoff)
+        {
+            long prevCollectMs = _cpuPdhLastCollectMs;
+            var pdh = CpuPdhUtilityOverride != null ? CpuPdhUtilityOverride() : SampleCpuPdhUtilityNative();
+            _cpuPdhLastCollectMs = nowMs;
+
+            if (pdh.Success)
+            {
+                _cpuPdhConsecutiveFailures = 0;
+                _cpuPdhBackoffUntilMs = long.MinValue;
+
+                if (!pdh.WarmupOnly)
+                {
+                    var utilityPct = ClampProcessorUtilityPercent(pdh.UtilityPercent);
+                    if (utilityPct.HasValue)
+                    {
+                        _lastCpuUsage = utilityPct.Value;
+                        return utilityPct.Value;
+                    }
+                }
+                else
+                {
+                    // First PDH collection after init or metric re-enable: use GetSystemTimes delta if it already had an active baseline, else 0.0.
+                    var warmupPct = hadSysTimesBaseline ? (sysTimesPct ?? _lastCpuUsage ?? 0.0) : 0.0;
+                    _lastCpuUsage = warmupPct;
+                    return warmupPct;
+                }
+            }
+            else if (pdh.TransientZeroDelta)
+            {
+                // Back-to-back SampleNow() within <25ms produces zero PDH time delta naturally; do not penalize healthy handle.
+                bool subTickCall = prevCollectMs != long.MinValue && (nowMs - prevCollectMs) < 25;
+                if (subTickCall || _cpuPdhConsecutiveFailures + 1 < CpuPdhFailureBackoffThreshold)
+                {
+                    if (!subTickCall)
+                        _cpuPdhConsecutiveFailures++;
+                    var fallback = sysTimesPct ?? _lastCpuUsage ?? 0.0;
+                    _lastCpuUsage = fallback;
+                    return fallback;
+                }
+            }
+
+            _cpuPdhConsecutiveFailures++;
+            if (_cpuPdhConsecutiveFailures >= CpuPdhFailureBackoffThreshold)
+            {
+                CloseCpuPdh();
+                _cpuPdhBackoffUntilMs = nowMs + CpuPdhFailureBackoffMs;
+            }
+        }
+
+        if (sysTimesPct.HasValue)
+        {
+            _lastCpuUsage = sysTimesPct.Value;
+            return sysTimesPct.Value;
+        }
+
+        return _lastCpuUsage ?? (hadSysTimesBaseline ? 0.0 : 0.0);
+    }
+
+    private (bool HadBaseline, double? Percent) ReadSystemTimesCpuDelta()
+    {
         try
         {
-            if (!GetSystemTimes(out var idleFt, out var kernelFt, out var userFt))
-                return _lastCpuUsage;
+            ulong currIdle, currKernel, currUser;
+            if (SystemTimesOverride != null)
+            {
+                var r = SystemTimesOverride();
+                if (!r.Success)
+                    return (_hasCpuBaseline, null);
+                currIdle = r.Idle;
+                currKernel = r.Kernel;
+                currUser = r.User;
+            }
+            else
+            {
+                if (!GetSystemTimes(out var idleFt, out var kernelFt, out var userFt))
+                    return (_hasCpuBaseline, null);
 
-            var currIdle = idleFt.ToUInt64();
-            var currKernel = kernelFt.ToUInt64();
-            var currUser = userFt.ToUInt64();
+                currIdle = idleFt.ToUInt64();
+                currKernel = kernelFt.ToUInt64();
+                currUser = userFt.ToUInt64();
+            }
 
             if (!_hasCpuBaseline)
             {
@@ -389,7 +499,7 @@ public sealed class HardwareMonitorService : IDisposable
                 _prevKernel = currKernel;
                 _prevUser = currUser;
                 _hasCpuBaseline = true;
-                return _lastCpuUsage ?? 0.0;
+                return (false, null);
             }
 
             var pct = ComputeCpuUsagePercent(_prevIdle, _prevKernel, _prevUser, currIdle, currKernel, currUser);
@@ -398,11 +508,10 @@ public sealed class HardwareMonitorService : IDisposable
                 _prevIdle = currIdle;
                 _prevKernel = currKernel;
                 _prevUser = currUser;
-                _lastCpuUsage = pct.Value;
-                return pct.Value;
+                return (true, pct.Value);
             }
 
-            // If counters wrapped backwards, re-baseline; if zero delta (sub-15.6ms call), preserve baseline & return cached/0.
+            // If counters wrapped backwards, re-baseline; if zero delta (sub-15.6ms call), preserve baseline.
             if (currIdle < _prevIdle || currKernel < _prevKernel || currUser < _prevUser)
             {
                 _prevIdle = currIdle;
@@ -410,12 +519,86 @@ public sealed class HardwareMonitorService : IDisposable
                 _prevUser = currUser;
             }
 
-            return _lastCpuUsage ?? 0.0;
+            return (true, null);
         }
         catch
         {
-            return _lastCpuUsage;
+            return (_hasCpuBaseline, null);
         }
+    }
+
+    private PdhCpuUtilitySampleResult SampleCpuPdhUtilityNative()
+    {
+        try
+        {
+            if (_cpuPdhQuery == IntPtr.Zero)
+            {
+                if (PdhOpenQueryW(null, IntPtr.Zero, out var query) != 0 || query == IntPtr.Zero)
+                    return new PdhCpuUtilitySampleResult(false, false, 0.0);
+
+                if (PdhAddEnglishCounterW(query, ProcessorUtilityCounterPath, IntPtr.Zero, out var counter) != 0 ||
+                    counter == IntPtr.Zero)
+                {
+                    try { PdhCloseQuery(query); } catch { }
+                    return new PdhCpuUtilitySampleResult(false, false, 0.0);
+                }
+
+                if (PdhCollectQueryData(query) != 0)
+                {
+                    try { PdhCloseQuery(query); } catch { }
+                    return new PdhCpuUtilitySampleResult(false, false, 0.0);
+                }
+
+                _cpuPdhQuery = query;
+                _cpuPdhUtilityCounter = counter;
+                _cpuPdhHasBaseline = true;
+                return new PdhCpuUtilitySampleResult(true, WarmupOnly: true, UtilityPercent: 0.0);
+            }
+
+            if (!_cpuPdhHasBaseline)
+            {
+                if (PdhCollectQueryData(_cpuPdhQuery) != 0)
+                {
+                    CloseCpuPdh();
+                    return new PdhCpuUtilitySampleResult(false, false, 0.0);
+                }
+
+                _cpuPdhHasBaseline = true;
+                return new PdhCpuUtilitySampleResult(true, WarmupOnly: true, UtilityPercent: 0.0);
+            }
+
+            if (PdhCollectQueryData(_cpuPdhQuery) != 0)
+            {
+                CloseCpuPdh();
+                return new PdhCpuUtilitySampleResult(false, false, 0.0);
+            }
+
+            uint status = PdhGetFormattedCounterValue(_cpuPdhUtilityCounter, PdhFmtDouble, out _, out var val);
+            if (status == 0 && (val.CStatus == PdhCstatusValidData || val.CStatus == PdhCstatusNewData))
+                return new PdhCpuUtilitySampleResult(true, WarmupOnly: false, UtilityPercent: val.DoubleValue);
+
+            if (NetworkDiskProbe.IsPdhTransientStatus(status, val.CStatus))
+                return new PdhCpuUtilitySampleResult(false, false, 0.0, TransientZeroDelta: true);
+
+            CloseCpuPdh();
+            return new PdhCpuUtilitySampleResult(false, false, 0.0);
+        }
+        catch
+        {
+            CloseCpuPdh();
+            return new PdhCpuUtilitySampleResult(false, false, 0.0);
+        }
+    }
+
+    private void CloseCpuPdh()
+    {
+        if (_cpuPdhQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_cpuPdhQuery); } catch { }
+            _cpuPdhQuery = IntPtr.Zero;
+            _cpuPdhUtilityCounter = IntPtr.Zero;
+        }
+        _cpuPdhHasBaseline = false;
     }
 
     private static (double? Percent, double? UsedGb, double? TotalGb) ReadMemoryStatus()
@@ -441,6 +624,14 @@ public sealed class HardwareMonitorService : IDisposable
     // ---- Pure static math helpers (internal for deterministic unit tests) ----
 
     internal static int ClampIntervalMs(int intervalMs) => Math.Clamp(intervalMs, MinIntervalMs, MaxIntervalMs);
+
+    internal static double? ClampProcessorUtilityPercent(double rawUtilityPercent)
+    {
+        if (!double.IsFinite(rawUtilityPercent))
+            return null;
+
+        return Math.Clamp(rawUtilityPercent, 0.0, 100.0);
+    }
 
     internal static double? ComputeCpuUsagePercent(
         ulong prevIdle,
@@ -579,4 +770,31 @@ public sealed class HardwareMonitorService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PdhFmtCounterValue
+    {
+        public uint CStatus;
+        public uint Padding;
+        public double DoubleValue;
+    }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhGetFormattedCounterValue(
+        IntPtr hCounter,
+        uint dwFormat,
+        out uint lpdwType,
+        out PdhFmtCounterValue pValue);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr hQuery);
 }

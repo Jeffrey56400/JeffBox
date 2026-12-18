@@ -1174,6 +1174,254 @@ public class HardwareMonitorServiceTests
         _output.WriteLine($"[LIVE ACPI COM WMI] ok={ok}, temp={temp}C");
     }
 
+    [Fact]
+    public void ClampProcessorUtilityPercent_ClampsTurboBoostAbove100AndRejectsNonFinite()
+    {
+        Assert.Equal(37.6, HardwareMonitorService.ClampProcessorUtilityPercent(37.6)!.Value, precision: 4);
+        Assert.Equal(100.0, HardwareMonitorService.ClampProcessorUtilityPercent(142.8)!.Value, precision: 4);
+        Assert.Equal(0.0, HardwareMonitorService.ClampProcessorUtilityPercent(-1.5)!.Value, precision: 4);
+        Assert.Equal(0.0, HardwareMonitorService.ClampProcessorUtilityPercent(0.0)!.Value, precision: 4);
+        Assert.Null(HardwareMonitorService.ClampProcessorUtilityPercent(double.NaN));
+        Assert.Null(HardwareMonitorService.ClampProcessorUtilityPercent(double.PositiveInfinity));
+        Assert.Null(HardwareMonitorService.ClampProcessorUtilityPercent(double.NegativeInfinity));
+    }
+
+    [Fact]
+    public void CpuUsagePercent_PrefersTaskManagerProcessorUtilityWithSystemTimesWarmupBackoffAndReset()
+    {
+        long fakeNowMs = 1_000;
+        int pdhCalls = 0;
+        ulong sysIdle = 1_000, sysKern = 2_000, sysUser = 1_000;
+        var nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(Success: true, WarmupOnly: true, UtilityPercent: 0.0);
+
+        using var service = new HardwareMonitorService();
+        service.SetEnabledMetrics(HwMetricMask.Cpu);
+        service.CpuTempProbeForTest.SkipHigherTiersForTest = true;
+        service.CpuTempProbeForTest.PdhSampleOverride = () => 68.5;
+        service.CpuClockMsOverride = () => fakeNowMs;
+        service.CpuPdhUtilityOverride = () => { pdhCalls++; return nextPdh; };
+        service.SystemTimesOverride = () => (true, sysIdle, sysKern, sysUser);
+
+        // First call after SetEnabledMetrics(Cpu) resets baselines: both PDH and GetSystemTimes establish fresh baselines -> 0.0%
+        var s1 = service.SampleNow();
+        Assert.Equal(0.0, s1.CpuUsagePercent);
+        Assert.Equal(1, pdhCalls);
+
+        // Tick 2 (+1500ms): GetSystemTimes says 20.0% (total delta=1000, idle delta=800), while Task Manager % Processor Utility says 38.4% (Turbo Boost!)
+        fakeNowMs += 1_500;
+        sysIdle += 800;
+        sysKern += 900;
+        sysUser += 100;
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(true, false, 38.4);
+        var s2 = service.SampleNow();
+        Assert.Equal(38.4, s2.CpuUsagePercent);
+
+        // Tick 3: Turbo Boost > 100% raw utility clamps to 100.0%
+        fakeNowMs += 1_500;
+        sysIdle += 100;
+        sysKern += 600;
+        sysUser += 400;
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(true, false, 134.7);
+        var s3 = service.SampleNow();
+        Assert.Equal(100.0, s3.CpuUsagePercent);
+
+        // Rapid sub-tick calls (<25ms apart) returning TransientZeroDelta must NOT burn failure budget into 60s backoff
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(false, false, 0.0, TransientZeroDelta: true);
+        for (int i = 0; i < 6; i++)
+        {
+            fakeNowMs += 5;
+            var sub = service.SampleNow();
+            Assert.NotNull(sub.CpuUsagePercent);
+        }
+        int pdhCallsAfterSubTick = pdhCalls;
+        fakeNowMs += 1_500;
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(true, false, 27.3);
+        var s4 = service.SampleNow();
+        Assert.Equal(pdhCallsAfterSubTick + 1, pdhCalls);
+        Assert.Equal(27.3, s4.CpuUsagePercent);
+
+        // 3 consecutive real-interval hard PDH failures -> falls back seamlessly to GetSystemTimes (25.0%) and enters 60s backoff
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(false, false, 0.0);
+        for (int i = 0; i < HardwareMonitorService.CpuPdhFailureBackoffThreshold; i++)
+        {
+            fakeNowMs += 1_500;
+            sysIdle += 750;
+            sysKern += 850;
+            sysUser += 150; // total=1000, idle=750 -> 25.0%
+            var fb = service.SampleNow();
+            Assert.Equal(25.0, fb.CpuUsagePercent);
+        }
+        int pdhCallsAtBackoff = pdhCalls;
+
+        // Inside 60s backoff window: PDH is not polled, GetSystemTimes keeps serving accurate fallback
+        fakeNowMs += 10_000;
+        sysIdle += 600;
+        sysKern += 800;
+        sysUser += 200; // 40.0%
+        Assert.Equal(40.0, service.SampleNow().CpuUsagePercent);
+        Assert.Equal(pdhCallsAtBackoff, pdhCalls);
+
+        // Past 60s backoff: recovers back to Task Manager % Processor Utility
+        fakeNowMs += HardwareMonitorService.CpuPdhFailureBackoffMs;
+        nextPdh = new HardwareMonitorService.PdhCpuUtilitySampleResult(true, false, 31.8);
+        Assert.Equal(31.8, service.SampleNow().CpuUsagePercent);
+        Assert.Equal(pdhCallsAtBackoff + 1, pdhCalls);
+    }
+
+    [Fact]
+    public void CpuTempProbe_SelectEsifCpuTemp_PrefersIntelRaplPackageDomainAndExcludesBoardThermistors()
+    {
+        // Real HP OMEN 17-ck1004TX (i7-12700H) ESIF layout + auxiliary non-CPU participants
+        var samples = new (string InstanceName, double TempCelsius, double? RaplPower)[]
+        {
+            (@"ACPI\INT3403\SEN1", 43.0, 0.0),
+            (@"ACPI\INT3403\WIFI", 58.0, 0.0),
+            (@"ACPI\INT3403\NVME", 89.0, 0.0),
+            (@"PCI\VEN_8086&DEV_461D&SUBSYS_8A18103C&REV_02\3&11583659&2&20_0", 76.0, 341.0), // CPU Package (PKG)
+            (@"PCI\VEN_8086&DEV_461D&SUBSYS_8A18103C&REV_02\3&11583659&2&20_1", 79.0, 266.0), // IA Cores (PP0)
+            (@"PCI\VEN_8086&DEV_461D&SUBSYS_8A18103C&REV_02\3&11583659&2&20_2", 62.0, 0.0),   // GT/Uncore (PP1)
+            (@"PCI\VEN_8086&DEV_461D&SUBSYS_8A18103C&REV_02\3&11583659&2&20_3", 0.0, 0.0),    // Unused
+        };
+
+        Assert.Equal(76.0, CpuTempProbe.SelectEsifCpuTemp(samples));
+
+        // When RAPL counter is absent/zero on an older Intel ESIF driver, primary _0 domain on VEN_8086 still wins
+        var noRaplSamples = new (string InstanceName, double TempCelsius, double? RaplPower)[]
+        {
+            (@"ACPI\INT3403\EXTZ", 88.0, null),
+            (@"PCI\VEN_8086&DEV_1903\3&11583659&0&20_0", 64.0, null),
+            (@"PCI\VEN_8086&DEV_1903\3&11583659&0&20_1", 67.0, null),
+        };
+        Assert.Equal(64.0, CpuTempProbe.SelectEsifCpuTemp(noRaplSamples));
+
+        // Unnamed non-RAPL board thermistors alone must NOT be misreported as CPU temperature
+        var boardOnly = new (string InstanceName, double TempCelsius, double? RaplPower)[]
+        {
+            (@"ACPI\INT3403\TMEM", 51.0, 0.0),
+            (@"ACPI\INTC1043\SEN2", 47.0, 0.0),
+            (@"ACPI\INT3403\BAT0", 33.0, 0.0),
+        };
+        Assert.Null(CpuTempProbe.SelectEsifCpuTemp(boardOnly));
+    }
+
+    [Fact]
+    public void CpuTempProbe_EsifSlidingMedian3_RejectsSingleTickTurboMicroSpikeAndTracksSustainedChange()
+    {
+        long fakeNowMs = 5_000;
+        double? nextEsif = 74.0;
+        double? nextPdhTz = 89.1;
+
+        using var probe = new CpuTempProbe
+        {
+            SkipHigherTiersForTest = true,
+            ClockMsOverride = () => fakeNowMs,
+            EsifSampleOverride = () => nextEsif,
+            PdhSampleOverride = () => nextPdhTz,
+        };
+
+        // Tick 1: immediate zero-lag output from ESIF (beats lagging 89.1C ThermalZone!)
+        var r1 = probe.Sample();
+        Assert.Equal(74.0, r1.TempCelsius);
+        Assert.Equal("ESIF", r1.Source);
+
+        // Tick 2 (+1.5s): 76.0C -> 2-sample warmup average = 75.0C
+        fakeNowMs += 1_500;
+        nextEsif = 76.0;
+        Assert.Equal(75.0, probe.Sample().TempCelsius);
+
+        // Tick 3 (+1.5s): transient 10ms single-core turbo spike to 100.0C -> Median3(74, 76, 100) = 76.0C (spike rejected!)
+        fakeNowMs += 1_500;
+        nextEsif = 100.0;
+        Assert.Equal(76.0, probe.Sample().TempCelsius);
+
+        // Tick 4 (+1.5s): back to 75.0C -> Median3(76, 100, 75) = 76.0C (100C transient completely suppressed!)
+        fakeNowMs += 1_500;
+        nextEsif = 75.0;
+        Assert.Equal(76.0, probe.Sample().TempCelsius);
+
+        // Tick 5 & 6: sustained real load rise to 88.0C, 90.0C -> converges immediately on second high tick
+        fakeNowMs += 1_500;
+        nextEsif = 88.0;
+        Assert.Equal(88.0, probe.Sample().TempCelsius); // Median3(100, 75, 88) = 88.0
+        fakeNowMs += 1_500;
+        nextEsif = 90.0;
+        Assert.Equal(88.0, probe.Sample().TempCelsius); // Median3(75, 88, 90) = 88.0
+        fakeNowMs += 1_500;
+        nextEsif = 91.0;
+        Assert.Equal(90.0, probe.Sample().TempCelsius); // Median3(88, 90, 91) = 90.0
+
+        // Stale gap (>10s) resets median window cleanly so cooled-down temp appears immediately
+        fakeNowMs += 15_000;
+        nextEsif = 63.0;
+        Assert.Equal(63.0, probe.Sample().TempCelsius);
+
+        // 3 consecutive empty ESIF reads fall through to ThermalZone and put ESIF into 60s backoff
+        nextEsif = null;
+        for (int i = 0; i < CpuTempProbe.EmptySampleBackoffThreshold; i++)
+        {
+            fakeNowMs += 3_000;
+            var fb = probe.Sample();
+            Assert.Equal(89.1, fb.TempCelsius);
+            Assert.Equal("ThermalZone", fb.Source);
+        }
+    }
+
+    [Fact]
+    public void CpuTempProbe_SelectThermalZoneTemp_WmiAcpiPathsExcludeNonCpuZonesAndCriticalTripDummies()
+    {
+        // Previously "ACPI\ThermalZone\*" matched "ACPI" before "BAT"/"PCH"/"VRM"/"GPU", promoting non-CPU zones to tier 2!
+        var wmiSamples = new (string InstanceName, double Celsius)[]
+        {
+            (@"ACPI\ThermalZone\BAT0_0", 34.5),
+            (@"ACPI\ThermalZone\PCH0_0", 89.1),
+            (@"ACPI\ThermalZone\VRM0_0", 92.0),
+            (@"ACPI\ThermalZone\GPU0_0", 84.0),
+            (@"ACPI\ThermalZone\TZ00_0", 57.2),
+        };
+        Assert.Equal(57.2, CpuTempProbe.SelectThermalZoneTemp(wmiSamples));
+
+        // If ONLY non-CPU zones exist (e.g. battery/Wi-Fi/NVMe), return null rather than displaying battery temp as CPU temp
+        var nonCpuOnly = new (string InstanceName, double Celsius)[]
+        {
+            (@"ACPI\ThermalZone\BAT0_0", 32.0),
+            (@"\_TZ.WIFI", 49.0),
+            (@"\_TZ.NVME", 61.0),
+        };
+        Assert.Null(CpuTempProbe.SelectThermalZoneTemp(nonCpuOnly));
+
+        // Bogus firmware zones pinned at >= CriticalTripPoint are recognized as dummy constants
+        Assert.True(CpuTempProbe.IsAcpiCriticalTripDummy(3622.0, 3622.0));
+        Assert.True(CpuTempProbe.IsAcpiCriticalTripDummy(3782.0, 3782.0));
+        Assert.False(CpuTempProbe.IsAcpiCriticalTripDummy(3352.0, 3782.0));
+        Assert.False(CpuTempProbe.IsAcpiCriticalTripDummy(3622.0, 0.0));
+        Assert.False(CpuTempProbe.IsAcpiCriticalTripDummy(3622.0, null));
+    }
+
+    [Fact]
+    public void ParseHwInfoSharedMemory_PrefersCpuDieAverageAndCoreAverageOverCoreMaxHotspot()
+    {
+        var buffer = BuildSyntheticHwInfoSm2(
+            sensors: new[] { "CPU [#0]: Intel Core i7-12700H: DTS" },
+            readings: new (uint Type, uint SensorIdx, string Label, string Unit, double Value)[]
+            {
+                (1, 0, "Core Max", "C", 91.0),
+                (1, 0, "CPU Package", "C", 89.0),
+                (1, 0, "CPU Die (average)", "C", 71.5),
+            });
+
+        Assert.Equal(71.5, CpuTempProbe.ParseHwInfoSharedMemory(buffer));
+
+        var coreAvgBuf = BuildSyntheticHwInfoSm2(
+            sensors: new[] { "CPU [#0]: Intel Core i7-12700H: Enhanced" },
+            readings: new (uint Type, uint SensorIdx, string Label, string Unit, double Value)[]
+            {
+                (1, 0, "Core Max", "C", 89.0),
+                (1, 0, "Core Average", "C", 69.4),
+            });
+
+        Assert.Equal(69.4, CpuTempProbe.ParseHwInfoSharedMemory(coreAvgBuf));
+    }
+
     private static byte[] BuildSyntheticHwInfoSm2(
         string[] sensors,
         (uint Type, uint SensorIdx, string Label, string Unit, double Value)[] readings)
