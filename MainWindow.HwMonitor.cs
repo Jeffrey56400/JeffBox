@@ -132,6 +132,8 @@ public partial class MainWindow
         UpdateHwMonitorDragUnlockUi();
         if (changed)
             ApplyHwMonitorDragUnlockToWindow(unlocked);
+        else if (!unlocked && _hwMonitorWindow is { IsDragUnlocked: true } w)
+            w.SetDragUnlockMode(false);
     }
 
     void UpdateHwMonitorDragUnlockUi()
@@ -152,23 +154,50 @@ public partial class MainWindow
         }
     }
 
+    internal static HwMetricMask BuildHwMonitorMetricMask(AppSettings settings)
+    {
+        var mask = HwMetricMask.None;
+        if (settings.HwMonitorShowCpu) mask |= HwMetricMask.Cpu;
+        if (settings.HwMonitorShowGpu) mask |= HwMetricMask.Gpu;
+        if (settings.HwMonitorShowRam) mask |= HwMetricMask.Ram;
+        if (settings.HwMonitorShowVram) mask |= HwMetricMask.Vram;
+        if (settings.HwMonitorShowNet) mask |= HwMetricMask.Net;
+        if (settings.HwMonitorShowDisk) mask |= HwMetricMask.Disk;
+        return mask == HwMetricMask.None ? HwMetricMask.Cpu : mask;
+    }
+
+    void SyncHwMonitorEnabledMetrics()
+    {
+        if (_hwMonitorService == null) return;
+        var mask = BuildHwMonitorMetricMask(_settings);
+        if (_hwMonitorService.EnabledMetrics != mask)
+            _hwMonitorService.SetEnabledMetrics(mask);
+    }
+
+    void OnHwMonitorDragUnlockExitRequested() => SetHwMonitorDragUnlock(false);
+
     void ApplyHwMonitorDragUnlockToWindow(bool unlocked)
     {
-        // hw2-integrator: connect to _hwMonitorWindow?.SetDragUnlockMode(unlocked);
+        _hwMonitorWindow?.SetDragUnlockMode(unlocked);
         HwMonitorDragUnlockHook?.Invoke(unlocked);
     }
 
     void ApplyHwMonitorFontSizeToWindow(double fontSize)
     {
-        // hw2-integrator: connect to _hwMonitorWindow?.SetFontSize(fontSize);
+        _hwMonitorWindow?.SetFontSize(fontSize);
         HwMonitorFontSizeHook?.Invoke(fontSize);
     }
 
     void ApplyHwMonitorVisibilityToWindow()
     {
-        // hw2-integrator: connect to _hwMonitorWindow?.SetVisibleMetrics(
-        //     _settings.HwMonitorShowCpu, _settings.HwMonitorShowGpu, _settings.HwMonitorShowRam,
-        //     _settings.HwMonitorShowVram, _settings.HwMonitorShowNet, _settings.HwMonitorShowDisk);
+        _hwMonitorWindow?.SetVisibleMetrics(
+            _settings.HwMonitorShowCpu,
+            _settings.HwMonitorShowGpu,
+            _settings.HwMonitorShowRam,
+            _settings.HwMonitorShowVram,
+            _settings.HwMonitorShowNet,
+            _settings.HwMonitorShowDisk);
+        SyncHwMonitorEnabledMetrics();
         HwMonitorVisibilityHook?.Invoke();
     }
 
@@ -243,6 +272,8 @@ public partial class MainWindow
             {
                 win = new Views.HardwareMonitorWindow();
                 win.Closed += OnHwMonitorWindowClosed;
+                win.DragPositionCommitted += OnHwMonitorDragPositionCommitted;
+                win.DragUnlockExitRequested += OnHwMonitorDragUnlockExitRequested;
                 _hwMonitorWindow = win;
                 createdWindow = true;
             }
@@ -255,11 +286,16 @@ public partial class MainWindow
                 _settings.HwMonitorOffsetX,
                 _settings.HwMonitorOffsetY,
                 _settings.HwMonitorOpacity,
-                vertical);
-            ApplyHwMonitorFontSizeToWindow(_settings.HwMonitorFontSize);
-            ApplyHwMonitorVisibilityToWindow();
-            if (_hwMonitorDragUnlocked)
-                ApplyHwMonitorDragUnlockToWindow(true);
+                vertical,
+                _settings.HwMonitorFontSize,
+                _settings.HwMonitorShowCpu,
+                _settings.HwMonitorShowGpu,
+                _settings.HwMonitorShowRam,
+                _settings.HwMonitorShowVram,
+                _settings.HwMonitorShowNet,
+                _settings.HwMonitorShowDisk);
+            if (_hwMonitorDragUnlocked && !win.IsDragUnlocked)
+                win.SetDragUnlockMode(true);
 
             if (createdWindow || !win.IsVisible)
             {
@@ -269,24 +305,32 @@ public partial class MainWindow
             }
 
             int intervalMs = Math.Clamp(_settings.HwMonitorIntervalMs, 500, 10000);
+            var metricMask = BuildHwMonitorMetricMask(_settings);
             var svc = _hwMonitorService;
             if (svc == null)
             {
                 svc = new HardwareMonitorService();
+                svc.SetEnabledMetrics(metricMask);
                 svc.Updated += OnHwMonitorMetricsUpdated;
                 _hwMonitorService = svc;
                 _hwMonitorAppliedIntervalMs = intervalMs;
                 svc.Start(intervalMs);
             }
-            else if (!svc.IsRunning)
+            else
             {
-                _hwMonitorAppliedIntervalMs = intervalMs;
-                svc.Start(intervalMs);
-            }
-            else if (_hwMonitorAppliedIntervalMs != intervalMs)
-            {
-                _hwMonitorAppliedIntervalMs = intervalMs;
-                svc.SetInterval(intervalMs);
+                if (svc.EnabledMetrics != metricMask)
+                    svc.SetEnabledMetrics(metricMask);
+
+                if (!svc.IsRunning)
+                {
+                    _hwMonitorAppliedIntervalMs = intervalMs;
+                    svc.Start(intervalMs);
+                }
+                else if (_hwMonitorAppliedIntervalMs != intervalMs)
+                {
+                    _hwMonitorAppliedIntervalMs = intervalMs;
+                    svc.SetInterval(intervalMs);
+                }
             }
         }
         catch (Exception ex)
@@ -302,7 +346,10 @@ public partial class MainWindow
         if (!ReferenceEquals(_hwMonitorWindow, sender))
             return;
 
-        _hwMonitorWindow!.Closed -= OnHwMonitorWindowClosed;
+        var closedWin = _hwMonitorWindow!;
+        closedWin.Closed -= OnHwMonitorWindowClosed;
+        closedWin.DragPositionCommitted -= OnHwMonitorDragPositionCommitted;
+        closedWin.DragUnlockExitRequested -= OnHwMonitorDragUnlockExitRequested;
         _hwMonitorWindow = null;
 
         if (_hwMonitorDragUnlocked)
@@ -341,7 +388,10 @@ public partial class MainWindow
             snapshot.GpuUsagePercent,
             snapshot.GpuTempCelsius,
             snapshot.MemoryUsagePercent,
-            snapshot.VramUsagePercent);
+            snapshot.VramUsagePercent,
+            snapshot.NetDownBytesPerSec,
+            snapshot.NetUpBytesPerSec,
+            snapshot.DiskUsagePercent);
 
         _hwSensorStatusCustomOverride = false;
         _hwSensorStatusText = FormatHwMonitorSensorStatus(snapshot);
@@ -367,6 +417,7 @@ public partial class MainWindow
                 {
                     int intervalMs = Math.Clamp(_settings.HwMonitorIntervalMs, 500, 10000);
                     _hwMonitorAppliedIntervalMs = intervalMs;
+                    SyncHwMonitorEnabledMetrics();
                     if (_hwMonitorService.IsRunning)
                         _hwMonitorService.SetInterval(intervalMs);
                     else
@@ -522,6 +573,10 @@ public partial class MainWindow
             try
             {
                 win.Closed -= OnHwMonitorWindowClosed;
+                win.DragPositionCommitted -= OnHwMonitorDragPositionCommitted;
+                win.DragUnlockExitRequested -= OnHwMonitorDragUnlockExitRequested;
+                if (win.IsDragUnlocked)
+                    win.SetDragUnlockMode(false);
                 win.Close();
             }
             catch (Exception ex)
@@ -563,7 +618,10 @@ public partial class MainWindow
         string gpuPart = !string.IsNullOrWhiteSpace(snapshot.GpuSource)
             ? $"GPU: {snapshot.GpuSource}"
             : (zh ? "GPU: 不可用" : "GPU: N/A");
-        return Loc.F("Shell.HwMonitorSensorStatusFmt", $"{cpuPart} / {gpuPart}");
+        string summary = $"{cpuPart} / {gpuPart}";
+        if (!string.IsNullOrWhiteSpace(snapshot.DiskSource))
+            summary += zh ? $" / 磁盘: {snapshot.DiskSource}" : $" / Disk: {snapshot.DiskSource}";
+        return Loc.F("Shell.HwMonitorSensorStatusFmt", summary);
     }
 
     /// <summary>更新设置页中的传感器诊断/提示文本（传 null 或空串时回退至默认鼠标穿透提示）。</summary>

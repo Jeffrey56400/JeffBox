@@ -61,9 +61,10 @@
 ### 📊 硬件监控悬浮窗 Hardware Monitor
 
 - **独立无边框、透明、鼠标穿透且始终置顶**：基于原生 Win32 扩展样式（`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`）与 `WM_NCHITTEST` / `WM_MOUSEACTIVATE` 双重穿透保障，绝不抢占焦点、不遮挡后方点击拖拽、不出现在任务栏或 `Alt+Tab`，主窗口隐藏到托盘后依旧独立常驻桌面；**默认关闭时采用完全懒加载（零额外窗口、零后台采样、0 CPU）**
-- **零外部依赖原生硬件遥测（6 项实时指标）**：实时显示 **CPU 占用率与温度**、**GPU 占用率与温度**、**内存（RAM）占用率** 与 **显存（VRAM）占用率**；纯 .NET 9 + Win32 / COM / PDH / NVML 多级回退采集（CPU 温度依次探测 `HWiNFO SM2` → `LHM/OHM WMI` → 节流原生 PDH `ThermalZone` → `ACPI`；GPU 依次探测 `NVIDIA NVML` → 通用 `DXGI + WDDM 2.4+ D3DKMT + PDH` + 可选 `AMD ADL`），无需管理员权限，并在设置页展示实时传感器来源诊断
-- **多显示器混合 DPI 精确定位与灵活外观**：支持选择任意在线显示器（按设备名记忆，外接屏拔除时自动无缝回退主屏）、7 种停靠锚点（左上 / 顶中 / 右上 / 左下 / 底中 / 右下 / 自定义）、像素级 X/Y 偏移微调（±8 px 步进与直填）、**0%–95% 背景透明度**（`0%` 纯透明浮字 + 锐利投影 / 半透明玻璃胶囊）、**横向条 / 竖向卡片**双布局、可调刷新间隔（`1s / 1.5s / 2s / 3s`），支持温升/高负载阈值着色与深浅色/跟随系统主题实时联动
-- **一键开关**：支持在设置页配置**独立全局快捷键**、托盘右键菜单勾选开关或设置开关实时启停
+- **零外部依赖原生硬件遥测（CPU / GPU / 内存 / 显存 / 网速 / 磁盘）**：实时显示 **CPU 占用率与温度**、**GPU 占用率与温度**、**内存（RAM）占用率**、**显存（VRAM）占用率**、**实时下载/上传网速（NET `↓ / ↑`）** 与 **磁盘占用（DISK %）**；纯 .NET 9 + Win32 / COM / PDH / NVML 多级回退采集（CPU 温度：`HWiNFO SM2` → `LHM/OHM WMI` → 节流原生 PDH `ThermalZone` → `ACPI`；GPU：`NVIDIA NVML` → 通用 `DXGI + WDDM 2.4+ D3DKMT + PDH` + 可选 `AMD ADL`；网速：原生 `iphlpapi.dll` `GetIfTable2` 物理网卡去重统计；磁盘：原生 `pdh.dll` 活动时间百分比 + 磁盘空间回退），无需管理员权限，并在设置页展示实时传感器来源诊断
+- **自定义显示项、按需选择性采样与字体缩放**：支持在设置页独立勾选 **CPU / GPU / 内存 / 显存 / 网速 / 磁盘** 6 项指标（至少保留 1 项，横向模式自动维护智能分隔线，且**未勾选指标通过 `HwMetricMask` 完全跳过底层探针，零冗余采样开销**）；支持 **9–22 pt 字体大小**实时等比缩放（同步缩放列宽、内边距与行距，零裁切零抖动）
+- **多显示器混合 DPI 精确定位与临时解锁拖动定位**：支持选择任意在线显示器（按设备名记忆，外接屏拔除时自动无缝回退主屏）、7 种停靠锚点（左上 / 顶中 / 右上 / 左下 / 底中 / 右下 / 自定义）、像素级 X/Y 偏移微调（±8 px 步进与直填），以及**一键「解锁拖动定位」**——临时解除鼠标穿透并展示虚线边框（`0%` 纯透明模式下自动补足抓手底衬），直接用鼠标拖到任意屏幕与位置后自动写入目标显示器与自定义坐标，点击「锁定穿透」、双击/右键悬浮窗、按 `Esc` 或关闭设置/最小化/隐藏到托盘均立即 100% 恢复鼠标穿透
+- **丰富外观与一键开关**：支持 **0%–95% 背景透明度**（`0%` 纯透明浮字 + 锐利轮廓描边 / 半透明玻璃胶囊）、**横向条 / 竖向卡片**双布局、可调刷新间隔（`1s / 1.5s / 2s / 3s`）、温升/高负载阈值着色与深浅色/跟随系统主题实时联动，并可通过**独立全局快捷键**、托盘右键菜单或设置开关随时启停
 
 ### 全局能力
 
@@ -157,12 +158,12 @@ JeffBox/
 │   ├── HotkeyInfo.cs / IconExtract.cs      # 热键冲突知识库与按需可回收 STA 图标 LRU 缓存
 │   ├── Pinyin.cs / LauncherTarget.cs       # 零依赖 GB2312 拼音首字母匹配与网址/协议/PATH 解析
 │   ├── Md*.cs                              # 笔记编码 IO、草稿恢复、assets 回收站清理、HTML/PDF 导出、有界目录索引
-│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # 零依赖多级硬件遥测引擎与多屏混合 DPI 停靠定位
+│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # 零依赖多级硬件/网速/磁盘遥测引擎（含 HwMetricMask 按需采样）与多屏混合 DPI 停靠/拖动反算定位
 │   └── Attachments.cs                      # 待办图片附件（安全文件名校验与孤儿清理）
 ├── Views/
 │   ├── MdToolView.* / MdBlockHost.cs / MdPreviewSelection.cs  # 笔记：虚拟化块预览、分屏对照、跨块划词复制
 │   ├── LaunchToolView.*                    # 启动器：磁贴、模糊/拼音搜索、拖拽排序、多分类页签
-│   ├── HardwareMonitorWindow.xaml(.cs)     # 独立透明、鼠标穿透、全局置顶硬件监控悬浮窗（零每帧分配原地刷新）
+│   ├── HardwareMonitorWindow.xaml(.cs)     # 独立透明、鼠标穿透、全局置顶硬件监控悬浮窗（字号缩放、智能分隔线、临时解锁拖动、零每帧分配）
 │   ├── DateField.* / HotkeyBox.*           # 日期选择（年月九宫格跳转）与低级钩子热键录入框
 │   └── ThemeDialog.cs                      # 排队式主题化弹窗
 ├── scripts/publish.ps1                     # 一键生成 FD / SC / SCFast 与 SHA256SUMS.txt（默认输出到 $env:TEMP）
@@ -178,7 +179,7 @@ JeffBox/
 - **热键三层冲突诊断与遮挡感知呼出**：`RegisterHotKey` 失败 → 知识库匹配 → **按键响应取证**；呼出时结合前台属主与 Z 序遮挡判定（≥25%）决定置前还是隐藏
 - **零依赖中文拼音首字母匹配**：利用 GB2312 一级字区位与 `zh-CN` 拼音序（BCL `CodePagesEncodingProvider`）推算拼音首字母，无任何第三方包即可实现跨分类模糊快启
 - **混合 DPI 与剪贴板防御链**：WindowChrome 最大化按目标显示器 `GetSystemMetricsForDpi` 补偿边距；剪贴板贴图优先读取 PNG 原始字节并检测 DIB 假透明与空白图
-- **零依赖原生硬件遥测与鼠标穿透悬浮窗**：不引入任何第三方硬件监控库或内核驱动，直接以 `GetSystemTimes` / `GlobalMemoryStatusEx` / 动态加载 `nvml.dll` / `DXGI` / `D3DKMT` / 原生 `pdh.dll` / `HWiNFO SM2` 多级安全回退采样（并对笔记本 EC 节流保护），悬浮窗通过 `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` + `WM_NCHITTEST` 实现纯透明鼠标穿透与零视觉树分配原地刷新
+- **零依赖原生硬件遥测与鼠标穿透悬浮窗**：不引入任何第三方硬件监控库或内核驱动，直接以 `GetSystemTimes` / `GlobalMemoryStatusEx` / `GetIfTable2` / 动态加载 `nvml.dll` / `DXGI` / `D3DKMT` / 原生 `pdh.dll` / `HWiNFO SM2` 多级安全回退采样（支持 `HwMetricMask` 按需跳过隐藏指标并对笔记本 EC 节流保护），悬浮窗通过 `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` + `WM_NCHITTEST` 实现纯透明鼠标穿透、临时解锁跨屏拖拽与零视觉树分配原地刷新
 
 ## Roadmap
 
@@ -191,7 +192,7 @@ JeffBox/
 - [x] 启动器跨分类模糊/拼音搜索与网址/协议/参数支持
 - [x] 便携模式、Inno Setup 安装脚本、CI 自动构建流水线、手动检查更新与 `--unregister` / `--quit` 优雅清理
 - [x] v1.2：近 7 天筛选 + 拼音/`#标签`算子检索、自然语言快输、提前量提醒、日报/周报复盘、预览交互复选框与代码复制、窗口置顶 + 跟随系统主题、每日静默滚动备份与启动器 `Alt+1..9` / 管理员运行
-- [x] 独立鼠标穿透硬件监控悬浮窗（CPU / GPU 占用率与温度、RAM / VRAM 实时遥测、多显示器混合 DPI 精确定位、0%–95% 透明度、横/竖布局与独立全局热键）
+- [x] 独立鼠标穿透硬件监控悬浮窗（CPU / GPU 占用率与温度、RAM / VRAM、实时网速与磁盘占用、自定义显示项与按需采样、9–22 pt 字体缩放、临时解锁鼠标拖动定位、多显示器混合 DPI 精确定位、0%–95% 透明度、横/竖布局与独立全局热键）
 
 欢迎在 Issues 提需求与反馈。
 

@@ -811,7 +811,10 @@ public partial class MainWindow
         _settings.HwMonitorShowNet = net;
         _settings.HwMonitorShowDisk = disk;
         SaveHwSettingsNow();
-        SyncHwMonitorFromSettings();
+        if (_hwMonitorWindow != null && _hwMonitorService != null)
+            ApplyHwMonitorVisibilityToWindow();
+        else
+            SyncHwMonitorFromSettings();
     }
 
     void SetHwLayout_Checked(object sender, RoutedEventArgs e)

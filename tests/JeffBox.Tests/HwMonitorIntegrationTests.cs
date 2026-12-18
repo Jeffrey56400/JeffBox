@@ -3,16 +3,21 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using TodoApp;
 using TodoApp.Services;
 using TodoApp.Views;
 using Xunit.Abstractions;
 using Application = System.Windows.Application;
+using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
 using RadioButton = System.Windows.Controls.RadioButton;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace JeffBox.Tests;
 
@@ -418,9 +423,14 @@ public class HwMonitorIntegrationTests
                 overlay.Show();
                 WpfStaHost.Pump();
 
-                // Warm-up sample so native DLLs/PDH/DXGI are initialized
+                // Warm-up sample so native DLLs/PDH/DXGI/Net/Disk are initialized
                 var warm = svc.SampleNow();
-                overlay.UpdateMetrics(warm.CpuUsagePercent, warm.CpuTempCelsius, warm.GpuUsagePercent, warm.GpuTempCelsius, warm.MemoryUsagePercent, warm.VramUsagePercent);
+                overlay.UpdateMetrics(
+                    warm.CpuUsagePercent, warm.CpuTempCelsius,
+                    warm.GpuUsagePercent, warm.GpuTempCelsius,
+                    warm.MemoryUsagePercent, warm.VramUsagePercent,
+                    warm.NetDownBytesPerSec, warm.NetUpBytesPerSec,
+                    warm.DiskUsagePercent);
                 WpfStaHost.Pump();
 
                 GC.Collect();
@@ -443,7 +453,12 @@ public class HwMonitorIntegrationTests
                     sampleDurationsMs[i] = swSample.Elapsed.TotalMilliseconds;
 
                     var swUi = Stopwatch.StartNew();
-                    overlay.UpdateMetrics(last.CpuUsagePercent, last.CpuTempCelsius, last.GpuUsagePercent, last.GpuTempCelsius, last.MemoryUsagePercent, last.VramUsagePercent);
+                    overlay.UpdateMetrics(
+                        last.CpuUsagePercent, last.CpuTempCelsius,
+                        last.GpuUsagePercent, last.GpuTempCelsius,
+                        last.MemoryUsagePercent, last.VramUsagePercent,
+                        last.NetDownBytesPerSec, last.NetUpBytesPerSec,
+                        last.DiskUsagePercent);
                     WpfStaHost.Pump();
                     swUi.Stop();
                     uiUpdateDurationsMs[i] = swUi.Elapsed.TotalMilliseconds;
@@ -459,7 +474,13 @@ public class HwMonitorIntegrationTests
 
                 Assert.NotNull(last.CpuUsagePercent);
                 Assert.NotNull(last.MemoryUsagePercent);
+                Assert.NotNull(last.NetDownBytesPerSec);
+                Assert.NotNull(last.NetUpBytesPerSec);
+                Assert.NotNull(last.DiskUsagePercent);
                 Assert.NotEqual("--%", Assert.IsType<TextBlock>(overlay.FindName("HValCpuUsage")).Text);
+                Assert.NotEqual("↓--", Assert.IsType<TextBlock>(overlay.FindName("HValNetDown")).Text);
+                Assert.NotEqual("↑--", Assert.IsType<TextBlock>(overlay.FindName("HValNetUp")).Text);
+                Assert.NotEqual("--%", Assert.IsType<TextBlock>(overlay.FindName("HValDiskUsage")).Text);
                 Assert.True(medianSampleMs < 500.0, $"Warm SampleNow() median took {medianSampleMs:F1}ms (expected < 500ms)");
                 Assert.True(medianUiMs < 250.0, $"Warm overlay UpdateMetrics() median took {medianUiMs:F1}ms (expected < 250ms)");
 
@@ -467,7 +488,9 @@ public class HwMonitorIntegrationTests
                     $"[LIVE HOST] CPU={last.CpuUsagePercent}% Temp={last.CpuTempCelsius}°C ({last.CpuTempSource ?? "N/A"}) | " +
                     $"GPU={last.GpuUsagePercent}% Temp={last.GpuTempCelsius}°C ({last.GpuSource ?? "N/A"}, {last.GpuName ?? "N/A"}) | " +
                     $"RAM={last.MemoryUsagePercent}% ({last.MemoryUsedGb}/{last.MemoryTotalGb} GB) | " +
-                    $"VRAM={last.VramUsagePercent}% ({last.VramUsedGb}/{last.VramTotalGb} GB)");
+                    $"VRAM={last.VramUsagePercent}% ({last.VramUsedGb}/{last.VramTotalGb} GB) | " +
+                    $"NET=↓{HardwareMonitorWindow.FormatNetSpeed(last.NetDownBytesPerSec)} ↑{HardwareMonitorWindow.FormatNetSpeed(last.NetUpBytesPerSec)} | " +
+                    $"DISK={last.DiskUsagePercent:F1}% ({last.DiskSource ?? "N/A"})");
                 _output.WriteLine(
                     $"[LIVE MONITORS] Count={monitors.Count} | " +
                     string.Join("; ", monitors.Select(m => $"{m.DeviceName}={m.FormatLabel(zh: false)}")));
@@ -676,6 +699,403 @@ public class HwMonitorIntegrationTests
                 Assert.Null(win.HwMonitorService);
                 Assert.False(svc2.IsRunning);
                 Assert.False(overlay2.IsVisible);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void FontSizeScaling_UpdatesLiveOverlayTypographyWithoutRecreatingHwnd_AndPersistsAcrossRestart()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorFontSize": 12
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var overlayHwnd = new WindowInteropHelper(overlay).Handle;
+                Assert.NotEqual(IntPtr.Zero, overlayHwnd);
+                Assert.Equal(12.0, overlay.MetricFontSize, precision: 3);
+
+                var slider = Assert.IsType<Slider>(win.FindName("SetHwFontSizeSlider"));
+                var valCpu = Assert.IsType<TextBlock>(overlay.FindName("HValCpuUsage"));
+                var lblCpu = Assert.IsType<TextBlock>(overlay.FindName("HLblCpu"));
+                var valNetDown = Assert.IsType<TextBlock>(overlay.FindName("HValNetDown"));
+                var vValDisk = Assert.IsType<TextBlock>(overlay.FindName("VValDiskUsage"));
+
+                int syncCalls = 0;
+                win.HwMonitorSyncHook = () => syncCalls++;
+
+                // 缩放到最小值 9pt：标签下限 8.5pt，不重建窗口、不触发全量重枚举同步
+                slider.Value = 9;
+                WpfStaHost.Pump();
+                Assert.Equal(overlayHwnd, new WindowInteropHelper(overlay).Handle);
+                Assert.Equal(0, syncCalls);
+                Assert.Equal(9.0, overlay.MetricFontSize, precision: 3);
+                Assert.Equal(9.0, valCpu.FontSize, precision: 3);
+                Assert.Equal(8.5, lblCpu.FontSize, precision: 3);
+                Assert.Equal(9.0, vValDisk.FontSize, precision: 3);
+                double smallNetMinW = valNetDown.MinWidth;
+
+                // 缩放到 20pt：数值与标签等比放大，Net 列宽同步扩容防抖动
+                slider.Value = 20;
+                WpfStaHost.Pump();
+                Assert.Equal(overlayHwnd, new WindowInteropHelper(overlay).Handle);
+                Assert.Equal(0, syncCalls);
+                Assert.Equal(20.0, overlay.MetricFontSize, precision: 3);
+                Assert.Equal(20.0, valCpu.FontSize, precision: 3);
+                Assert.Equal(18.5, lblCpu.FontSize, precision: 3);
+                Assert.Equal(20.0, vValDisk.FontSize, precision: 3);
+                Assert.True(valNetDown.MinWidth > smallNetMinW * 1.8, $"Expected Net MinWidth to scale up ({smallNetMinW} -> {valNetDown.MinWidth})");
+
+                // 拖动结束立即刷盘
+                slider.RaiseEvent(new DragCompletedEventArgs(0, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Assert.Equal(20.0, AppSettings.Load().HwMonitorFontSize, precision: 3);
+
+                // 关闭并重启悬浮窗后 ApplyConfig 直接以 20pt 生效
+                win.SetHwMonitorEnabled(false);
+                WpfStaHost.Pump();
+                win.SetHwMonitorEnabled(true);
+                WpfStaHost.Pump();
+
+                var freshOverlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                Assert.NotSame(overlay, freshOverlay);
+                Assert.Equal(20.0, freshOverlay.MetricFontSize, precision: 3);
+                Assert.Equal(20.0, Assert.IsType<TextBlock>(freshOverlay.FindName("HValCpuUsage")).FontSize, precision: 3);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MetricVisibilityToggles_EnforceLastItemGuardSmartSeparatorsAndSelectiveSamplingMask()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorIntervalMs": 10000
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var service = Assert.IsType<HardwareMonitorService>(win.HwMonitorService);
+                Assert.Equal(HwMetricMask.All, service.EnabledMetrics);
+
+                var cbCpu = Assert.IsType<CheckBox>(win.FindName("SetHwShowCpu"));
+                var cbGpu = Assert.IsType<CheckBox>(win.FindName("SetHwShowGpu"));
+                var cbRam = Assert.IsType<CheckBox>(win.FindName("SetHwShowRam"));
+                var cbVram = Assert.IsType<CheckBox>(win.FindName("SetHwShowVram"));
+                var cbNet = Assert.IsType<CheckBox>(win.FindName("SetHwShowNet"));
+                var cbDisk = Assert.IsType<CheckBox>(win.FindName("SetHwShowDisk"));
+
+                int syncCalls = 0;
+                int visCalls = 0;
+                win.HwMonitorSyncHook = () => syncCalls++;
+                win.HwMonitorVisibilityHook = () => visCalls++;
+
+                // 关闭 GPU / RAM / VRAM / NET，仅留 CPU + DISK（轻量更新不触发全量重枚举）
+                cbGpu.IsChecked = false;
+                cbRam.IsChecked = false;
+                cbVram.IsChecked = false;
+                cbNet.IsChecked = false;
+                WpfStaHost.Pump();
+
+                Assert.Equal(0, syncCalls);
+                Assert.Equal(4, visCalls);
+                Assert.Equal(HwMetricMask.Cpu | HwMetricMask.Disk, service.EnabledMetrics);
+                Assert.True(overlay.ShowCpu);
+                Assert.False(overlay.ShowGpu);
+                Assert.False(overlay.ShowRam);
+                Assert.False(overlay.ShowVram);
+                Assert.False(overlay.ShowNet);
+                Assert.True(overlay.ShowDisk);
+
+                // 智能分隔线：仅 CPU 与 DISK 可见时只有 HDiv1 显示，绝无首尾或连续分隔线
+                Assert.Equal(Visibility.Visible, Assert.IsType<Border>(overlay.FindName("HDiv1")).Visibility);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName("HDiv2")).Visibility);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName("HDiv3")).Visibility);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName("HDiv4")).Visibility);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName("HDiv5")).Visibility);
+
+                // 选择性采样：停用项不执行任何探针采样工作（计数不增且快照返回 null），启用项正常采样并更新到 HUD
+                int gpuBefore = service.GpuSampleCount;
+                int ramBefore = service.RamSampleCount;
+                int netBefore = service.NetSampleCount;
+                int cpuBefore = service.CpuSampleCount;
+                int diskBefore = service.DiskSampleCount;
+
+                _ = service.SampleNow();
+                Thread.Sleep(50);
+                var snap = service.SampleNow();
+                WpfStaHost.Pump();
+
+                Assert.Equal(gpuBefore, service.GpuSampleCount);
+                Assert.Equal(ramBefore, service.RamSampleCount);
+                Assert.Equal(netBefore, service.NetSampleCount);
+                Assert.True(service.CpuSampleCount >= cpuBefore + 2);
+                Assert.True(service.DiskSampleCount >= diskBefore + 2);
+
+                Assert.NotNull(snap.CpuUsagePercent);
+                Assert.NotNull(snap.DiskUsagePercent);
+                Assert.Null(snap.GpuUsagePercent);
+                Assert.Null(snap.MemoryUsagePercent);
+                Assert.Null(snap.VramUsagePercent);
+                Assert.Null(snap.NetDownBytesPerSec);
+                Assert.Null(snap.NetUpBytesPerSec);
+                Assert.NotEqual("--%", Assert.IsType<TextBlock>(overlay.FindName("HValDiskUsage")).Text);
+
+                // 再关闭 CPU，仅剩 DISK：全部 5 条分隔线隐藏
+                cbCpu.IsChecked = false;
+                WpfStaHost.Pump();
+                Assert.Equal(HwMetricMask.Disk, service.EnabledMetrics);
+                for (int i = 1; i <= 5; i++)
+                    Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName($"HDiv{i}")).Visibility);
+
+                // 最后一项保护：尝试关闭唯一剩余的 DISK 时自动回弹，保持 DISK 开启
+                cbDisk.IsChecked = false;
+                WpfStaHost.Pump();
+                Assert.True(cbDisk.IsChecked);
+                Assert.True(overlay.ShowDisk);
+                Assert.Equal(HwMetricMask.Disk, service.EnabledMetrics);
+
+                // 重新勾选 NET：掩码恢复 Net|Disk，仅 HDiv5 可见，且真实网速传播到 HUD
+                cbNet.IsChecked = true;
+                WpfStaHost.Pump();
+                Assert.Equal(HwMetricMask.Net | HwMetricMask.Disk, service.EnabledMetrics);
+                Assert.Equal(Visibility.Visible, Assert.IsType<Border>(overlay.FindName("HDiv5")).Visibility);
+                for (int i = 1; i <= 4; i++)
+                    Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName($"HDiv{i}")).Visibility);
+
+                _ = service.SampleNow();
+                Thread.Sleep(60);
+                var netSnap = service.SampleNow();
+                WpfStaHost.Pump();
+                Assert.NotNull(netSnap.NetDownBytesPerSec);
+                Assert.NotNull(netSnap.NetUpBytesPerSec);
+                Assert.True(netSnap.NetDownBytesPerSec >= 0);
+                Assert.True(netSnap.NetUpBytesPerSec >= 0);
+                Assert.NotEqual("↓--", Assert.IsType<TextBlock>(overlay.FindName("HValNetDown")).Text);
+                Assert.NotEqual("↑--", Assert.IsType<TextBlock>(overlay.FindName("HValNetUp")).Text);
+
+                // 关闭后重建监控：新服务直接携带持久化掩码 Net|Disk，新悬浮窗仅展示 Net|Disk
+                win.SetHwMonitorEnabled(false);
+                WpfStaHost.Pump();
+                win.SetHwMonitorEnabled(true);
+                WpfStaHost.Pump();
+                Assert.Equal(HwMetricMask.Net | HwMetricMask.Disk, Assert.IsType<HardwareMonitorService>(win.HwMonitorService).EnabledMetrics);
+                var restartedOverlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                Assert.False(restartedOverlay.ShowCpu);
+                Assert.True(restartedOverlay.ShowNet);
+                Assert.True(restartedOverlay.ShowDisk);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void TemporaryDragUnlock_FullLifecycle_TogglesWin32ClickThroughCommitsCustomPositionAndRestoresOnAllExitPaths()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false,
+          "HwMonitorOpacity": 0.0,
+          "HwMonitorAnchor": "top-right",
+          "HwMonitorOffsetX": 16,
+          "HwMonitorOffsetY": 16,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var closeSettings = typeof(MainWindow).GetMethod("CloseSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var hideToTray = typeof(MainWindow).GetMethod("HideToTray", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var unlockBtn = Assert.IsType<Button>(win.FindName("SetHwDragUnlockBtn"));
+
+                static void AssertUnlockedState(HardwareMonitorWindow overlay, IntPtr hwnd)
+                {
+                    Assert.True(overlay.IsDragUnlocked);
+                    Assert.True(overlay.IsHitTestVisible);
+                    long ex = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                    Assert.True((ex & Native.WS_EX_TRANSPARENT) == 0, "WS_EX_TRANSPARENT must be cleared while unlocked");
+                    Assert.True((ex & Native.WS_EX_NOACTIVATE) == 0, "WS_EX_NOACTIVATE must be cleared while unlocked");
+                    Assert.True((ex & Native.WS_EX_LAYERED) != 0, "WS_EX_LAYERED must remain set");
+                    Assert.True((ex & Native.WS_EX_TOOLWINDOW) != 0, "WS_EX_TOOLWINDOW must remain set");
+                    Assert.True((ex & Native.WS_EX_TOPMOST) != 0, "WS_EX_TOPMOST must remain set");
+
+                    bool htHandled = false;
+                    IntPtr htRes = overlay.ProcessWindowMessage(Native.WM_NCHITTEST, ref htHandled);
+                    Assert.False(htHandled);
+                    Assert.NotEqual(new IntPtr(Native.HTTRANSPARENT), htRes);
+
+                    bool actHandled = false;
+                    _ = overlay.ProcessWindowMessage(Native.WM_MOUSEACTIVATE, ref actHandled);
+                    Assert.False(actHandled);
+
+                    var guide = Assert.IsType<Rectangle>(overlay.FindName("DragGuideBorder"));
+                    Assert.Equal(Visibility.Visible, guide.Visibility);
+                    var surfaceBg = Assert.IsType<SolidColorBrush>(Assert.IsType<Border>(overlay.FindName("SurfaceBorder")).Background);
+                    Assert.True(surfaceBg.Color.A > 0, "0% transparent HUD must show translucent grab backdrop while unlocked");
+                }
+
+                static void AssertLockedClickThroughState(HardwareMonitorWindow overlay, IntPtr hwnd)
+                {
+                    Assert.False(overlay.IsDragUnlocked);
+                    Assert.False(overlay.IsHitTestVisible);
+                    long ex = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                    Assert.True((ex & Native.WS_EX_TRANSPARENT) != 0, "WS_EX_TRANSPARENT must be restored when locked");
+                    Assert.True((ex & Native.WS_EX_NOACTIVATE) != 0, "WS_EX_NOACTIVATE must be restored when locked");
+                    Assert.True((ex & Native.WS_EX_LAYERED) != 0, "WS_EX_LAYERED must remain set");
+                    Assert.True((ex & Native.WS_EX_TOOLWINDOW) != 0, "WS_EX_TOOLWINDOW must remain set");
+                    Assert.True((ex & Native.WS_EX_TOPMOST) != 0, "WS_EX_TOPMOST must remain set");
+
+                    bool htHandled = false;
+                    IntPtr htRes = overlay.ProcessWindowMessage(Native.WM_NCHITTEST, ref htHandled);
+                    Assert.True(htHandled);
+                    Assert.Equal(new IntPtr(Native.HTTRANSPARENT), htRes);
+
+                    bool actHandled = false;
+                    IntPtr actRes = overlay.ProcessWindowMessage(Native.WM_MOUSEACTIVATE, ref actHandled);
+                    Assert.True(actHandled);
+                    Assert.Equal(new IntPtr(Native.MA_NOACTIVATE), actRes);
+
+                    var guide = Assert.IsType<Rectangle>(overlay.FindName("DragGuideBorder"));
+                    Assert.Equal(Visibility.Collapsed, guide.Visibility);
+                    var surfaceBg = Assert.IsType<SolidColorBrush>(Assert.IsType<Border>(overlay.FindName("SurfaceBorder")).Background);
+                    Assert.Equal(0, surfaceBg.Color.A);
+                }
+
+                // 1) 点击「解锁拖动定位」：自动开启悬浮窗并进入可拖拽态（清除 WS_EX_TRANSPARENT 与 HTTRANSPARENT）
+                unlockBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var overlayHwnd = new WindowInteropHelper(overlay).Handle;
+                Assert.NotEqual(IntPtr.Zero, overlayHwnd);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                AssertUnlockedState(overlay, overlayHwnd);
+
+                // EnsureTopmost() 在解锁态下绝不偷偷回写 WS_EX_TRANSPARENT
+                overlay.EnsureTopmost();
+                AssertUnlockedState(overlay, overlayHwnd);
+
+                // 2) 模拟拖拽到副屏并松手提交：DragPositionCommitted 回流更新 Settings 的 Device/Anchor/X/Y 与设置页控件
+                var monitors = new MonitorDisplayInfo[]
+                {
+                    new(@"\\.\DISPLAY1", 1, true, new PixelRect(0, 0, 1920, 1080), new PixelRect(0, 0, 1920, 1040), 96, 96),
+                    new(@"\\.\DISPLAY2", 2, false, new PixelRect(1920, 0, 2560, 1440), new PixelRect(1920, 0, 2560, 1400), 144, 144),
+                };
+                overlay.CommitDraggedWindowRect(new PixelRect(2120, 180, 420, 36), monitors);
+                WpfStaHost.Pump();
+
+                Assert.Equal(@"\\.\DISPLAY2", AppSettings.Current.HwMonitorDevice);
+                Assert.Equal("custom", AppSettings.Current.HwMonitorAnchor);
+                Assert.Equal(200, AppSettings.Current.HwMonitorOffsetX);
+                Assert.Equal(180, AppSettings.Current.HwMonitorOffsetY);
+
+                var persisted = AppSettings.Load();
+                Assert.Equal(@"\\.\DISPLAY2", persisted.HwMonitorDevice);
+                Assert.Equal("custom", persisted.HwMonitorAnchor);
+                Assert.Equal(200, persisted.HwMonitorOffsetX);
+                Assert.Equal(180, persisted.HwMonitorOffsetY);
+
+                Assert.True(Assert.IsType<RadioButton>(win.FindName("SetHwAnchorCustom")).IsChecked);
+                Assert.Equal("200", Assert.IsType<TextBox>(win.FindName("SetHwOffsetXBox")).Text);
+                Assert.Equal("180", Assert.IsType<TextBox>(win.FindName("SetHwOffsetYBox")).Text);
+                var selectedScreen = Assert.IsType<ComboBoxItem>(Assert.IsType<ComboBox>(win.FindName("SetHwMonitorScreenCombo")).SelectedItem);
+                Assert.Equal(@"\\.\DISPLAY2", selectedScreen.Tag);
+
+                // 3) 悬浮窗右键请求退出解锁（DragUnlockExitRequested）-> 100% 恢复穿透与 0% 透明背景
+                overlay.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                {
+                    RoutedEvent = UIElement.MouseRightButtonUpEvent,
+                });
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                AssertLockedClickThroughState(overlay, overlayHwnd);
+
+                // 4) 再次解锁后关闭设置浮层（CloseSettings）-> 100% 恢复穿透
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                AssertUnlockedState(overlay, overlayHwnd);
+                closeSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                AssertLockedClickThroughState(overlay, overlayHwnd);
+
+                // 5) 再次解锁后 HideToTray -> 100% 恢复穿透且悬浮窗保持可见
+                showSettings.Invoke(win, null);
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                AssertUnlockedState(overlay, overlayHwnd);
+                hideToTray.Invoke(win, [false]);
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.True(overlay.IsVisible);
+                AssertLockedClickThroughState(overlay, overlayHwnd);
+
+                // 6) 再次显示并解锁后最小化主窗口 -> 100% 恢复穿透
+                win.Show();
+                win.WindowState = WindowState.Normal;
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                AssertUnlockedState(overlay, overlayHwnd);
+                win.WindowState = WindowState.Minimized;
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                AssertLockedClickThroughState(overlay, overlayHwnd);
+
+                // 7) 停用悬浮窗后事件订阅全部解绑（零泄漏）
+                win.SetHwMonitorEnabled(false);
+                WpfStaHost.Pump();
+                Assert.Null(typeof(HardwareMonitorWindow).GetField("DragPositionCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay));
+                Assert.Null(typeof(HardwareMonitorWindow).GetField("DragUnlockExitRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay));
             }
             finally
             {

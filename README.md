@@ -59,9 +59,10 @@
 ### 📊 Hardware Monitor Overlay
 
 - **Standalone, borderless, transparent, click-through & always-on-top**: backed by native Win32 ghost styles (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) plus `WM_NCHITTEST` / `WM_MOUSEACTIVATE` pass-through so it never steals focus, never blocks clicks or drags behind it, stays out of the taskbar and `Alt+Tab`, and remains visible even while JeffBox is hidden in the system tray; **lazy-initialized when off (zero extra windows, zero timers, 0% CPU)**
-- **Zero-NuGet native Windows telemetry (6 live metrics)**: monitors **CPU usage & temp**, **GPU usage & temp**, **RAM usage**, and **VRAM usage** using pure .NET 9 + Win32 / COM / PDH / NVML with safe multi-tier fallback (CPU temp: `HWiNFO SM2` → `LHM/OHM WMI` → throttled native PDH `ThermalZone` → `ACPI`; GPU: `NVIDIA NVML` → universal `DXGI + WDDM 2.4+ D3DKMT + PDH` + optional `AMD ADL`), requiring no admin privileges and surfacing live sensor source diagnostics in Settings
-- **Multi-monitor & mixed-DPI placement plus customizable look**: pick any connected display by stable device name (seamlessly falling back to the primary monitor if unplugged), choose from 7 anchor presets (`Top Left / Top Center / Top Right / Bottom Left / Bottom Center / Bottom Right / Custom`), fine-tune X/Y pixel offsets (`±8 px` steppers or direct input), dial **0%–95% background opacity** (pure transparent floating text with crisp drop shadow up to frosted translucent pill), switch **Horizontal bar / Vertical card** layouts and refresh interval (`1s / 1.5s / 2s / 3s`), with threshold warning colors and live Light/Dark/System theme sync
-- **Instant toggle**: assign a dedicated **global hotkey** in Settings → Hardware Monitor Overlay, click the checkable tray menu item, or toggle directly in Settings
+- **Zero-NuGet native Windows telemetry (CPU / GPU / RAM / VRAM / Net / Disk)**: monitors **CPU usage & temp**, **GPU usage & temp**, **RAM usage**, **VRAM usage**, **live download/upload Network Speed (`↓ / ↑`)**, and **Disk usage %** using pure .NET 9 + Win32 / COM / PDH / NVML with safe multi-tier fallback (CPU temp: `HWiNFO SM2` → `LHM/OHM WMI` → throttled native PDH `ThermalZone` → `ACPI`; GPU: `NVIDIA NVML` → universal `DXGI + WDDM 2.4+ D3DKMT + PDH` + optional `AMD ADL`; Network: native `iphlpapi.dll` `GetIfTable2` hardware-NIC deduplication; Disk: native `pdh.dll` active time % with `GetDiskFreeSpaceExW` fallback), requiring no admin privileges and surfacing live sensor source diagnostics in Settings
+- **Custom visible metrics, selective sampling & scalable font size**: independently toggle **CPU / GPU / RAM / VRAM / Net / Disk** in Settings (with a last-metric guard, smart horizontal separators with zero leading/trailing/double bars, and **`HwMetricMask` selective sampling so unchecked metrics perform zero probing work**); adjust **Font Size (`9–22 pt`)** live with proportional typography, padding, and column width scaling
+- **Multi-monitor mixed-DPI placement & temporary drag-unlock repositioning**: pick any connected display by stable device name (seamlessly falling back to the primary monitor if unplugged), choose from 7 anchor presets (`Top Left / Top Center / Top Right / Bottom Left / Bottom Center / Bottom Right / Custom`), fine-tune X/Y pixel offsets (`±8 px` steppers or direct input), or click **"Unlock Drag"** to temporarily lift click-through with a dashed accent outline (and a translucent grab backdrop even at `0%` opacity), drag the overlay directly to any monitor and position to auto-commit target display + custom coordinates, and immediately restore 100% click-through via **"Lock Click-Through"**, double-click / right-click on the overlay, `Esc`, closing Settings, minimizing, or hiding to tray
+- **Customizable look & instant toggle**: dial **0%–95% background opacity** (pure transparent floating text with crisp halo outline up to frosted translucent pill), switch **Horizontal bar / Vertical card** layouts and refresh interval (`1s / 1.5s / 2s / 3s`), with threshold warning colors, live Light/Dark/System theme sync, dedicated **global hotkey**, checkable tray menu item, and Settings toggle
 
 ### Global
 
@@ -155,12 +156,12 @@ JeffBox/
 │   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded on-demand STA icon LRU cache
 │   ├── Pinyin.cs / LauncherTarget.cs       # zero-dependency GB2312 Pinyin initials & URL/protocol/PATH resolver
 │   ├── Md*.cs                              # Markdown encoding IO, draft recovery, assets Recycle Bin cleaner, HTML/PDF export, bounded folder index
-│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # zero-NuGet multi-tier telemetry engine & multi-monitor mixed-DPI placement
+│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # zero-NuGet telemetry engine (CPU/GPU/RAM/VRAM/Net/Disk + HwMetricMask) & multi-monitor placement/drag reverse-lookup
 │   └── Attachments.cs                      # todo image attachments (safe filename & orphan cleanup)
 ├── Views/
 │   ├── MdToolView.* / MdBlockHost.cs / MdPreviewSelection.cs  # notes: virtualized blocks, split preview, cross-block copy
 │   ├── LaunchToolView.*                    # launcher: tiles, fuzzy/Pinyin search, drag sorting, category tabs
-│   ├── HardwareMonitorWindow.xaml(.cs)     # standalone transparent click-through topmost hardware monitor HUD (in-place zero-alloc ticks)
+│   ├── HardwareMonitorWindow.xaml(.cs)     # standalone transparent click-through HUD (font scaling, smart metric toggles, temporary drag-unlock, in-place zero-alloc ticks)
 │   ├── DateField.* / HotkeyBox.*           # date picker (year/month 3x3 jump) & LL-hook hotkey capture box
 │   └── ThemeDialog.cs                      # queued theme-aware modal dialogs
 ├── scripts/publish.ps1                     # builds FD / SC / SCFast into parameterized dir (default $env:TEMP) + SHA256SUMS.txt
@@ -176,7 +177,7 @@ JeffBox/
 - **Three-layer hotkey conflict diagnosis & occlusion-aware summon** — Windows offers no API to query hotkey ownership, so JeffBox combines a defaults knowledge base (checked against running processes) with **live response forensics**; summoning checks foreground ownership and Z-order occlusion (≥25%) before deciding to bring to front or hide
 - **Zero-package Chinese Pinyin matching** — derives Pinyin initials directly from GB2312 / `zh-CN` code-page ordering (using the BCL code-pages provider) for instant cross-category launcher search
 - **Custom title bar & clipboard defense chain** — WindowChrome maximization compensates with per-monitor `GetSystemMetricsForDpi`; clipboard paste tries raw PNG first, checks DIB alpha-loss, and warns on blank images
-- **Zero-NuGet hardware telemetry & click-through overlay** — samples CPU/GPU usage, temperatures, RAM, and VRAM via pure Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`), dynamic `nvml.dll`, `DXGI`, `D3DKMT`, native `pdh.dll`, and `HWiNFO SM2` with laptop-EC thermal throttling and no kernel drivers; renders into a `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` HUD with in-place zero-allocation metric updates
+- **Zero-NuGet hardware telemetry & click-through overlay** — samples CPU/GPU usage & temperatures, RAM, VRAM, network speed, and disk usage via pure Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetIfTable2`), dynamic `nvml.dll`, `DXGI`, `D3DKMT`, native `pdh.dll`, and `HWiNFO SM2` with `HwMetricMask` selective probing, laptop-EC thermal throttling, and no kernel drivers; renders into a `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` HUD with temporary drag-unlock repositioning and in-place zero-allocation updates
 
 ## Roadmap
 
@@ -189,7 +190,7 @@ JeffBox/
 - [x] Launcher cross-category fuzzy / Pinyin search & URL/protocol/arguments support
 - [x] Portable mode, Inno Setup installer script, CI workflow, manual update check & `--unregister` / `--quit` graceful cleanup
 - [x] v1.2: Upcoming (7d) filter + Pinyin/`#tag` operator search, natural-language quick input, advance reminders, Daily/Weekly review Markdown, interactive preview task checkboxes & code copy, Always-on-Top pin + Follow System theme, silent daily rolling auto-backups & Launcher `Alt+1..9` / Run as administrator
-- [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM telemetry, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
+- [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM, live network speed & disk usage, custom visible metrics with selective probing, 9–22 pt font scaling, temporary drag-unlock repositioning, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
 
 Feature requests and feedback are welcome in Issues (中文/English).
 
