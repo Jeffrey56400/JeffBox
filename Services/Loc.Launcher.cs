@@ -32,5 +32,9 @@ public sealed partial class Loc
         new("Launcher.RunAsAdmin", ("以管理员身份运行", "Run as administrator")),
         new("Launcher.OpenFileLocation", ("打开文件所在位置", "Open file location")),
         new("Launcher.OpenLocationFailedBody", ("无法打开所在位置：{0}", "Could not open file location: {0}")),
+        new("Launcher.ViewGrid", ("网格", "Grid")),
+        new("Launcher.ViewList", ("列表", "List")),
+        new("Launcher.ViewGridTip", ("网格磁贴视图", "Grid tile view")),
+        new("Launcher.ViewListTip", ("紧凑列表视图", "Compact list view")),
     ];
 }
