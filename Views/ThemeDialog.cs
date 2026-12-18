@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -17,7 +18,7 @@ using Orientation = System.Windows.Controls.Orientation;
 namespace TodoApp.Views;
 
 /// <summary>
-/// 应用内主题化对话框：遮罩 + 圆角卡片 + 缩放淡入，与设置/详情浮层同一套视觉语言，
+/// 应用内 Win11 Fluent 主题化对话框：轻遮罩 + 12px 圆角 1px 微描边卡片 + CubicEase 缩放淡入，
 /// 取代系统 MessageBox 和带系统标题栏的 InputDialog。
 /// 挂在主窗口根网格上，Task 返回结果；Esc / 点遮罩 = 取消；并发请求排队依次展示。
 /// </summary>
@@ -61,7 +62,7 @@ public static class ThemeDialog
                     var titleTb = new TextBlock
                     {
                         Text = title,
-                        FontSize = 13,
+                        FontSize = 14.5,
                         FontWeight = FontWeights.SemiBold,
                         TextWrapping = TextWrapping.Wrap,
                     };
@@ -110,7 +111,7 @@ public static class ThemeDialog
                 var card = new StackPanel();
                 card.Children.Add(MessageBlock(message));
                 var ok = PrimaryButton(okText ?? Loc.Get("Ok"), danger);
-                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                var cancel = SecondaryButton(Loc.Get("Cancel"));
                 card.Children.Add(ButtonRow(cancel, ok));
 
                 var buttons = new List<Button> { ok, cancel };
@@ -135,8 +136,8 @@ public static class ThemeDialog
                 var card = new StackPanel();
                 card.Children.Add(MessageBlock(message));
                 var save = PrimaryButton(Loc.Get("Save"), danger: false);
-                var discard = new Button { Style = Ghost(), Content = Loc.Get("DontSave") };
-                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                var discard = SecondaryButton(Loc.Get("DontSave"));
+                var cancel = SecondaryButton(Loc.Get("Cancel"));
                 var row = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
@@ -144,9 +145,9 @@ public static class ThemeDialog
                     Margin = new Thickness(0, 18, 0, 0),
                 };
                 row.Children.Add(cancel);
-                row.Children.Add(new Border { Width = 10 });
+                row.Children.Add(new Border { Width = 8 });
                 row.Children.Add(discard);
-                row.Children.Add(new Border { Width = 10 });
+                row.Children.Add(new Border { Width = 8 });
                 row.Children.Add(save);
                 card.Children.Add(row);
 
@@ -174,7 +175,7 @@ public static class ThemeDialog
                 var titleTb = new TextBlock
                 {
                     Text = title,
-                    FontSize = 13,
+                    FontSize = 14.5,
                     FontWeight = FontWeights.SemiBold,
                 };
                 titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMain");
@@ -185,6 +186,7 @@ public static class ThemeDialog
                     Text = prompt,
                     FontSize = 12,
                     Margin = new Thickness(1, 6, 0, 10),
+                    TextWrapping = TextWrapping.Wrap,
                 };
                 promptTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
                 card.Children.Add(promptTb);
@@ -193,17 +195,58 @@ public static class ThemeDialog
                 {
                     Text = initial,
                     FontSize = 13,
-                    Padding = new Thickness(10, 8, 10, 8),
+                    Padding = new Thickness(10, 7, 10, 8),
                     BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent,
                     VerticalContentAlignment = VerticalAlignment.Center,
                 };
-                box.SetResourceReference(TextBox.BackgroundProperty, "Surface2");
-                box.SetResourceReference(TextBox.ForegroundProperty, "TextBody");
+                box.SetResourceReference(TextBox.ForegroundProperty, "TextMain");
                 box.SetResourceReference(TextBox.CaretBrushProperty, "Accent");
-                card.Children.Add(box);
+                string a11yName = !string.IsNullOrWhiteSpace(prompt)
+                    ? prompt
+                    : !string.IsNullOrWhiteSpace(title)
+                        ? title
+                        : Loc.Get("Controls.DialogInputName");
+                AutomationProperties.SetName(box, a11yName);
+
+                var focusStrip = new Border
+                {
+                    Height = 1.5,
+                    CornerRadius = new CornerRadius(1),
+                    Margin = new Thickness(2, 0, 2, 0),
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    IsHitTestVisible = false,
+                };
+                focusStrip.SetResourceReference(Border.BackgroundProperty, "InputBottomIdle");
+
+                var inputGrid = new Grid();
+                inputGrid.Children.Add(box);
+                inputGrid.Children.Add(focusStrip);
+
+                var inputShell = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1),
+                    SnapsToDevicePixels = true,
+                    Child = inputGrid,
+                };
+                inputShell.SetResourceReference(Border.BackgroundProperty, "Surface2");
+                inputShell.SetResourceReference(Border.BorderBrushProperty, "Line");
+
+                void SyncInputFocus(object? _, RoutedEventArgs __)
+                {
+                    bool focused = box.IsKeyboardFocusWithin;
+                    focusStrip.Height = focused ? 2.0 : 1.0;
+                    focusStrip.SetResourceReference(Border.BackgroundProperty, focused ? "Accent" : "InputBottomIdle");
+                    inputShell.SetResourceReference(Border.BorderBrushProperty, focused ? "Accent" : "Line");
+                }
+                box.GotKeyboardFocus += SyncInputFocus;
+                box.LostKeyboardFocus += SyncInputFocus;
+
+                card.Children.Add(inputShell);
 
                 var ok = PrimaryButton(Loc.Get("Ok"), danger: false);
-                var cancel = new Button { Style = Ghost(), Content = Loc.Get("Cancel") };
+                var cancel = SecondaryButton(Loc.Get("Cancel"));
                 card.Children.Add(ButtonRow(cancel, ok));
 
                 ok.IsEnabled = initial.Trim().Length > 0;
@@ -237,13 +280,28 @@ public static class ThemeDialog
         {
             Text = message,
             FontSize = 13,
+            LineHeight = 19,
             TextWrapping = TextWrapping.Wrap,
         };
         tb.SetResourceReference(TextBlock.ForegroundProperty, "TextBody");
         return tb;
     }
 
-    static Style Ghost() => (Style)Application.Current.FindResource("GhostBtn");
+    static Button SecondaryButton(string text)
+    {
+        var btn = new Button
+        {
+            Style = (Style)Application.Current.FindResource("ChipBtn"),
+            Content = text,
+            FontSize = 12.5,
+            Padding = new Thickness(14, 6, 14, 6),
+            MinWidth = 80,
+        };
+        btn.SetResourceReference(Control.ForegroundProperty, "TextBody");
+        btn.SetResourceReference(Control.BackgroundProperty, "Surface2");
+        btn.SetResourceReference(Control.BorderBrushProperty, Theme.CardBorderBrushKey);
+        return btn;
+    }
 
     static Button PrimaryButton(string text, bool danger) => new()
     {
@@ -261,7 +319,7 @@ public static class ThemeDialog
             Margin = new Thickness(0, 18, 0, 0),
         };
         row.Children.Add(cancel);
-        row.Children.Add(new Border { Width = 10 });
+        row.Children.Add(new Border { Width = 8 });
         row.Children.Add(ok);
         return row;
     }
@@ -352,26 +410,30 @@ public static class ThemeDialog
 
         var shadow = new System.Windows.Media.Effects.DropShadowEffect
         {
-            BlurRadius = 30,
+            BlurRadius = 28,
             ShadowDepth = 8,
-            Opacity = Theme.IsDark ? 0.50 : 0.30,
+            Direction = 270,
+            Opacity = Theme.IsDark ? 0.48 : 0.24,
             Color = Theme.Color("ShadowColor"),
         };
 
         var cardBorder = new Border
         {
-            Width = 380,
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(22, 18, 22, 18),
+            Width = 388,
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(22, 20, 22, 18),
             Margin = new Thickness(0, 16, 0, 16),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
+            SnapsToDevicePixels = true,
             Child = card,
             RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new ScaleTransform(0.96, 0.96),
+            RenderTransform = new ScaleTransform(0.97, 0.97),
             Effect = shadow,
         };
         cardBorder.SetResourceReference(Border.BackgroundProperty, "Card");
+        cardBorder.SetResourceReference(Border.BorderBrushProperty, Theme.CardBorderBrushKey);
         cardBorder.SetBinding(FrameworkElement.MaxHeightProperty,
             new System.Windows.Data.Binding("ActualHeight") { Source = win });
 
@@ -392,7 +454,7 @@ public static class ThemeDialog
         void OnThemeChanged(string mode)
         {
             shadow.Color = Theme.Color("ShadowColor", mode);
-            shadow.Opacity = mode == Theme.Dark ? 0.50 : 0.30;
+            shadow.Opacity = mode == Theme.Dark ? 0.48 : 0.24;
         }
         Theme.Changed += OnThemeChanged;
         overlay.Unloaded += (_, _) => Theme.Changed -= OnThemeChanged;
@@ -410,7 +472,7 @@ public static class ThemeDialog
             overlay.IsEnabled = false;
             actions[resultIndex]();
 
-            var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150));
+            var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140));
             fade.Completed += (_, _) => root.Children.Remove(overlay);
             mask.BeginAnimation(UIElement.OpacityProperty, fade);
             cardBorder.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -418,7 +480,7 @@ public static class ThemeDialog
             var toRestore = Pending.Count == 0 ? _restoreFocus : null;
             if (Pending.Count == 0) _restoreFocus = null;
 
-            // 立即释放占位并出队下一个，不依赖 150ms 淡出动画结束
+            // 立即释放占位并出队下一个，不依赖淡出动画结束
             AdvanceQueue();
 
             if (toRestore is UIElement el && el.IsVisible && el.IsEnabled && el.Focusable &&
@@ -448,8 +510,8 @@ public static class ThemeDialog
             buttons[i].Click += (_, _) => Close(idx);
         }
 
-        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180));
-        var scale = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(220))
+        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
+        var scale = new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(180))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         };

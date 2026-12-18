@@ -1,13 +1,17 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Shell;
 using TodoApp.Services;
 using TodoApp.Views;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
+using ColorConverter = System.Windows.Media.ColorConverter;
+using Point = System.Windows.Point;
 
 namespace JeffBox.Tests;
 
@@ -26,7 +30,7 @@ public class ThemeContrastTests
     [MemberData(nameof(ThemeModes))]
     public void TextAndSurfacePairs_MeetWcagAaContrast(string mode)
     {
-        var surfaces = new[] { "Bg", "Card", "Surface2", "Pill", "HoverBg", "CalTaskBg", "CalEmptyBg" };
+        var surfaces = new[] { "ShellBg", "Bg", "Card", "Surface2", "Pill", "HoverBg", "SubtleFill", "CalTaskBg", "CalEmptyBg" };
         var textKeys = new[] { "TextMain", "TextBody", "TextSub", "TextFaint" };
 
         foreach (var fg in textKeys)
@@ -339,6 +343,322 @@ public class ThemeContrastTests
             {
                 Loc.Init(prevLang);
                 Theme.Apply(prev);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void AllAccentPresets_AndAdversarialSystemAccents_MeetWcagAaInLightAndDark()
+    {
+        var prevMode = Theme.RequestedMode;
+        var prevAccent = Theme.RequestedAccent;
+        var prevSysAccent = Theme.SystemAccentOverride;
+        var surfaces = new[]
+        {
+            "ShellBg", "Bg", "Card", "Surface2", "Pill", "HoverBg",
+            "SubtleFill", "ChipBg", "SegCheckedBg", "CalTaskBg", "CalEmptyBg",
+        };
+
+        try
+        {
+            Assert.Equal(5, Theme.AccentPresets.Count);
+            Assert.Contains(Theme.AccentBlue, Theme.AccentPresets);
+            Assert.Contains(Theme.AccentSystem, Theme.AccentPresets);
+            Assert.Contains(Theme.AccentEmerald, Theme.AccentPresets);
+            Assert.Contains(Theme.AccentViolet, Theme.AccentPresets);
+            Assert.Contains(Theme.AccentAmber, Theme.AccentPresets);
+
+            void AssertCurrentAccentMeetsWcag(string label)
+            {
+                foreach (var mode in new[] { Theme.Light, Theme.Dark })
+                {
+                    Assert.True(PairContrast("OnAccent", "Accent", mode) >= 4.5,
+                        $"[{label}/{mode}] OnAccent on Accent contrast {PairContrast("OnAccent", "Accent", mode):F2}:1 < 4.50:1");
+                    Assert.True(PairContrast("OnAccent", "AccentHover", mode) >= 4.5,
+                        $"[{label}/{mode}] OnAccent on AccentHover contrast {PairContrast("OnAccent", "AccentHover", mode):F2}:1 < 4.50:1");
+                    Assert.True(PairContrast("OnAccent", "AccentPress", mode) >= 4.5,
+                        $"[{label}/{mode}] OnAccent on AccentPress contrast {PairContrast("OnAccent", "AccentPress", mode):F2}:1 < 4.50:1");
+                    Assert.True(PairContrast("AccentDisabledFg", "AccentDisabledBg", mode) >= 4.5,
+                        $"[{label}/{mode}] AccentDisabledFg on AccentDisabledBg contrast {PairContrast("AccentDisabledFg", "AccentDisabledBg", mode):F2}:1 < 4.50:1");
+
+                    foreach (var bg in surfaces)
+                    {
+                        var ratio = PairContrast("Accent", bg, mode);
+                        Assert.True(ratio >= 4.5,
+                            $"[{label}/{mode}] Accent on {bg} contrast {ratio:F2}:1 < 4.50:1");
+                    }
+                }
+            }
+
+            // 1. All 5 presets (including "system" when DWM accent is unavailable -> falls back to blue)
+            Theme.SystemAccentOverride = () => null;
+            foreach (var preset in Theme.AccentPresets)
+            {
+                Theme.Apply(Theme.Light, preset);
+                Assert.Equal(preset, Theme.RequestedAccent);
+                AssertCurrentAccentMeetsWcag($"preset:{preset}");
+            }
+
+            // 2. Adversarial system RGB colors (yellow, white, black, neon cyan, Win11 blue, lime, red, magenta)
+            var adversarialHexes = new[]
+            {
+                "#FFFF00", "#FFFFFF", "#000000", "#00FFFF",
+                "#0078D4", "#00FF00", "#FF0000", "#FF00FF", "#808080",
+            };
+            foreach (var hex in adversarialHexes)
+            {
+                var raw = (Color)ColorConverter.ConvertFromString(hex);
+                Theme.SystemAccentOverride = () => raw;
+                Theme.Apply(Theme.Light, Theme.AccentSystem);
+                AssertCurrentAccentMeetsWcag($"system:{hex}");
+            }
+        }
+        finally
+        {
+            Theme.SystemAccentOverride = prevSysAccent;
+            Theme.Apply(prevMode, prevAccent);
+        }
+    }
+
+    [Fact]
+    public void FluentSurfaceTokens_CardBorderBrush_AndSystemAccentRefresh_UpdateDynamically()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var prevMode = Theme.RequestedMode;
+            var prevAccent = Theme.RequestedAccent;
+            var prevSysDark = Theme.SystemUsesDarkOverride;
+            var prevSysAccent = Theme.SystemAccentOverride;
+            var win = new Window { Width = 300, Height = 200, ShowActivated = false, Content = new Grid() };
+            try
+            {
+                var newTokenKeys = new[] { "ShellBg", "WindowStroke", "SubtleFill", "InputBottomIdle" };
+                foreach (var key in newTokenKeys)
+                {
+                    Assert.True(Theme.HasBrush(key), $"Expected HasBrush('{key}')");
+                    Assert.True(Application.Current.Resources.Contains(key), $"Expected resource '{key}'");
+                }
+                Assert.True(Theme.HasBrush("CardBorderBrush"));
+                Assert.True(Application.Current.Resources.Contains("CardBorderBrush"));
+
+                var cardBd = new Border { BorderThickness = new Thickness(1) };
+                cardBd.SetResourceReference(Border.BackgroundProperty, "ShellBg");
+                cardBd.SetResourceReference(Border.BorderBrushProperty, "CardBorderBrush");
+                ((Grid)win.Content).Children.Add(cardBd);
+                win.Show();
+
+                // Light mode: CardBorderBrush is frozen SolidColorBrush #E1E5F0
+                Theme.Apply(Theme.Light, Theme.AccentBlue);
+                WpfStaHost.Pump();
+
+                var lightCardBorder = Assert.IsType<SolidColorBrush>(Theme.Brush("CardBorderBrush"));
+                Assert.True(lightCardBorder.IsFrozen);
+                Assert.Equal((Color)ColorConverter.ConvertFromString("#E1E5F0"), lightCardBorder.Color);
+                Assert.Same(lightCardBorder, cardBd.BorderBrush);
+                Assert.Equal((Color)ColorConverter.ConvertFromString("#EEF1F6"), ((SolidColorBrush)cardBd.Background).Color);
+
+                // Dark mode: CardBorderBrush updates dynamically to frozen vertical LinearGradientBrush (#434A5E -> #2E3444)
+                Theme.Apply(Theme.Dark, Theme.AccentEmerald);
+                WpfStaHost.Pump();
+
+                var darkCardBorder = Assert.IsType<LinearGradientBrush>(Theme.Brush("CardBorderBrush"));
+                Assert.True(darkCardBorder.IsFrozen);
+                Assert.Equal(new Point(0, 0), darkCardBorder.StartPoint);
+                Assert.Equal(new Point(0, 1), darkCardBorder.EndPoint);
+                Assert.Equal((Color)ColorConverter.ConvertFromString("#434A5E"), darkCardBorder.GradientStops[0].Color);
+                Assert.Equal((Color)ColorConverter.ConvertFromString("#2E3444"), darkCardBorder.GradientStops[^1].Color);
+                Assert.Same(darkCardBorder, cardBd.BorderBrush);
+                Assert.Equal((Color)ColorConverter.ConvertFromString("#14161D"), ((SolidColorBrush)cardBd.Background).Color);
+
+                // ApplyAccent updates Accent and AccentShadowColor live without changing mode
+                var emeraldAccent = Theme.Color("Accent");
+                Theme.ApplyAccent(Theme.AccentViolet);
+                WpfStaHost.Pump();
+                Assert.Equal(Theme.Dark, Theme.Current);
+                Assert.Equal(Theme.AccentViolet, Theme.RequestedAccent);
+                Assert.NotEqual(emeraldAccent, Theme.Color("Accent"));
+                Assert.Equal(Theme.Color("Accent"), Assert.IsType<Color>(Application.Current.Resources["AccentShadowColor"]));
+
+                // RefreshSystemThemeIfNeeded reacts when RequestedAccent == "system" and OS accent changes
+                Color sysColor = Color.FromRgb(0x00, 0x78, 0xD4);
+                Theme.SystemAccentOverride = () => sysColor;
+                Theme.Apply(Theme.Light, Theme.AccentSystem);
+                Assert.False(Theme.RefreshSystemThemeIfNeeded());
+
+                var beforeChange = Theme.Color("Accent");
+                sysColor = Color.FromRgb(0x10, 0x89, 0x3E);
+                Assert.True(Theme.RefreshSystemThemeIfNeeded());
+                Assert.NotEqual(beforeChange, Theme.Color("Accent"));
+            }
+            finally
+            {
+                Theme.SystemUsesDarkOverride = prevSysDark;
+                Theme.SystemAccentOverride = prevSysAccent;
+                Theme.Apply(prevMode, prevAccent);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void Win11Backdrop_ResolvesTiers_AndAppliesSafelyAcrossWin10AndWin11()
+    {
+        var prevBuild = Win11Backdrop.OsBuildOverride;
+        var prevTrans = Win11Backdrop.TransparencyEnabledOverride;
+        var prevMode = Theme.RequestedMode;
+        var prevAccent = Theme.RequestedAccent;
+
+        try
+        {
+            // 1. Tier matrix across Win10 (19045), Win11 21H2 (22000), Win11 22H2+ (22621 / 26100)
+            Win11Backdrop.OsBuildOverride = () => 19045;
+            Win11Backdrop.TransparencyEnabledOverride = () => true;
+            Assert.Equal(BackdropTier.Win10Solid, Win11Backdrop.ResolveTier());
+
+            Win11Backdrop.OsBuildOverride = () => 22000;
+            Win11Backdrop.TransparencyEnabledOverride = () => true;
+            Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.ResolveTier());
+
+            Win11Backdrop.OsBuildOverride = () => 22621;
+            Win11Backdrop.TransparencyEnabledOverride = () => true;
+            Assert.Equal(BackdropTier.Win11Mica, Win11Backdrop.ResolveTier());
+
+            Win11Backdrop.OsBuildOverride = () => 22621;
+            Win11Backdrop.TransparencyEnabledOverride = () => false;
+            Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.ResolveTier());
+
+            Win11Backdrop.OsBuildOverride = () => 26100;
+            Win11Backdrop.TransparencyEnabledOverride = () => true;
+            Assert.Equal(BackdropTier.Win11Mica, Win11Backdrop.ResolveTier());
+
+            Win11Backdrop.OsBuildOverride = () => 26100;
+            Win11Backdrop.TransparencyEnabledOverride = () => false;
+            Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.ResolveTier());
+
+            // 2. Safe no-throw Apply on offscreen window (before & after HWND creation, across tiers & WindowState)
+            WpfStaHost.Run(() =>
+            {
+                var chrome = new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(0) };
+                var win = new Window
+                {
+                    Width = 360,
+                    Height = 240,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -20000,
+                    Top = -20000,
+                    Content = new Grid(),
+                };
+                WindowChrome.SetWindowChrome(win, chrome);
+                try
+                {
+                    // Pre-HWND call with IntPtr.Zero must not throw and still updates WindowChrome
+                    Win11Backdrop.OsBuildOverride = () => 26100;
+                    Win11Backdrop.TransparencyEnabledOverride = () => true;
+                    Assert.Equal(BackdropTier.Win11Mica, Win11Backdrop.Apply(win, IntPtr.Zero, isDark: false));
+                    Assert.Equal(new Thickness(-1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+
+                    var hwnd = new WindowInteropHelper(win).EnsureHandle();
+                    var src = HwndSource.FromHwnd(hwnd);
+                    Assert.NotNull(src?.CompositionTarget);
+
+                    // Win11Mica -> Transparent composition background + GlassFrameThickness(-1)
+                    Assert.Equal(BackdropTier.Win11Mica, Win11Backdrop.Apply(win, hwnd, isDark: true));
+                    Assert.Equal(Colors.Transparent, src!.CompositionTarget!.BackgroundColor);
+                    Assert.Equal(new Thickness(-1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+
+                    // Win11RoundSolid (transparency disabled) -> ShellBg composition background + GlassFrameThickness(0)
+                    Win11Backdrop.TransparencyEnabledOverride = () => false;
+                    Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.Apply(win, hwnd, isDark: true));
+                    Assert.Equal(Theme.Color("ShellBg", Theme.Dark), src.CompositionTarget.BackgroundColor);
+                    Assert.Equal(new Thickness(0), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+
+                    // Win10Solid -> ShellBg composition background + GlassFrameThickness(0)
+                    Win11Backdrop.OsBuildOverride = () => 19045;
+                    Assert.Equal(BackdropTier.Win10Solid, Win11Backdrop.Apply(win, hwnd, isDark: false));
+                    Assert.Equal(Theme.Color("ShellBg", Theme.Light), src.CompositionTarget.BackgroundColor);
+                    Assert.Equal(new Thickness(0), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+                }
+                finally
+                {
+                    win.Close();
+                    WpfStaHost.Pump();
+                }
+            });
+        }
+        finally
+        {
+            Win11Backdrop.OsBuildOverride = prevBuild;
+            Win11Backdrop.TransparencyEnabledOverride = prevTrans;
+            Theme.Apply(prevMode, prevAccent);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_AccentColorAndLauncherViewMode_NormalizeAndPersist()
+    {
+        Assert.Equal("blue", AppSettings.NormalizeAccentColor(null));
+        Assert.Equal("blue", AppSettings.NormalizeAccentColor(""));
+        Assert.Equal("blue", AppSettings.NormalizeAccentColor("neon-pink"));
+        Assert.Equal("system", AppSettings.NormalizeAccentColor(" System "));
+        Assert.Equal("emerald", AppSettings.NormalizeAccentColor("EMERALD"));
+        Assert.Equal("violet", AppSettings.NormalizeAccentColor("Violet"));
+        Assert.Equal("amber", AppSettings.NormalizeAccentColor("amber"));
+
+        Assert.Equal("grid", AppSettings.NormalizeLauncherViewMode(null));
+        Assert.Equal("grid", AppSettings.NormalizeLauncherViewMode(""));
+        Assert.Equal("grid", AppSettings.NormalizeLauncherViewMode("cards"));
+        Assert.Equal("grid", AppSettings.NormalizeLauncherViewMode("GRID"));
+        Assert.Equal("list", AppSettings.NormalizeLauncherViewMode(" List "));
+
+        using var sb = new SandboxScope();
+        var s = new AppSettings
+        {
+            AccentColor = "  VIOLET ",
+            LauncherViewMode = " LIST ",
+        };
+        s.Save();
+
+        var loaded = AppSettings.Load();
+        Assert.Equal("violet", loaded.AccentColor);
+        Assert.Equal("list", loaded.LauncherViewMode);
+    }
+
+    [Fact]
+    public void HardwareMonitorWindow_UsesFluent8pxPillRadius_AndGradientHighlightBorder_WhileKeepingBitmapCache()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var prevMode = Theme.RequestedMode;
+            var prevAccent = Theme.RequestedAccent;
+            var win = new HardwareMonitorWindow();
+            try
+            {
+                Theme.Apply(Theme.Dark);
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: false, fontSize: 12.0);
+                win.Show();
+                WpfStaHost.Pump();
+
+                var surface = (Border)win.FindName("SurfaceBorder");
+                Assert.Equal(new CornerRadius(8), surface.CornerRadius);
+                Assert.IsType<BitmapCache>(surface.CacheMode);
+                Assert.Null(surface.Child);
+
+                var stroke = Assert.IsType<LinearGradientBrush>(surface.BorderBrush);
+                Assert.True(stroke.IsFrozen);
+                Assert.True(stroke.GradientStops[0].Color.A > stroke.GradientStops[^1].Color.A);
+
+                // Pure 0% transparent floating mode clears pill border to Transparent
+                win.SetBackgroundOpacity(0.0);
+                Assert.Same(Brushes.Transparent, surface.BorderBrush);
+            }
+            finally
+            {
+                Theme.Apply(prevMode, prevAccent);
                 win.Close();
                 WpfStaHost.Pump();
             }

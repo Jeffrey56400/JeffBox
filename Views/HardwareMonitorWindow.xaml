@@ -16,12 +16,14 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
+        Typography.NumeralAlignment="Tabular"
+        Typography.NumeralStyle="Lining"
         FontFamily="Consolas, Segoe UI">
     <Grid x:Name="RootGrid" IsHitTestVisible="False">
         <!-- 静态背景胶囊层：单独承载阴影效果并启用 BitmapCache，避免每秒刷新指标文字时重跑模糊着色器 -->
         <Border x:Name="SurfaceBorder"
                 Margin="10"
-                CornerRadius="10"
+                CornerRadius="8"
                 BorderThickness="1"
                 CacheMode="BitmapCache"
                 IsHitTestVisible="False" />
@@ -162,8 +164,8 @@
         <!-- 临时解锁拖动定位时的虚线视觉指引框（置顶不挡点击，默认折叠，保持 Margin=10 不裁切阴影） -->
         <Rectangle x:Name="DragGuideBorder"
                    Margin="10"
-                   RadiusX="10"
-                   RadiusY="10"
+                   RadiusX="8"
+                   RadiusY="8"
                    StrokeThickness="1.5"
                    StrokeDashArray="4 2"
                    Fill="Transparent"

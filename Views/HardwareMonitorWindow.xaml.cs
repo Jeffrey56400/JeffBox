@@ -894,7 +894,7 @@ public partial class HardwareMonitorWindow : Window
         double padY = Math.Round((_verticalLayout ? 9.0 : 6.0) * scale);
         ContentBorder.Padding = new Thickness(padX, padY, padX, padY);
 
-        double radius = Math.Clamp(Math.Round((_verticalLayout ? 11.0 : 10.0) * scale), 8.0, 16.0);
+        double radius = Math.Clamp(Math.Round(8.0 * scale), 6.0, 14.0);
         SurfaceBorder.CornerRadius = new CornerRadius(radius);
         DragGuideBorder.RadiusX = radius;
         DragGuideBorder.RadiusY = radius;
@@ -1067,12 +1067,28 @@ public partial class HardwareMonitorWindow : Window
             DragGuideBorder.Stroke = FreezeBrush(Theme.Color("Accent"));
             DragGuideBorder.Visibility = Visibility.Visible;
         }
+        else if (floatingContrast)
+        {
+            byte borderAlpha = (byte)Math.Round(effectiveOpacity * 100.0);
+            SurfaceBorder.BorderBrush = borderAlpha == 0
+                ? Brushes.Transparent
+                : FreezeBrush(Color.FromArgb(borderAlpha, lineBase.R, lineBase.G, lineBase.B));
+            DragGuideBorder.Visibility = Visibility.Collapsed;
+        }
         else
         {
-            byte borderAlpha = floatingContrast
-                ? (byte)Math.Round(effectiveOpacity * 110.0)
-                : (byte)Math.Round(effectiveOpacity * (dark ? 215.0 : 230.0));
-            SurfaceBorder.BorderBrush = FreezeBrush(Color.FromArgb(borderAlpha, lineBase.R, lineBase.G, lineBase.B));
+            // Win11 Fluent 亚克力胶囊顶边高光渐变描边（静态冻结并缓存于 SurfaceBorder.BitmapCache，每帧采样零分配）
+            byte topAlpha = (byte)Math.Clamp((int)Math.Round(effectiveOpacity * (dark ? 235.0 : 245.0)), 0, 255);
+            byte bottomAlpha = (byte)Math.Clamp((int)Math.Round(effectiveOpacity * (dark ? 185.0 : 220.0)), 0, 255);
+            var topRgb = dark ? Color.FromRgb(0x55, 0x5F, 0x78) : Color.FromRgb(0xDC, 0xE1, 0xEE);
+            var bottomRgb = dark ? Color.FromRgb(0x2D, 0x33, 0x44) : Color.FromRgb(0xC5, 0xCD, 0xDF);
+            var pillStroke = new LinearGradientBrush(
+                Color.FromArgb(topAlpha, topRgb.R, topRgb.G, topRgb.B),
+                Color.FromArgb(bottomAlpha, bottomRgb.R, bottomRgb.G, bottomRgb.B),
+                new System.Windows.Point(0, 0),
+                new System.Windows.Point(0, 1));
+            pillStroke.Freeze();
+            SurfaceBorder.BorderBrush = pillStroke;
             DragGuideBorder.Visibility = Visibility.Collapsed;
         }
 

@@ -13,5 +13,6 @@ public sealed partial class Loc
         new("Controls.DateNextName", ("下一页", "Next")),
         new("Controls.HotkeyBoxName", ("快捷键输入框：{0}", "Hotkey input: {0}")),
         new("Controls.HotkeyOffName", ("停用{0}", "Disable {0}")),
+        new("Controls.DialogInputName", ("输入内容", "Dialog text input")),
     };
 }
