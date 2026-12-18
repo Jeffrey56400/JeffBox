@@ -91,8 +91,85 @@ public partial class MainWindow
 
     void OnTodoThemeChanged(string _)
     {
+        ApplyWindowBackdrop();
+        SyncAccentSwatchColors();
+        UpdateDetailDrawerShadow();
         if (_ready && _calMode)
             BuildCalendar();
+    }
+
+    void ListToolbar_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateTodoToolbarResponsiveLayout(e.NewSize.Width);
+
+    internal void UpdateTodoToolbarResponsiveLayout(double? availableWidth = null)
+    {
+        if (ListToolbar == null || FilterPillBorder == null || SearchHostGrid == null ||
+            QuickChipsPanel == null || SortCombo == null)
+            return;
+
+        double w = availableWidth ?? (ListToolbar.ActualWidth > 0 ? ListToolbar.ActualWidth : 600);
+        bool wrap = w > 0 && w < 520;
+
+        if (wrap)
+        {
+            ToolbarColFilter.Width = GridLength.Auto;
+            ToolbarColGap1.Width = new GridLength(8);
+            ToolbarColSearch.Width = new GridLength(1, GridUnitType.Star);
+            ToolbarColGap2.Width = new GridLength(6);
+            ToolbarColChips.Width = GridLength.Auto;
+            ToolbarColGap3.Width = new GridLength(0);
+            ToolbarColSort.Width = GridLength.Auto;
+
+            Grid.SetRow(FilterPillBorder, 0);
+            Grid.SetColumn(FilterPillBorder, 0);
+            Grid.SetColumnSpan(FilterPillBorder, 1);
+
+            Grid.SetRow(SortCombo, 0);
+            Grid.SetColumn(SortCombo, 4);
+            Grid.SetColumnSpan(SortCombo, 3);
+            SortCombo.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
+
+            Grid.SetRow(SearchHostGrid, 1);
+            Grid.SetColumn(SearchHostGrid, 0);
+            Grid.SetColumnSpan(SearchHostGrid, 3);
+            SearchHostGrid.Margin = new Thickness(0, 6, 0, 0);
+
+            Grid.SetRow(QuickChipsPanel, 1);
+            Grid.SetColumn(QuickChipsPanel, 4);
+            Grid.SetColumnSpan(QuickChipsPanel, 3);
+            QuickChipsPanel.Margin = new Thickness(0, 6, 0, 0);
+            QuickChipsPanel.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
+        }
+        else
+        {
+            ToolbarColFilter.Width = GridLength.Auto;
+            ToolbarColGap1.Width = new GridLength(8);
+            ToolbarColSearch.Width = new GridLength(1, GridUnitType.Star);
+            ToolbarColGap2.Width = new GridLength(6);
+            ToolbarColChips.Width = GridLength.Auto;
+            ToolbarColGap3.Width = new GridLength(6);
+            ToolbarColSort.Width = GridLength.Auto;
+
+            Grid.SetRow(FilterPillBorder, 0);
+            Grid.SetColumn(FilterPillBorder, 0);
+            Grid.SetColumnSpan(FilterPillBorder, 1);
+
+            Grid.SetRow(SearchHostGrid, 0);
+            Grid.SetColumn(SearchHostGrid, 2);
+            Grid.SetColumnSpan(SearchHostGrid, 1);
+            SearchHostGrid.Margin = new Thickness(0);
+
+            Grid.SetRow(QuickChipsPanel, 0);
+            Grid.SetColumn(QuickChipsPanel, 4);
+            Grid.SetColumnSpan(QuickChipsPanel, 1);
+            QuickChipsPanel.Margin = new Thickness(0);
+            QuickChipsPanel.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+
+            Grid.SetRow(SortCombo, 0);
+            Grid.SetColumn(SortCombo, 6);
+            Grid.SetColumnSpan(SortCombo, 1);
+            SortCombo.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
+        }
     }
 
     void InitTodoInputsAndTimers()
@@ -263,8 +340,13 @@ public partial class MainWindow
     {
         if (_tab != ToolTab.Todo || TodoView.Visibility != Visibility.Visible)
             return false;
-        if (DetailOverlay.Visibility == Visibility.Visible || SettingsOverlay.Visibility == Visibility.Visible)
+        if (SettingsOverlay.Visibility == Visibility.Visible)
             return false;
+        if (DetailOverlay.Visibility == Visibility.Visible)
+        {
+            if (!IsDetailSplitMode || IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, DetailOverlay))
+                return false;
+        }
 
         if (MoveOverlay.Visibility == Visibility.Visible)
         {

@@ -4,15 +4,15 @@ using System.Windows.Data;
 
 namespace TodoApp;
 
-/// <summary>层级 → 卡片缩进（子级层层右移）</summary>
+/// <summary>层级 → 子任务树行缩进（根任务为 0，子任务紧凑左缩进）</summary>
 public class LevelIndentConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
         if (!TryToInt(value, out var level) || level <= 0)
             return new Thickness(0);
-        var left = 6 + 12 * Math.Min(level, 3);
-        return new Thickness(left, 0, 0, 8);
+        var left = level <= 3 ? 12 + 2 * level : 8;
+        return new Thickness(left, 2, 0, 0);
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -47,15 +47,20 @@ public class LevelIndentConverter : IValueConverter
     }
 }
 
-/// <summary>层级 → 卡片缩放（越深略小，3 层封底）</summary>
+/// <summary>层级 → 字号/布局缩放（Fluent 去套娃树恒为 1.0，保持全层级清晰易读）</summary>
 public class LevelScaleConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        if (!LevelIndentConverter.TryToInt(value, out var level))
-            return 1.0;
-        return 1.0 - 0.05 * Math.Min(level, 3);
-    }
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => 1.0;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>层级 &gt; 0 → true（供 TodoCard 切换根卡片 / 扁平子任务树行样式）</summary>
+public class IsSubtaskConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        LevelIndentConverter.TryToInt(value, out var level) && level > 0;
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();

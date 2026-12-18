@@ -15,12 +15,18 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    public const double SettingsCompactThresholdWidth = 560.0;
+
     long _settingsShownAt;     // 设置浮层独立计时
     AppSettings _settings = new();
     bool _posComboReady;
+    bool _accentUiSyncing;
+    bool _suppressSettingsNavScrollSync;
     IInputElement? _settingsReturnFocus;
     bool _checkingUpdates;
     bool _removingIntegration;
+
+    internal bool IsSettingsCompactMode { get; private set; }
 
     void SyncCloseBehavior()
     {
@@ -82,19 +88,54 @@ public partial class MainWindow
         SettingsBtn.ToolTip = Loc.Get("SettingsTip");
         UpdatePinButtonState();
 
-        // 设置浮层
+        // 设置中心导航与分组标题
         SettingsTitleTb.Text = Loc.Get("SettingsTitle");
+        var catGeneral = Loc.Get("Shell.SettingsCatGeneral");
+        var catHotkeys = Loc.Get("Shell.SettingsCatHotkeys");
+        var catHw = Loc.Get("Shell.SettingsCatHw");
+        var catData = Loc.Get("Shell.SettingsCatData");
+        SettingsNavGeneralTb.Text = catGeneral;
+        SettingsNavHotkeysTb.Text = catHotkeys;
+        SettingsNavHwTb.Text = catHw;
+        SettingsNavDataTb.Text = catData;
+        AutomationProperties.SetName(SettingsNavGeneralBtn, catGeneral);
+        AutomationProperties.SetName(SettingsNavHotkeysBtn, catHotkeys);
+        AutomationProperties.SetName(SettingsNavHwBtn, catHw);
+        AutomationProperties.SetName(SettingsNavDataBtn, catData);
+        SettingsSecGeneralTitleTb.Text = catGeneral;
+        SettingsSecHotkeysTitleTb.Text = catHotkeys;
+        SettingsSecHwTitleTb.Text = catHw;
+        SettingsSecDataTitleTb.Text = catData;
+
         LangLabelTb.Text = Loc.Get("LangLabel");
+        LangHintTb.Text = Loc.Get("Shell.LangHint");
         ThemeLabelTb.Text = Loc.Get("ThemeLabel");
+        ThemeHintTb.Text = Loc.Get("Shell.ThemeHint");
         SetThemeLight.Content = Loc.Get("ThemeLight");
         SetThemeDark.Content = Loc.Get("ThemeDark");
         SetThemeSystem.Content = Loc.Get("Shell.ThemeSystem");
+
+        AccentLabelTb.Text = Loc.Get("Shell.AccentLabel");
+        AccentHintTb.Text = Loc.Get("Shell.AccentHint");
+        SetAccentSystemTb.Text = Loc.Get("Shell.AccentSystem");
+        SetAccentBlueTb.Text = Loc.Get("Shell.AccentBlue");
+        SetAccentEmeraldTb.Text = Loc.Get("Shell.AccentEmerald");
+        SetAccentVioletTb.Text = Loc.Get("Shell.AccentViolet");
+        SetAccentAmberTb.Text = Loc.Get("Shell.AccentAmber");
+        AutomationProperties.SetName(SetAccentSystem, Loc.Get("Shell.AccentSystem"));
+        AutomationProperties.SetName(SetAccentBlue, Loc.Get("Shell.AccentBlue"));
+        AutomationProperties.SetName(SetAccentEmerald, Loc.Get("Shell.AccentEmerald"));
+        AutomationProperties.SetName(SetAccentViolet, Loc.Get("Shell.AccentViolet"));
+        AutomationProperties.SetName(SetAccentAmber, Loc.Get("Shell.AccentAmber"));
+
         CloseBehaviorLabelTb.Text = Loc.Get("CloseBehaviorLabel");
+        CloseBehaviorHintTb.Text = Loc.Get("Shell.CloseBehaviorHint");
         CloseTrayRadio.Content = Loc.Get("MinimizeToTray");
         CloseExitRadio.Content = Loc.Get("ExitDirectly");
         AutoStartLabelTb.Text = Loc.Get("AutoStartLabel");
         AutoStartHintTb.Text = Loc.Get("AutoStartHint");
         OpenPosLabelTb.Text = Loc.Get("OpenPosLabel");
+        OpenPosHintTb.Text = Loc.Get("Shell.OpenPosHint");
         RebuildOpenPosItems();
         _posComboReady = true;
         LaunchHideLabelTb.Text = Loc.Get("Shell.LaunchHideLabel");
@@ -115,6 +156,7 @@ public partial class MainWindow
         SysIntLabelTb.Text = Loc.Get("Shell.SystemIntegrationLabel");
         RemoveIntegrationBtn.Content = Loc.Get("Shell.RemoveIntegrationBtn");
         RemoveIntegrationHintTb.Text = Loc.Get("Shell.RemoveIntegrationHint");
+        SettingsAboutTitleTb.Text = Loc.Get("Shell.AboutCardTitle");
         SettingsAboutTb.Text = AppPaths.IsPortable
             ? Loc.F("AboutFmt", AppVersion) + " · " + Loc.Get("Shell.PortableBadge")
             : Loc.F("AboutFmt", AppVersion);
@@ -132,6 +174,8 @@ public partial class MainWindow
         LangZh.IsChecked = Loc.Lang == "zh";
         LangEn.IsChecked = Loc.Lang == "en";
         SyncThemeChecks();
+        SyncAccentChecks();
+        SyncAccentSwatchColors();
 
         _launchView?.RefreshLocale();
 
@@ -141,9 +185,52 @@ public partial class MainWindow
         ApplyTodoLanguage();
     }
 
-    // ---------- 设置浮层 ----------
+    // ---------- Win11 双栏设置中心 ----------
 
-    void SettingsBtn_Click(object sender, RoutedEventArgs e) => ShowSettings();
+    void SettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (SettingsOverlay.Visibility == Visibility.Visible)
+            CloseSettings();
+        else
+            ShowSettings();
+    }
+
+    internal void UpdateSettingsResponsiveLayout()
+    {
+        if (SettingsBodyGrid == null || SettingsNavContainer == null ||
+            SettingsNavPanel == null || SettingsScrollViewer == null || SettingsLeftNavCol == null)
+            return;
+
+        bool compact = GetEffectiveWindowWidth() < SettingsCompactThresholdWidth;
+        IsSettingsCompactMode = compact;
+
+        if (compact)
+        {
+            SettingsLeftNavCol.Width = new GridLength(0);
+            Grid.SetRow(SettingsNavContainer, 0);
+            Grid.SetColumn(SettingsNavContainer, 0);
+            Grid.SetColumnSpan(SettingsNavContainer, 2);
+            SettingsNavContainer.Margin = new Thickness(0, 0, 8, 8);
+            SettingsNavPanel.Orientation = Orientation.Horizontal;
+
+            Grid.SetRow(SettingsScrollViewer, 1);
+            Grid.SetColumn(SettingsScrollViewer, 0);
+            Grid.SetColumnSpan(SettingsScrollViewer, 2);
+        }
+        else
+        {
+            SettingsLeftNavCol.Width = new GridLength(156);
+            Grid.SetRow(SettingsNavContainer, 1);
+            Grid.SetColumn(SettingsNavContainer, 0);
+            Grid.SetColumnSpan(SettingsNavContainer, 1);
+            SettingsNavContainer.Margin = new Thickness(0, 2, 12, 12);
+            SettingsNavPanel.Orientation = Orientation.Vertical;
+
+            Grid.SetRow(SettingsScrollViewer, 1);
+            Grid.SetColumn(SettingsScrollViewer, 1);
+            Grid.SetColumnSpan(SettingsScrollViewer, 1);
+        }
+    }
 
     void ShowSettings()
     {
@@ -159,6 +246,8 @@ public partial class MainWindow
         LangZh.IsChecked = Loc.Lang == "zh";
         LangEn.IsChecked = Loc.Lang == "en";
         SyncThemeChecks();
+        SyncAccentChecks();
+        SyncAccentSwatchColors();
         SyncCloseBehavior();
         AutoStartToggle.IsChecked = _settings.AutoStart;
         SyncLaunchHide();
@@ -168,18 +257,26 @@ public partial class MainWindow
         SyncHwMonitorSettingsUi();
         RemoveIntegrationBtn.IsEnabled = !AppPaths.IsSandbox;
 
+        // 焦点铁律：全部 4 个分组始终保持 Visible，绝不折叠任意分组
+        SettingsSecGeneral.Visibility = Visibility.Visible;
+        SettingsSecHotkeys.Visibility = Visibility.Visible;
+        SettingsSecHw.Visibility = Visibility.Visible;
+        SettingsSecData.Visibility = Visibility.Visible;
+
+        UpdateSettingsResponsiveLayout();
+        ApplyWindowBackdrop();
+
         SettingsOverlay.Visibility = Visibility.Visible;
         _settingsShownAt = Environment.TickCount64;
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180));
-        var scale = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(220))
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140));
+        var slide = new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(160))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
-        SettingsMask.BeginAnimation(UIElement.OpacityProperty, fade);
         SettingsCard.BeginAnimation(UIElement.OpacityProperty, fade);
-        SettingsScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
-        SettingsScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        SettingsSlide.BeginAnimation(TranslateTransform.YProperty, slide);
 
+        UpdateActiveSettingsCategoryFromScroll();
         FocusSettingsOnOpen();
         _ = Dispatcher.BeginInvoke(() =>
         {
@@ -216,13 +313,103 @@ public partial class MainWindow
             Keyboard.Focus(ret);
     }
 
-    void SettingsMask_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    void SettingsCloseBtn_Click(object sender, RoutedEventArgs e) => CloseSettings();
+
+    void SettingsNavGeneralBtn_Click(object sender, RoutedEventArgs e) =>
+        ScrollToSettingsSection(SettingsSecGeneral, SettingsNavGeneralBtn);
+
+    void SettingsNavHotkeysBtn_Click(object sender, RoutedEventArgs e) =>
+        ScrollToSettingsSection(SettingsSecHotkeys, SettingsNavHotkeysBtn);
+
+    void SettingsNavHwBtn_Click(object sender, RoutedEventArgs e) =>
+        ScrollToSettingsSection(SettingsSecHw, SettingsNavHwBtn);
+
+    void SettingsNavDataBtn_Click(object sender, RoutedEventArgs e) =>
+        ScrollToSettingsSection(SettingsSecData, SettingsNavDataBtn);
+
+    internal void ScrollToSettingsSection(FrameworkElement section, RadioButton navBtn)
     {
-        if (Environment.TickCount64 - _settingsShownAt < 400) return; // 防双击误关
-        CloseSettings();
+        if (SettingsScrollViewer == null || SettingsSectionsStack == null || section == null)
+            return;
+
+        SettingsScrollViewer.UpdateLayout();
+        double targetY = 0;
+        try
+        {
+            targetY = section.TranslatePoint(new Point(0, 0), SettingsSectionsStack).Y;
+        }
+        catch
+        {
+            targetY = 0;
+        }
+
+        _suppressSettingsNavScrollSync = true;
+        try
+        {
+            SettingsScrollViewer.ScrollToVerticalOffset(Math.Max(0, targetY - 2));
+            if (navBtn != null)
+                navBtn.IsChecked = true;
+        }
+        finally
+        {
+            _suppressSettingsNavScrollSync = false;
+        }
     }
 
-    void SettingsCloseBtn_Click(object sender, RoutedEventArgs e) => CloseSettings();
+    void SettingsScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_suppressSettingsNavScrollSync || SettingsOverlay?.Visibility != Visibility.Visible)
+            return;
+        if (Math.Abs(e.VerticalChange) < 0.01 && Math.Abs(e.ViewportHeightChange) < 0.01)
+            return;
+        UpdateActiveSettingsCategoryFromScroll();
+    }
+
+    internal void UpdateActiveSettingsCategoryFromScroll()
+    {
+        if (SettingsScrollViewer == null || SettingsSectionsStack == null)
+            return;
+
+        double offset = SettingsScrollViewer.VerticalOffset;
+        double scrollable = SettingsScrollViewer.ScrollableHeight;
+
+        RadioButton targetBtn;
+        if (scrollable > 0 && offset >= scrollable - 6)
+        {
+            targetBtn = SettingsNavDataBtn;
+        }
+        else
+        {
+            double probe = offset + 32;
+            double hotkeysY = GetSectionOffsetInSettings(SettingsSecHotkeys);
+            double hwY = GetSectionOffsetInSettings(SettingsSecHw);
+            double dataY = GetSectionOffsetInSettings(SettingsSecData);
+
+            if (probe >= dataY)
+                targetBtn = SettingsNavDataBtn;
+            else if (probe >= hwY)
+                targetBtn = SettingsNavHwBtn;
+            else if (probe >= hotkeysY)
+                targetBtn = SettingsNavHotkeysBtn;
+            else
+                targetBtn = SettingsNavGeneralBtn;
+        }
+
+        if (targetBtn != null && targetBtn.IsChecked != true)
+            targetBtn.IsChecked = true;
+    }
+
+    double GetSectionOffsetInSettings(FrameworkElement section)
+    {
+        try
+        {
+            return section.TranslatePoint(new Point(0, 0), SettingsSectionsStack).Y;
+        }
+        catch
+        {
+            return double.MaxValue;
+        }
+    }
 
     void LangZh_Checked(object sender, RoutedEventArgs e) => SwitchLanguage("zh");
 
@@ -234,13 +421,35 @@ public partial class MainWindow
 
     void SetThemeSystem_Checked(object sender, RoutedEventArgs e) => SwitchTheme(Theme.System);
 
+    void SetAccent_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_accentUiSyncing || sender is not RadioButton { Tag: string accent })
+            return;
+        SwitchAccentColor(accent);
+    }
+
     void SwitchTheme(string theme)
     {
         if (string.Equals(_settings.Theme, theme, StringComparison.OrdinalIgnoreCase)) return;
         _settings.Theme = theme;
         _settings.Save();
-        Theme.Apply(theme);
+        Theme.Apply(theme, _settings.AccentColor);
+        ApplyWindowBackdrop();
         SyncThemeChecks();
+        SyncAccentSwatchColors();
+    }
+
+    internal void SwitchAccentColor(string accent)
+    {
+        var normalized = AppSettings.NormalizeAccentColor(accent);
+        bool changed = !string.Equals(_settings.AccentColor, normalized, StringComparison.OrdinalIgnoreCase);
+        _settings.AccentColor = normalized;
+        if (changed)
+            _settings.Save();
+        Theme.Apply(_settings.Theme, _settings.AccentColor);
+        ApplyWindowBackdrop();
+        SyncAccentChecks();
+        SyncAccentSwatchColors();
     }
 
     void SyncThemeChecks()
@@ -253,6 +462,43 @@ public partial class MainWindow
         SetThemeDark.IsChecked = isDark;
         if (SetThemeSystem != null)
             SetThemeSystem.IsChecked = isSystem;
+    }
+
+    internal void SyncAccentChecks()
+    {
+        if (SetAccentBlue == null) return;
+        bool prev = _accentUiSyncing;
+        _accentUiSyncing = true;
+        try
+        {
+            var accent = AppSettings.NormalizeAccentColor(_settings.AccentColor);
+            SetAccentSystem.IsChecked = accent == Theme.AccentSystem;
+            SetAccentBlue.IsChecked = accent == Theme.AccentBlue;
+            SetAccentEmerald.IsChecked = accent == Theme.AccentEmerald;
+            SetAccentViolet.IsChecked = accent == Theme.AccentViolet;
+            SetAccentAmber.IsChecked = accent == Theme.AccentAmber;
+        }
+        finally
+        {
+            _accentUiSyncing = prev;
+        }
+    }
+
+    internal void SyncAccentSwatchColors()
+    {
+        if (AccentDotBlue == null) return;
+        static SolidColorBrush MakeFrozen(System.Windows.Media.Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        AccentDotSystem.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentSystem));
+        AccentDotBlue.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentBlue));
+        AccentDotEmerald.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentEmerald));
+        AccentDotViolet.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentViolet));
+        AccentDotAmber.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentAmber));
     }
 
     void SwitchLanguage(string lang)

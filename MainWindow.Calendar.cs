@@ -204,20 +204,20 @@ public partial class MainWindow
             bool hadTasks = _calMonthTasks.TryGetValue(prev.Date, out var pt) && pt.Count > 0;
             if (hadTasks)
             {
-                oldCell.SetResourceReference(Border.BorderBrushProperty, "Line");
+                oldCell.SetResourceReference(Border.BorderBrushProperty, Theme.CardBorderBrushKey);
                 oldCell.BorderThickness = new Thickness(1);
             }
             else
             {
-                oldCell.BorderBrush = null;
-                oldCell.BorderThickness = new Thickness(0);
+                oldCell.SetResourceReference(Border.BorderBrushProperty, "Line");
+                oldCell.BorderThickness = new Thickness(0.75);
             }
         }
         _calSelected = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
         if (_calCells.TryGetValue(_calSelected.Value, out var newCell))
         {
             newCell.SetResourceReference(Border.BorderBrushProperty, "Accent");
-            newCell.BorderThickness = new Thickness(1.6);
+            newCell.BorderThickness = new Thickness(1.5);
         }
         UpdateCalDetail();
     }
@@ -231,20 +231,14 @@ public partial class MainWindow
 
         var cell = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(7),
             Padding = new Thickness(5, 3, 5, 4),
             Margin = new Thickness(1.5),
             ClipToBounds = true,
-
-            BorderThickness = new Thickness(selected ? 1.6 : hasTasks ? 1 : 0),
+            SnapsToDevicePixels = true,
+            BorderThickness = new Thickness(selected ? 1.5 : hasTasks ? 1 : 0.75),
             Cursor = System.Windows.Input.Cursors.Hand,
             Tag = date,
-            Effect = hasTasks
-                ? new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    BlurRadius = 10, ShadowDepth = 1, Direction = 270, Opacity = 0.08, Color = Theme.Color("ShadowColor"),
-                }
-                : null,
         };
         var taskBgKey = Theme.HasBrush("CalTaskBg") ? "CalTaskBg" : "SegCheckedBg";
         var emptyBgKey = Theme.HasBrush("CalEmptyBg") ? "CalEmptyBg" : (Theme.Current == Theme.Dark ? "Card" : "Pill");
@@ -252,6 +246,8 @@ public partial class MainWindow
         if (selected)
             cell.SetResourceReference(Border.BorderBrushProperty, "Accent");
         else if (hasTasks)
+            cell.SetResourceReference(Border.BorderBrushProperty, Theme.CardBorderBrushKey);
+        else
             cell.SetResourceReference(Border.BorderBrushProperty, "Line");
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -481,13 +477,16 @@ public partial class MainWindow
 
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
                 Padding = new Thickness(8, 6, 9, 6),
                 Margin = new Thickness(0, 0, 0, 5),
                 Cursor = System.Windows.Input.Cursors.Hand,
+                SnapsToDevicePixels = true,
                 Child = rowGrid,
             };
             row.SetResourceReference(Border.BackgroundProperty, "Surface2");
+            row.SetResourceReference(Border.BorderBrushProperty, "Line");
             row.MouseLeftButtonUp += (_, e) =>
             {
                 if (e.OriginalSource is DependencyObject src && FindParent<CheckBox>(src) != null)

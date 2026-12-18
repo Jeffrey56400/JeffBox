@@ -127,7 +127,12 @@ public partial class MainWindow
             if (string.IsNullOrEmpty(param) ||
                 string.Equals(param, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
             {
-                _ = Dispatcher.BeginInvoke(() => Theme.RefreshSystemThemeIfNeeded());
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!Theme.RefreshSystemThemeIfNeeded())
+                        ApplyWindowBackdrop();
+                    SyncAccentSwatchColors();
+                });
             }
         }
         return IntPtr.Zero;

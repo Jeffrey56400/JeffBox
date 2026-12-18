@@ -51,13 +51,16 @@ public partial class MainWindow : Window
     {
         _settings = AppSettings.Current;
         Loc.Init(_settings.Language);
-        Theme.Apply(_settings.Theme);
+        Theme.Apply(_settings.Theme, _settings.AccentColor);
 
         SwitchTodoCommand = new RelayCommand(() => SwitchTool(ToolTab.Todo));
         SwitchMdCommand = new RelayCommand(() => SwitchTool(ToolTab.Md));
         SwitchLaunchCommand = new RelayCommand(() => SwitchTool(ToolTab.Launch));
 
         InitializeComponent();
+        ApplyWindowBackdrop();
+        UpdateSettingsResponsiveLayout();
+        UpdateDetailDrawerLayout();
         _hwMonitorUiReady = true;
         Views.ThemeDialog.EnsureOwnerVisible = ShowFromTray;
         if (System.Windows.Application.Current is { } app)
@@ -133,8 +136,12 @@ public partial class MainWindow : Window
         _hwnd = new WindowInteropHelper(this).Handle;
         _hookSource = HwndSource.FromHwnd(_hwnd);
         _hookSource?.AddHook(WndProc);
+        ApplyWindowBackdrop();
         InitDetailOnInit();
         RestoreWindowBounds();
+        ApplyWindowBackdrop();
+        UpdateSettingsResponsiveLayout();
+        UpdateDetailDrawerLayout();
         // 打开位置：鼠标屏居中 / 鼠标附近（设置项）。remember 已由 RestoreWindowBounds 校验；静默启动等首次呼出再定位
         if (!App.StartMinimized && _settings.OpenPosition is "screen" or "near")
             ApplyOpenPosition();
@@ -142,6 +149,8 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) =>
         {
             FixMaximizedMargin();
+            UpdateSettingsResponsiveLayout();
+            UpdateDetailDrawerLayout();
             CaptureNormalPhysicalBounds();
         };
         CaptureNormalPhysicalBounds();
@@ -261,9 +270,12 @@ public partial class MainWindow : Window
         _settings = AppSettings.ResetAfterCorruption();
         SetHwMonitorDragUnlock(false);
         Loc.SetLang(_settings.Language);
-        Theme.Apply(_settings.Theme);
+        Theme.Apply(_settings.Theme, _settings.AccentColor);
+        ApplyWindowBackdrop();
         SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
         ApplyLanguage();
+        SyncAccentChecks();
+        SyncAccentSwatchColors();
         ApplyAllHotkeys();
         SyncCloseBehavior();
         SyncLaunchHide();
@@ -410,7 +422,8 @@ public partial class MainWindow : Window
         for (int i = RootGrid.Children.Count - 1; i >= 0; i--)
         {
             if (RootGrid.Children[i] is not Grid g) continue;
-            if (ReferenceEquals(g, ToolHost) ||
+            if (ReferenceEquals(g, TitleBarGrid) ||
+                ReferenceEquals(g, ToolHost) ||
                 ReferenceEquals(g, DetailOverlay) ||
                 ReferenceEquals(g, MoveOverlay) ||
                 ReferenceEquals(g, SettingsOverlay) ||
@@ -498,16 +511,25 @@ public partial class MainWindow : Window
             var focused = Keyboard.FocusedElement as DependencyObject;
             bool inDetail = IsDescendantOrOwnedPopup(focused, DetailOverlay) ||
                             (UndoToast.Visibility == Visibility.Visible && IsDescendantOrOwnedPopup(focused, UndoToast));
-            if (!inDetail)
+            if (!IsDetailSplitMode)
             {
-                if (e.Key == Key.Tab)
-                    DetailTitleBox.Focus();
-                e.Handled = true;
+                if (!inDetail)
+                {
+                    if (e.Key == Key.Tab)
+                        DetailTitleBox.Focus();
+                    e.Handled = true;
+                    return;
+                }
+                if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+                    e.Handled = true;
                 return;
             }
-            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
-                e.Handled = true;
-            return;
+            if (inDetail)
+            {
+                if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+                    e.Handled = true;
+                return;
+            }
         }
 
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
@@ -578,7 +600,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
             return;
         }
-        if (DetailOverlay.Visibility == Visibility.Visible)
+        if (DetailOverlay.Visibility == Visibility.Visible && !IsDetailSplitMode)
         {
             if (!IsDescendantOrOwnedPopup(focused, DetailOverlay))
                 e.Handled = true;
@@ -764,6 +786,44 @@ public partial class MainWindow : Window
         }
     }
 
+    internal BackdropTier CurrentBackdropTier { get; private set; }
+
+    internal double GetEffectiveWindowWidth()
+    {
+        if (ActualWidth > 0) return ActualWidth;
+        if (double.IsFinite(Width) && Width > 0) return Width;
+        return 680.0;
+    }
+
+    internal BackdropTier ApplyWindowBackdrop()
+    {
+        var tier = Win11Backdrop.Apply(this, _hwnd, Theme.IsDark);
+        CurrentBackdropTier = tier;
+
+        if (tier == BackdropTier.Win11Mica)
+            Background = Brushes.Transparent;
+        else
+            SetResourceReference(BackgroundProperty, "ShellBg");
+
+        bool maximized = WindowState == WindowState.Maximized;
+        if (WindowFrameBorder != null)
+        {
+            WindowFrameBorder.BorderThickness = tier == BackdropTier.Win10Solid && !maximized
+                ? new Thickness(1)
+                : new Thickness(0);
+        }
+
+        var workspaceCorner = maximized ? new CornerRadius(0) : new CornerRadius(12, 0, 0, 0);
+        if (WorkspaceBorder != null)
+            WorkspaceBorder.CornerRadius = workspaceCorner;
+        if (SettingsCard != null)
+            SettingsCard.CornerRadius = workspaceCorner;
+        if (OverlayMask != null)
+            OverlayMask.CornerRadius = workspaceCorner;
+
+        return tier;
+    }
+
     protected override void OnStateChanged(EventArgs e)
     {
         base.OnStateChanged(e);
@@ -772,6 +832,9 @@ public partial class MainWindow : Window
         if (MaxBtnIcon != null)
             MaxBtnIcon.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         FixMaximizedMargin();
+        ApplyWindowBackdrop();
+        UpdateSettingsResponsiveLayout();
+        UpdateDetailDrawerLayout();
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -815,6 +878,19 @@ public partial class MainWindow : Window
         if (!_suppressNavChecked) SwitchTool(ToolTab.Launch);
     }
 
+    void NavRailTool_Click(object sender, RoutedEventArgs e)
+    {
+        if (SettingsOverlay?.Visibility != Visibility.Visible)
+            return;
+        CloseSettings();
+        if (ReferenceEquals(sender, NavMd))
+            SwitchTool(ToolTab.Md);
+        else if (ReferenceEquals(sender, NavLaunch))
+            SwitchTool(ToolTab.Launch);
+        else
+            SwitchTool(ToolTab.Todo);
+    }
+
     void SwitchTool(ToolTab tab)
     {
         if (ToolHost == null) return;
@@ -838,6 +914,7 @@ public partial class MainWindow : Window
         TodoView.Visibility = tab == ToolTab.Todo ? Visibility.Visible : Visibility.Collapsed;
         if (_mdView != null) _mdView.Visibility = tab == ToolTab.Md ? Visibility.Visible : Visibility.Collapsed;
         if (_launchView != null) _launchView.Visibility = tab == ToolTab.Launch ? Visibility.Visible : Visibility.Collapsed;
+        UpdateDetailDrawerLayout();
 
         if (tab == ToolTab.Md)
         {

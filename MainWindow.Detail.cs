@@ -17,11 +17,20 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
-    // 详情浮层（实时编辑）
+    // 响应式右侧滑出详情抽屉（>=860px 并排推开，<860px 遮罩浮层）
+    public const double DetailDrawerWidth = 368.0;
+    public const double DetailSplitThresholdWidth = 860.0;
+
     TodoViewModel? _detailVm;
     bool _populatingDetail;
     bool _notesPreviewOn;
     long _overlayShownAt;      // 防双击误关浮层
+
+    internal bool IsDetailSplitMode =>
+        DetailOverlay != null &&
+        DetailOverlay.Visibility == Visibility.Visible &&
+        _tab == ToolTab.Todo &&
+        GetEffectiveWindowWidth() >= DetailSplitThresholdWidth;
 
     void InitDetail()
     {
@@ -186,13 +195,71 @@ public partial class MainWindow
         }
     }
 
-    // ---------- 详情浮层（实时编辑，任意层级） ----------
+    // ---------- 响应式右侧滑出详情抽屉（实时编辑，任意层级） ----------
+
+    internal void UpdateDetailDrawerLayout(bool animateMask = false)
+    {
+        if (TodoView == null || DetailOverlay == null || OverlayMask == null || OverlayCard == null)
+            return;
+
+        if (DetailOverlay.Visibility != Visibility.Visible)
+        {
+            TodoView.Margin = new Thickness(0);
+            OverlayMask.BeginAnimation(UIElement.OpacityProperty, null);
+            OverlayMask.Opacity = 0;
+            OverlayMask.IsHitTestVisible = false;
+            OverlayCard.Effect = null;
+            return;
+        }
+
+        bool split = _tab == ToolTab.Todo && GetEffectiveWindowWidth() >= DetailSplitThresholdWidth;
+        if (split)
+        {
+            TodoView.Margin = new Thickness(0, 0, DetailDrawerWidth, 0);
+            OverlayMask.BeginAnimation(UIElement.OpacityProperty, null);
+            OverlayMask.Opacity = 0;
+            OverlayMask.IsHitTestVisible = false;
+            OverlayCard.Effect = null;
+        }
+        else
+        {
+            TodoView.Margin = new Thickness(0);
+            OverlayMask.IsHitTestVisible = true;
+            if (animateMask)
+            {
+                var maskFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
+                OverlayMask.BeginAnimation(UIElement.OpacityProperty, maskFade);
+            }
+            else
+            {
+                OverlayMask.BeginAnimation(UIElement.OpacityProperty, null);
+                OverlayMask.Opacity = 1;
+            }
+            UpdateDetailDrawerShadow();
+        }
+    }
+
+    internal void UpdateDetailDrawerShadow()
+    {
+        if (OverlayCard == null || DetailOverlay?.Visibility != Visibility.Visible || IsDetailSplitMode)
+            return;
+
+        OverlayCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            BlurRadius = 24,
+            ShadowDepth = 6,
+            Direction = 180,
+            Opacity = Theme.IsDark ? 0.44 : 0.20,
+            Color = Theme.Color("ShadowColor"),
+        };
+    }
 
     void OpenDetail(TodoViewModel vm)
     {
         _hoverTimer.Stop();
         _popupCloseTimer.Stop();
         ClosePreview();
+        bool wasAlreadyOpen = DetailOverlay.Visibility == Visibility.Visible;
         if (_detailVm != null)
             CommitDetailEdits();
 
@@ -220,19 +287,21 @@ public partial class MainWindow
         _populatingDetail = false;
 
         DetailOverlay.Visibility = Visibility.Visible;
+        UpdateDetailDrawerLayout(animateMask: !wasAlreadyOpen);
         DetailOverlay.UpdateLayout();
         DetailTitleBox.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
         DetailNotesBox.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
         _overlayShownAt = Environment.TickCount64;
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180));
-        var scale = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(220))
+
+        double startX = wasAlreadyOpen ? 10.0 : 28.0;
+        double startOpacity = wasAlreadyOpen ? 0.85 : 0.0;
+        var fade = new DoubleAnimation(startOpacity, 1, TimeSpan.FromMilliseconds(150));
+        var slide = new DoubleAnimation(startX, 0, TimeSpan.FromMilliseconds(160))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
-        OverlayMask.BeginAnimation(UIElement.OpacityProperty, fade);
         OverlayCard.BeginAnimation(UIElement.OpacityProperty, fade);
-        OverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
-        OverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        OverlaySlide.BeginAnimation(TranslateTransform.XProperty, slide);
 
         DetailTitleBox.Focus();
         DetailTitleBox.CaretIndex = DetailTitleBox.Text.Length;
@@ -244,6 +313,7 @@ public partial class MainWindow
         var closedId = _detailVm?.Id;
         DetailOverlay.Visibility = Visibility.Collapsed;
         _detailVm = null;
+        UpdateDetailDrawerLayout();
         if (closedId is Guid id)
             FocusTaskItem(id);
     }
