@@ -36,6 +36,7 @@ public partial class MainWindow
             _forceExit = true;
             _mdCloseConfirmed = true;
             _shutdown.PrepareForBackupRestart();
+            ShutdownHwMonitor();
 
             if (IsLoaded || _hwnd != IntPtr.Zero)
                 Close();

@@ -18,7 +18,7 @@
 
 - **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **2.63 MB** as a Framework-Dependent single-file publish.
 - **Your data never leaves your PC.** Stored locally in `%APPDATA%\JeffBox` (or `<exe-dir>\data\` in **portable mode**). No account, no cloud sync, no telemetry, no auto-update.
-- **Always one hotkey away.** Tray-resident with four global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher) using occlusion-aware Z-order detection.
+- **Always one hotkey away.** Tray-resident with five global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher + standalone Hardware Monitor Overlay toggle) using occlusion-aware Z-order detection.
 - **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized; idle private memory is **28.75 MB** (`FrameworkDependent`).
 - **Dark / light / follow-system themes + English / 简体中文 UI**, live Windows `AppsUseLightTheme` sync, titlebar **Always-on-Top pin (`Ctrl+Shift+T`)**, WCAG-checked contrast, rounded cards, overlay scrollbars and smooth animations.
 
@@ -56,10 +56,17 @@
 - **Rich targets**: apps, shortcuts, files, folders, environment-variable paths (`%USERNAME%`, etc.), websites (`https://`), custom protocols (`ms-settings:`), and `PATH` commands, with optional arguments & working directory
 - **Drag & drop to add**, **category tabs** (`＋` to create, right-click to rename/sort/delete, drag tiles onto tabs to move), and drag-to-reorder or auto-sort by **launch frequency** (incremented only after launch succeeds)
 
+### 📊 Hardware Monitor Overlay
+
+- **Standalone, borderless, transparent, click-through & always-on-top**: backed by native Win32 ghost styles (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) plus `WM_NCHITTEST` / `WM_MOUSEACTIVATE` pass-through so it never steals focus, never blocks clicks or drags behind it, stays out of the taskbar and `Alt+Tab`, and remains visible even while JeffBox is hidden in the system tray; **lazy-initialized when off (zero extra windows, zero timers, 0% CPU)**
+- **Zero-NuGet native Windows telemetry (6 live metrics)**: monitors **CPU usage & temp**, **GPU usage & temp**, **RAM usage**, and **VRAM usage** using pure .NET 9 + Win32 / COM / PDH / NVML with safe multi-tier fallback (CPU temp: `HWiNFO SM2` → `LHM/OHM WMI` → throttled native PDH `ThermalZone` → `ACPI`; GPU: `NVIDIA NVML` → universal `DXGI + WDDM 2.4+ D3DKMT + PDH` + optional `AMD ADL`), requiring no admin privileges and surfacing live sensor source diagnostics in Settings
+- **Multi-monitor & mixed-DPI placement plus customizable look**: pick any connected display by stable device name (seamlessly falling back to the primary monitor if unplugged), choose from 7 anchor presets (`Top Left / Top Center / Top Right / Bottom Left / Bottom Center / Bottom Right / Custom`), fine-tune X/Y pixel offsets (`±8 px` steppers or direct input), dial **0%–95% background opacity** (pure transparent floating text with crisp drop shadow up to frosted translucent pill), switch **Horizontal bar / Vertical card** layouts and refresh interval (`1s / 1.5s / 2s / 3s`), with threshold warning colors and live Light/Dark/System theme sync
+- **Instant toggle**: assign a dedicated **global hotkey** in Settings → Hardware Monitor Overlay, click the checkable tray menu item, or toggle directly in Settings
+
 ### Global
 
-- Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, single-click toggle matching master hotkey rules, double-click to open, tool tab shortcuts & Settings in menu, switchable to "exit on close"), **titlebar Always-on-Top pin (`Ctrl+Shift+T`, persisted)**, optional auto-start (synced with installer `autostart` task), named-pipe single-instance IPC (including `--quit` graceful flush & shutdown), lazy-loaded tool views
-- **Fully customizable hotkeys**: click the box and press any combo. Four slots (master summon + Todo / Notes / Launcher direct hotkeys) with three-layer conflict diagnosis (common defaults KB, **live response forensics**, and reserved-combo blocking)
+- Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, single-click toggle matching master hotkey rules, double-click to open, tool tab shortcuts, Hardware Monitor toggle & Settings in menu, switchable to "exit on close"), **titlebar Always-on-Top pin (`Ctrl+Shift+T`, persisted)**, optional auto-start (synced with installer `autostart` task), named-pipe single-instance IPC (including `--quit` graceful flush & shutdown), lazy-loaded tool views
+- **Fully customizable hotkeys**: click the box and press any combo. Five slots (master summon + Todo / Notes / Launcher direct hotkeys + Hardware Monitor Overlay toggle) with three-layer conflict diagnosis (common defaults KB, **live response forensics**, and reserved-combo blocking)
 - **Portable mode, manual update check & clean unregistration**: supports `JeffBox.portable` / `data\` folder beside the exe, user-initiated **Check for updates** (SemVer 2.0 pre-release aware) in Settings → About, and **Remove integration** / `JeffBox.exe --unregister` / `JeffBox.exe --quit`
 - Date picker with **year/month 3×3 quick-jump grid**, queued theme-aware dialogs (`ThemeDialog`), **Light / Dark / Follow System** dynamic theme switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
 - Native `PerMonitorV2` + `longPathAware` application manifest, multi-monitor & mixed-DPI safe window positioning with monitor-unplug fallback, pre-validated full ZIP backup/restore, and **silent daily rolling auto-backups** (`backups\auto-yyyyMMdd.zip`, retains latest 7 snapshots when data changes)
@@ -111,6 +118,7 @@ Requires .NET SDK 9.0+, Windows 10 1809+.
 | --- | --- | --- |
 | Show / hide window | `Ctrl+Alt+T` | Master hotkey: brings to front if hidden, minimized, unfocused, or ≥25% occluded; hides to tray if unobstructed in front |
 | Direct to Todo / Notes / Launcher | unbound | Set in Settings: brings window & tab to front if not in front; switches tab if on another tab; hides to tray if already in front on same tab |
+| Toggle Hardware Monitor Overlay | unbound | Set in Settings → Hardware Monitor Overlay (or click the tray menu toggle): instantly shows/hides the standalone click-through HUD |
 | Switch tool tabs / Pin window | `Ctrl+1 / Ctrl+2 / Ctrl+3` or `Ctrl+Tab` · `Ctrl+Shift+T` | Switches between Todo / Notes / Launcher; `Ctrl+Shift+T` toggles Always-on-Top pin |
 | Todo: search / new / navigate / toggle / open / delete / undo | `Ctrl+F / Ctrl+N / ↑↓ / Space / Enter / Del / Ctrl+Z` | Supports Pinyin initials, `#tag`, `!p3..p0`, `has:img`, `has:sub` & natural-language quick input |
 | Notes: new / open / save / edit⇄preview / find / cross-doc search | `Ctrl+N / O / S / E / F / Ctrl+Shift+F` | Preview mode supports `Ctrl+F`, clickable task checkboxes & hover code copy |
@@ -129,7 +137,7 @@ Requires .NET SDK 9.0+, Windows 10 1809+.
 ```
 JeffBox/
 ├── app.manifest                            # native PerMonitorV2 DPI awareness & longPathAware manifest
-├── MainWindow.xaml(.cs) & MainWindow.*.cs  # split partials: shell, tray, hotkeys, settings, backup, IPC, todo, detail, calendar, reminders, clipboard
+├── MainWindow.xaml(.cs) & MainWindow.*.cs  # split partials: shell, tray, hotkeys, settings, hw-monitor, backup, IPC, todo, detail, calendar, reminders, clipboard
 ├── TodoViewModel.cs / TodoQuery.cs / TodoQuickParse.cs # todo-tree VM, Pinyin/#tag/upcoming/review query engine & natural-language quick parser
 ├── TodoPreviewLoader.cs                    # shared async hover image preview loader with LRU cache
 ├── MarkdownLite.cs                         # single-pass Markdown parser & dynamic-theme element factory
@@ -147,10 +155,12 @@ JeffBox/
 │   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded on-demand STA icon LRU cache
 │   ├── Pinyin.cs / LauncherTarget.cs       # zero-dependency GB2312 Pinyin initials & URL/protocol/PATH resolver
 │   ├── Md*.cs                              # Markdown encoding IO, draft recovery, assets Recycle Bin cleaner, HTML/PDF export, bounded folder index
+│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # zero-NuGet multi-tier telemetry engine & multi-monitor mixed-DPI placement
 │   └── Attachments.cs                      # todo image attachments (safe filename & orphan cleanup)
 ├── Views/
 │   ├── MdToolView.* / MdBlockHost.cs / MdPreviewSelection.cs  # notes: virtualized blocks, split preview, cross-block copy
 │   ├── LaunchToolView.*                    # launcher: tiles, fuzzy/Pinyin search, drag sorting, category tabs
+│   ├── HardwareMonitorWindow.xaml(.cs)     # standalone transparent click-through topmost hardware monitor HUD (in-place zero-alloc ticks)
 │   ├── DateField.* / HotkeyBox.*           # date picker (year/month 3x3 jump) & LL-hook hotkey capture box
 │   └── ThemeDialog.cs                      # queued theme-aware modal dialogs
 ├── scripts/publish.ps1                     # builds FD / SC / SCFast into parameterized dir (default $env:TEMP) + SHA256SUMS.txt
@@ -166,6 +176,7 @@ JeffBox/
 - **Three-layer hotkey conflict diagnosis & occlusion-aware summon** — Windows offers no API to query hotkey ownership, so JeffBox combines a defaults knowledge base (checked against running processes) with **live response forensics**; summoning checks foreground ownership and Z-order occlusion (≥25%) before deciding to bring to front or hide
 - **Zero-package Chinese Pinyin matching** — derives Pinyin initials directly from GB2312 / `zh-CN` code-page ordering (using the BCL code-pages provider) for instant cross-category launcher search
 - **Custom title bar & clipboard defense chain** — WindowChrome maximization compensates with per-monitor `GetSystemMetricsForDpi`; clipboard paste tries raw PNG first, checks DIB alpha-loss, and warns on blank images
+- **Zero-NuGet hardware telemetry & click-through overlay** — samples CPU/GPU usage, temperatures, RAM, and VRAM via pure Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`), dynamic `nvml.dll`, `DXGI`, `D3DKMT`, native `pdh.dll`, and `HWiNFO SM2` with laptop-EC thermal throttling and no kernel drivers; renders into a `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` HUD with in-place zero-allocation metric updates
 
 ## Roadmap
 
@@ -178,6 +189,7 @@ JeffBox/
 - [x] Launcher cross-category fuzzy / Pinyin search & URL/protocol/arguments support
 - [x] Portable mode, Inno Setup installer script, CI workflow, manual update check & `--unregister` / `--quit` graceful cleanup
 - [x] v1.2: Upcoming (7d) filter + Pinyin/`#tag` operator search, natural-language quick input, advance reminders, Daily/Weekly review Markdown, interactive preview task checkboxes & code copy, Always-on-Top pin + Follow System theme, silent daily rolling auto-backups & Launcher `Alt+1..9` / Run as administrator
+- [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM telemetry, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
 
 Feature requests and feedback are welcome in Issues (中文/English).
 

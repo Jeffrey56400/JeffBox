@@ -20,7 +20,7 @@
 
 - **一个 exe，双击即用**：.NET 9 + WPF 原生开发，零外部依赖，依赖框架单文件发布仅 **2.63 MB**
 - **数据 100% 留在本机**：保存在 `%APPDATA%\JeffBox`（或**便携模式**下的 `<exe目录>\data\`），无账号、无云同步、无遥测、无自动联网更新
-- **常驻后台，随叫随到**：托盘常驻 + 四路全局热键（主热键 + 待办 / 笔记 / 启动器直达热键），按窗口遮挡与前后台状态智能呼出/收起
+- **常驻后台，随叫随到**：托盘常驻 + 五路全局热键（主热键 + 待办 / 笔记 / 启动器直达热键 + 独立硬件监控悬浮窗开关），按窗口遮挡与前后台状态智能呼出/收起
 - **性能优先**：3.5MB+ 的 Markdown 文档秒开（流式分块渲染），长待办列表 UI 虚拟化，依赖框架版本空闲私有内存仅 **28.75 MB**
 - **深色 / 浅色 / 跟随系统主题 + 中英双语**：支持跟随 Windows 系统深浅色实时自动切换，双主题对比度经 WCAG 校验，标题栏一键**窗口置顶（Pin，`Ctrl+Shift+T`）**，圆角卡片、覆盖式细滚动条与流畅动画
 
@@ -58,10 +58,17 @@
 - **多目标支持**：支持程序、快捷方式、文件、文件夹、含环境变量路径（`%USERNAME%` 等）、网址（`https://`）、系统协议（`ms-settings:`）与 `PATH` 命令，支持配置启动参数与工作目录
 - **拖入即添加**、**多分类页签**（`＋` 新建，右键重命名/排序/删除，磁贴拖到页签跨分类移动）、拖动排序或按**启动频次自动排序**（仅在启动成功后计数加一）
 
+### 📊 硬件监控悬浮窗 Hardware Monitor
+
+- **独立无边框、透明、鼠标穿透且始终置顶**：基于原生 Win32 扩展样式（`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`）与 `WM_NCHITTEST` / `WM_MOUSEACTIVATE` 双重穿透保障，绝不抢占焦点、不遮挡后方点击拖拽、不出现在任务栏或 `Alt+Tab`，主窗口隐藏到托盘后依旧独立常驻桌面；**默认关闭时采用完全懒加载（零额外窗口、零后台采样、0 CPU）**
+- **零外部依赖原生硬件遥测（6 项实时指标）**：实时显示 **CPU 占用率与温度**、**GPU 占用率与温度**、**内存（RAM）占用率** 与 **显存（VRAM）占用率**；纯 .NET 9 + Win32 / COM / PDH / NVML 多级回退采集（CPU 温度依次探测 `HWiNFO SM2` → `LHM/OHM WMI` → 节流原生 PDH `ThermalZone` → `ACPI`；GPU 依次探测 `NVIDIA NVML` → 通用 `DXGI + WDDM 2.4+ D3DKMT + PDH` + 可选 `AMD ADL`），无需管理员权限，并在设置页展示实时传感器来源诊断
+- **多显示器混合 DPI 精确定位与灵活外观**：支持选择任意在线显示器（按设备名记忆，外接屏拔除时自动无缝回退主屏）、7 种停靠锚点（左上 / 顶中 / 右上 / 左下 / 底中 / 右下 / 自定义）、像素级 X/Y 偏移微调（±8 px 步进与直填）、**0%–95% 背景透明度**（`0%` 纯透明浮字 + 锐利投影 / 半透明玻璃胶囊）、**横向条 / 竖向卡片**双布局、可调刷新间隔（`1s / 1.5s / 2s / 3s`），支持温升/高负载阈值着色与深浅色/跟随系统主题实时联动
+- **一键开关**：支持在设置页配置**独立全局快捷键**、托盘右键菜单勾选开关或设置开关实时启停
+
 ### 全局能力
 
-- 轻量原生 Win32 托盘 + WPF 右键菜单（零 WinForms 依赖；左键单击按主热键同款遮挡规则切换显示/隐藏，双击必呼出；右键菜单含工具页直达与设置；可切换"关闭即退出"）、**标题栏一键置顶（Pin，`Ctrl+Shift+T`，状态持久化）**、开机自启（与安装向导自启项自动双向同步）、命名管道单实例 IPC（含 `--quit` 优雅刷盘退出）、工具页懒加载
-- **可自定义全局热键**：四槽位热键（主热键 + 待办/笔记/启动器直达热键）；注册失败时三层冲突识别（常见软件知识库 → **按键响应取证** → 系统保留组合拦截）
+- 轻量原生 Win32 托盘 + WPF 右键菜单（零 WinForms 依赖；左键单击按主热键同款遮挡规则切换显示/隐藏，双击必呼出；右键菜单含工具页直达、硬件监控开关与设置；可切换"关闭即退出"）、**标题栏一键置顶（Pin，`Ctrl+Shift+T`，状态持久化）**、开机自启（与安装向导自启项自动双向同步）、命名管道单实例 IPC（含 `--quit` 优雅刷盘退出）、工具页懒加载
+- **可自定义全局热键**：五槽位热键（主热键 + 待办/笔记/启动器直达热键 + 硬件监控悬浮窗开关）；注册失败时三层冲突识别（常见软件知识库 → **按键响应取证** → 系统保留组合拦截）
 - **便携模式、手动检查更新与一键移除集成**：支持 exe 同目录 `JeffBox.portable` / `data\` 便携数据目录；设置 → 关于支持用户主动点击「检查更新」（完整 SemVer 2.0 比较）与「移除系统集成」（或命令行 `--unregister` / `--quit`）
 - 日期选择器支持**年/月九宫格快速跳转**、排队式主题化弹窗（`ThemeDialog`）、**浅色 / 深色 / 跟随系统主题**无缝实时切色、全盘 Tab/焦点可达性与滚动轮转 `crash.log` 诊断日志
 - 原生 `PerMonitorV2` + `longPathAware` 清单、多屏混合 DPI 自适应定位与热插拔回退保护、预校验全量 ZIP 备份/恢复及**每日静默滚动自动备份**（`backups\auto-yyyyMMdd.zip`，仅在数据变动时生成并默认保留最近 7 份）
@@ -113,6 +120,7 @@ dotnet publish TodoApp.csproj -p:PublishProfile=SelfContainedFast -o out/sc-fast
 | --- | --- | --- |
 | 呼出 / 隐藏窗口 | `Ctrl+Alt+T` | 主热键：隐藏、最小化、非前台或被遮挡 ≥25% 时置前呼出；已在最前且未被遮挡时隐藏到托盘 |
 | 直达待办 / 笔记 / 启动器 | 未绑定 | 设置中绑定：未在最前时切页并置前；已在最前但在其他页时切页；已在最前且在当前页时隐藏到托盘（同时收起设置/详情浮层） |
+| 开关硬件监控悬浮窗 | 未绑定 | 设置 → 硬件监控悬浮窗中绑定（也可通过托盘右键菜单一键开关）：即时启停独立鼠标穿透桌面监控 HUD |
 | 窗口内切换工具页 / 窗口置顶 | `Ctrl+1 / Ctrl+2 / Ctrl+3` 或 `Ctrl+Tab` · `Ctrl+Shift+T` | 在待办 / 笔记 / 启动器之间快速切换；`Ctrl+Shift+T` 切换窗口始终置顶（Pin） |
 | 待办：搜索 / 新建 / 导航 / 勾选 / 详情 / 删除 / 撤销 | `Ctrl+F / Ctrl+N / ↑↓ / Space / Enter / Del / Ctrl+Z` | 支持拼音首字母、`#标签`、`!高`、`has:img`、`has:sub` 检索与自然语言快输 |
 | 笔记：新建 / 打开 / 保存 / 编辑⇄预览 / 搜索 / 跨文档搜索 | `Ctrl+N / O / S / E / F / Ctrl+Shift+F` | 预览模式支持 `Ctrl+F`、点击勾选任务复选框与代码块悬停复制 |
@@ -131,7 +139,7 @@ dotnet publish TodoApp.csproj -p:PublishProfile=SelfContainedFast -o out/sc-fast
 ```
 JeffBox/
 ├── app.manifest                            # 原生 PerMonitorV2 DPI 感知与 longPathAware 应用程序清单
-├── MainWindow.xaml(.cs) & MainWindow.*.cs  # 按职责拆分的 partial：壳/托盘/热键/设置/备份/IPC/待办/详情/日历/提醒/剪贴板
+├── MainWindow.xaml(.cs) & MainWindow.*.cs  # 按职责拆分的 partial：壳/托盘/热键/设置/硬件监控/备份/IPC/待办/详情/日历/提醒/剪贴板
 ├── TodoViewModel.cs / TodoQuery.cs / TodoQuickParse.cs # 待办树 VM、拼音/#标签/近7天查询复盘引擎与自然语言快输解析器
 ├── TodoPreviewLoader.cs                    # 列表级共享悬停异步图片预加载与 LRU 缓存
 ├── MarkdownLite.cs                         # 单遍 Markdown 解析器与动态主题元素工厂
@@ -149,10 +157,12 @@ JeffBox/
 │   ├── HotkeyInfo.cs / IconExtract.cs      # 热键冲突知识库与按需可回收 STA 图标 LRU 缓存
 │   ├── Pinyin.cs / LauncherTarget.cs       # 零依赖 GB2312 拼音首字母匹配与网址/协议/PATH 解析
 │   ├── Md*.cs                              # 笔记编码 IO、草稿恢复、assets 回收站清理、HTML/PDF 导出、有界目录索引
+│   ├── HardwareMonitorService.cs / *Probe.cs / MonitorPlacement.cs # 零依赖多级硬件遥测引擎与多屏混合 DPI 停靠定位
 │   └── Attachments.cs                      # 待办图片附件（安全文件名校验与孤儿清理）
 ├── Views/
 │   ├── MdToolView.* / MdBlockHost.cs / MdPreviewSelection.cs  # 笔记：虚拟化块预览、分屏对照、跨块划词复制
 │   ├── LaunchToolView.*                    # 启动器：磁贴、模糊/拼音搜索、拖拽排序、多分类页签
+│   ├── HardwareMonitorWindow.xaml(.cs)     # 独立透明、鼠标穿透、全局置顶硬件监控悬浮窗（零每帧分配原地刷新）
 │   ├── DateField.* / HotkeyBox.*           # 日期选择（年月九宫格跳转）与低级钩子热键录入框
 │   └── ThemeDialog.cs                      # 排队式主题化弹窗
 ├── scripts/publish.ps1                     # 一键生成 FD / SC / SCFast 与 SHA256SUMS.txt（默认输出到 $env:TEMP）
@@ -168,6 +178,7 @@ JeffBox/
 - **热键三层冲突诊断与遮挡感知呼出**：`RegisterHotKey` 失败 → 知识库匹配 → **按键响应取证**；呼出时结合前台属主与 Z 序遮挡判定（≥25%）决定置前还是隐藏
 - **零依赖中文拼音首字母匹配**：利用 GB2312 一级字区位与 `zh-CN` 拼音序（BCL `CodePagesEncodingProvider`）推算拼音首字母，无任何第三方包即可实现跨分类模糊快启
 - **混合 DPI 与剪贴板防御链**：WindowChrome 最大化按目标显示器 `GetSystemMetricsForDpi` 补偿边距；剪贴板贴图优先读取 PNG 原始字节并检测 DIB 假透明与空白图
+- **零依赖原生硬件遥测与鼠标穿透悬浮窗**：不引入任何第三方硬件监控库或内核驱动，直接以 `GetSystemTimes` / `GlobalMemoryStatusEx` / 动态加载 `nvml.dll` / `DXGI` / `D3DKMT` / 原生 `pdh.dll` / `HWiNFO SM2` 多级安全回退采样（并对笔记本 EC 节流保护），悬浮窗通过 `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` + `WM_NCHITTEST` 实现纯透明鼠标穿透与零视觉树分配原地刷新
 
 ## Roadmap
 
@@ -180,6 +191,7 @@ JeffBox/
 - [x] 启动器跨分类模糊/拼音搜索与网址/协议/参数支持
 - [x] 便携模式、Inno Setup 安装脚本、CI 自动构建流水线、手动检查更新与 `--unregister` / `--quit` 优雅清理
 - [x] v1.2：近 7 天筛选 + 拼音/`#标签`算子检索、自然语言快输、提前量提醒、日报/周报复盘、预览交互复选框与代码复制、窗口置顶 + 跟随系统主题、每日静默滚动备份与启动器 `Alt+1..9` / 管理员运行
+- [x] 独立鼠标穿透硬件监控悬浮窗（CPU / GPU 占用率与温度、RAM / VRAM 实时遥测、多显示器混合 DPI 精确定位、0%–95% 透明度、横/竖布局与独立全局热键）
 
 欢迎在 Issues 提需求与反馈。
 

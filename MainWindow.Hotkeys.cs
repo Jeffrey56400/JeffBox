@@ -108,6 +108,7 @@ public partial class MainWindow
                 _ = Dispatcher.BeginInvoke(() =>
                 {
                     OnSystemResumeOrTimeChanged();
+                    RefreshHwMonitorScreenList();
                     RepositionHwMonitor();
                 });
             }

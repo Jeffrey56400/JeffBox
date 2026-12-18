@@ -1,4 +1,5 @@
 using System.Windows.Controls;
+using System.Windows.Threading;
 using TodoApp.Services;
 
 namespace TodoApp;
@@ -6,7 +7,14 @@ namespace TodoApp;
 public partial class MainWindow
 {
     bool _hwUiSyncing;
+    bool _hwMonitorShutDown;
+    bool _hwThemeSubscribed;
+    bool _hwSensorStatusCustomOverride;
+    int _hwMonitorAppliedIntervalMs;
     string? _hwSensorStatusText;
+    HardwareSnapshot? _lastHwSnapshot;
+    Views.HardwareMonitorWindow? _hwMonitorWindow;
+    HardwareMonitorService? _hwMonitorService;
 
     /// <summary>测试/集成扩展点：SyncHwMonitorFromSettings 被调用时的通知回调</summary>
     internal Action? HwMonitorSyncHook;
@@ -15,8 +23,17 @@ public partial class MainWindow
     /// <summary>测试/集成扩展点：ShutdownHwMonitor 被调用时的通知回调</summary>
     internal Action? HwMonitorShutdownHook;
 
+    internal Views.HardwareMonitorWindow? HwMonitorWindow => _hwMonitorWindow;
+    internal HardwareMonitorService? HwMonitorService => _hwMonitorService;
+    internal HardwareSnapshot? LastHwMonitorSnapshot => _lastHwSnapshot;
+
     void InitHwMonitor()
     {
+        if (!_hwThemeSubscribed)
+        {
+            Theme.Changed += OnHwMonitorThemeChanged;
+            _hwThemeSubscribed = true;
+        }
         RefreshHwMonitorScreenList();
         SyncHwMonitorSettingsUi();
         SyncHwMonitorTrayCheck();
@@ -67,29 +84,181 @@ public partial class MainWindow
 
     /// <summary>
     /// 按当前 _settings 同步硬件监控悬浮窗启停、采样间隔、外观与定位。
-    /// 集成阶段由 hw-integrator 接入 HardwareMonitorService 与 HardwareMonitorWindow。
+    /// 关闭状态下绝不实例化悬浮窗与采集服务（零 CPU、零额外窗口）。
     /// </summary>
     void SyncHwMonitorFromSettings()
     {
+        if (_hwMonitorShutDown)
+            return;
+
+        if (!_settings.HwMonitorEnabled)
+        {
+            StopAndDisposeHwMonitorRuntime(clearSensorStatus: true);
+            HwMonitorSyncHook?.Invoke();
+            return;
+        }
+
+        try
+        {
+            var win = _hwMonitorWindow;
+            bool createdWindow = false;
+            if (win == null)
+            {
+                win = new Views.HardwareMonitorWindow();
+                win.Closed += OnHwMonitorWindowClosed;
+                _hwMonitorWindow = win;
+                createdWindow = true;
+            }
+
+            var anchor = MonitorPlacement.ParseAnchor(_settings.HwMonitorAnchor);
+            bool vertical = string.Equals(_settings.HwMonitorLayout, "vertical", StringComparison.OrdinalIgnoreCase);
+            win.ApplyConfig(
+                _settings.HwMonitorDevice,
+                anchor,
+                _settings.HwMonitorOffsetX,
+                _settings.HwMonitorOffsetY,
+                _settings.HwMonitorOpacity,
+                vertical);
+
+            if (createdWindow || !win.IsVisible)
+            {
+                win.Show();
+                win.EnsureTopmost();
+                win.Reposition();
+            }
+
+            int intervalMs = Math.Clamp(_settings.HwMonitorIntervalMs, 500, 10000);
+            var svc = _hwMonitorService;
+            if (svc == null)
+            {
+                svc = new HardwareMonitorService();
+                svc.Updated += OnHwMonitorMetricsUpdated;
+                _hwMonitorService = svc;
+                _hwMonitorAppliedIntervalMs = intervalMs;
+                svc.Start(intervalMs);
+            }
+            else if (!svc.IsRunning)
+            {
+                _hwMonitorAppliedIntervalMs = intervalMs;
+                svc.Start(intervalMs);
+            }
+            else if (_hwMonitorAppliedIntervalMs != intervalMs)
+            {
+                _hwMonitorAppliedIntervalMs = intervalMs;
+                svc.SetInterval(intervalMs);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MainWindow.HwMonitor", "Failed to synchronize hardware monitor overlay", ex);
+        }
+
         HwMonitorSyncHook?.Invoke();
     }
 
+    void OnHwMonitorWindowClosed(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(_hwMonitorWindow, sender))
+        {
+            _hwMonitorWindow!.Closed -= OnHwMonitorWindowClosed;
+            _hwMonitorWindow = null;
+        }
+    }
+
+    void OnHwMonitorThemeChanged(string mode)
+    {
+        if (_hwMonitorShutDown) return;
+        _hwMonitorWindow?.RefreshTheme();
+    }
+
+    void OnHwMonitorMetricsUpdated(HardwareSnapshot snapshot)
+    {
+        if (_hwMonitorShutDown) return;
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        if (Dispatcher.CheckAccess())
+        {
+            ApplyHwMonitorSnapshotOnUi(snapshot);
+        }
+        else
+        {
+            _ = Dispatcher.BeginInvoke(() => ApplyHwMonitorSnapshotOnUi(snapshot), DispatcherPriority.Normal);
+        }
+    }
+
+    void ApplyHwMonitorSnapshotOnUi(HardwareSnapshot snapshot)
+    {
+        if (_hwMonitorShutDown || !_settings.HwMonitorEnabled) return;
+
+        _lastHwSnapshot = snapshot;
+        _hwMonitorWindow?.UpdateMetrics(
+            snapshot.CpuUsagePercent,
+            snapshot.CpuTempCelsius,
+            snapshot.GpuUsagePercent,
+            snapshot.GpuTempCelsius,
+            snapshot.MemoryUsagePercent,
+            snapshot.VramUsagePercent);
+
+        _hwSensorStatusCustomOverride = false;
+        _hwSensorStatusText = FormatHwMonitorSensorStatus(snapshot);
+        RefreshHwMonitorSensorStatusText();
+    }
+
     /// <summary>
-    /// 显示器拓扑变化（WM_DISPLAYCHANGE）或系统休眠恢复（WM_POWERBROADCAST）后重算悬浮窗定位。
-    /// 集成阶段由 hw-integrator 接入 HardwareMonitorWindow.Reposition() / MonitorPlacement。
+    /// 显示器拓扑变化（WM_DISPLAYCHANGE）或系统休眠恢复（WM_POWERBROADCAST）后重算悬浮窗定位并确保采样恢复。
     /// </summary>
     void RepositionHwMonitor()
     {
+        if (!_hwMonitorShutDown && _settings.HwMonitorEnabled)
+        {
+            try
+            {
+                if (_hwMonitorWindow != null)
+                {
+                    _hwMonitorWindow.Reposition();
+                    _hwMonitorWindow.EnsureTopmost();
+                }
+
+                if (_hwMonitorService != null)
+                {
+                    int intervalMs = Math.Clamp(_settings.HwMonitorIntervalMs, 500, 10000);
+                    _hwMonitorAppliedIntervalMs = intervalMs;
+                    if (_hwMonitorService.IsRunning)
+                        _hwMonitorService.SetInterval(intervalMs);
+                    else
+                        _hwMonitorService.Start(intervalMs);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MainWindow.HwMonitor", "Failed to reposition hardware monitor overlay", ex);
+            }
+        }
         HwMonitorRepositionHook?.Invoke();
     }
 
     /// <summary>
-    /// 刷新设置页的目标显示器下拉列表。默认填入「主显示器 (自动)」；
-    /// 集成阶段由 hw-integrator 接入 MonitorPlacement.EnumerateMonitors() 填入实时显示器列表。
+    /// 刷新设置页的目标显示器下拉列表：默认首项为「主显示器 (自动)」，其余项来自 MonitorPlacement.EnumerateMonitors()。
     /// </summary>
     void RefreshHwMonitorScreenList()
     {
-        PopulateHwMonitorScreenList(null);
+        try
+        {
+            var monitors = MonitorPlacement.EnumerateMonitors();
+            bool zh = Loc.Lang == "zh";
+            var items = new List<(string DeviceName, string Label)>(monitors.Count);
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                var m = monitors[i];
+                items.Add((m.DeviceName, m.FormatLabel(zh)));
+            }
+            PopulateHwMonitorScreenList(items);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MainWindow.HwMonitor", "Failed to enumerate displays for hardware monitor settings", ex);
+            PopulateHwMonitorScreenList(null);
+        }
     }
 
     internal void PopulateHwMonitorScreenList(IReadOnlyList<(string DeviceName, string Label)>? displays)
@@ -147,24 +316,107 @@ public partial class MainWindow
             SetHwMonitorScreenCombo.SelectedIndex = matchIdx;
     }
 
-    /// <summary>主窗口关闭时释放硬件监控服务与独立悬浮窗。</summary>
+    void StopAndDisposeHwMonitorRuntime(bool clearSensorStatus)
+    {
+        var svc = _hwMonitorService;
+        _hwMonitorService = null;
+        _hwMonitorAppliedIntervalMs = 0;
+        if (svc != null)
+        {
+            try
+            {
+                svc.Updated -= OnHwMonitorMetricsUpdated;
+                svc.Stop();
+                svc.Dispose();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MainWindow.HwMonitor", "Failed to dispose HardwareMonitorService", ex);
+            }
+        }
+
+        var win = _hwMonitorWindow;
+        _hwMonitorWindow = null;
+        if (win != null)
+        {
+            try
+            {
+                win.Closed -= OnHwMonitorWindowClosed;
+                win.Close();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("MainWindow.HwMonitor", "Failed to close HardwareMonitorWindow", ex);
+            }
+        }
+
+        if (clearSensorStatus)
+        {
+            _lastHwSnapshot = null;
+            _hwSensorStatusCustomOverride = false;
+            _hwSensorStatusText = null;
+            RefreshHwMonitorSensorStatusText();
+        }
+    }
+
+    /// <summary>主窗口关闭或外部退出请求时释放硬件监控服务与独立悬浮窗（幂等）。</summary>
     void ShutdownHwMonitor()
     {
+        if (_hwMonitorShutDown) return;
+        _hwMonitorShutDown = true;
+
+        if (_hwThemeSubscribed)
+        {
+            Theme.Changed -= OnHwMonitorThemeChanged;
+            _hwThemeSubscribed = false;
+        }
+
+        StopAndDisposeHwMonitorRuntime(clearSensorStatus: false);
         HwMonitorShutdownHook?.Invoke();
+    }
+
+    /// <summary>格式化设置页传感器诊断状态文本（随语言切换实时本地化）。</summary>
+    internal static string FormatHwMonitorSensorStatus(HardwareSnapshot snapshot)
+    {
+        bool zh = Loc.Lang == "zh";
+        string cpuPart = !string.IsNullOrWhiteSpace(snapshot.CpuTempSource)
+            ? (zh ? $"CPU 温度: {snapshot.CpuTempSource}" : $"CPU Temp: {snapshot.CpuTempSource}")
+            : (zh ? "CPU 温度: 不可用（需系统驱动或 HWiNFO）" : "CPU Temp: N/A (driver or HWiNFO needed)");
+        string gpuPart = !string.IsNullOrWhiteSpace(snapshot.GpuSource)
+            ? $"GPU: {snapshot.GpuSource}"
+            : (zh ? "GPU: 不可用" : "GPU: N/A");
+        return Loc.F("Shell.HwMonitorSensorStatusFmt", $"{cpuPart} / {gpuPart}");
     }
 
     /// <summary>更新设置页中的传感器诊断/提示文本（传 null 或空串时回退至默认鼠标穿透提示）。</summary>
     internal void UpdateHwMonitorSensorStatus(string? statusText)
     {
-        _hwSensorStatusText = string.IsNullOrWhiteSpace(statusText) ? null : statusText.Trim();
+        if (string.IsNullOrWhiteSpace(statusText))
+        {
+            _lastHwSnapshot = null;
+            _hwSensorStatusCustomOverride = false;
+            _hwSensorStatusText = null;
+        }
+        else
+        {
+            _hwSensorStatusCustomOverride = true;
+            _hwSensorStatusText = statusText.Trim();
+        }
         RefreshHwMonitorSensorStatusText();
     }
 
     void RefreshHwMonitorSensorStatusText()
     {
         if (SetHwSensorStatusText == null) return;
+        if (!_hwSensorStatusCustomOverride && _lastHwSnapshot.HasValue)
+            _hwSensorStatusText = FormatHwMonitorSensorStatus(_lastHwSnapshot.Value);
+
         SetHwSensorStatusText.Text = string.IsNullOrWhiteSpace(_hwSensorStatusText)
             ? Loc.Get("Shell.HwMonitorDefaultHint")
             : _hwSensorStatusText;
+        SetHwSensorStatusText.ToolTip = !_hwSensorStatusCustomOverride &&
+            _lastHwSnapshot is { GpuName: { Length: > 0 } gpuName }
+            ? gpuName
+            : null;
     }
 }
