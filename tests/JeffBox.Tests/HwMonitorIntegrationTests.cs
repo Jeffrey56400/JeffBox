@@ -279,6 +279,8 @@ public class HwMonitorIntegrationTests
                 Assert.True(rect.top >= primary.WorkArea.Top, $"Expected top {rect.top} >= {primary.WorkArea.Top}");
                 Assert.True(rect.left < primaryRight, $"Expected left {rect.left} < {primaryRight}");
                 Assert.True(rect.top < primaryBottom, $"Expected top {rect.top} < {primaryBottom}");
+                Assert.True(rect.right <= primaryRight, $"Expected right {rect.right} <= {primaryRight}");
+                Assert.True(rect.bottom <= primaryBottom, $"Expected bottom {rect.bottom} <= {primaryBottom}");
 
                 // Unplugged device preference must remain preserved in settings (not clobbered by fallback)
                 Assert.Equal(@"\\.\DISPLAY_UNPLUGGED_99", AppSettings.Current.HwMonitorDevice);
@@ -290,10 +292,12 @@ public class HwMonitorIntegrationTests
                 WpfStaHost.Pump();
 
                 var screenCombo = Assert.IsType<ComboBox>(win.FindName("SetHwMonitorScreenCombo"));
-                Assert.Equal(monitors.Count + 1, screenCombo.Items.Count);
+                // 0=Auto + connected monitors + 1 labelled disconnected entry (selected)
+                Assert.Equal(monitors.Count + 2, screenCombo.Items.Count);
+                Assert.Equal(monitors.Count + 1, screenCombo.SelectedIndex);
                 Assert.True(Native.GetWindowRect(overlayHwnd, out var rectAfterDisp));
-                Assert.True(rectAfterDisp.left >= primary.WorkArea.Left && rectAfterDisp.left < primaryRight);
-                Assert.True(rectAfterDisp.top >= primary.WorkArea.Top && rectAfterDisp.top < primaryBottom);
+                Assert.True(rectAfterDisp.left >= primary.WorkArea.Left && rectAfterDisp.right <= primaryRight);
+                Assert.True(rectAfterDisp.top >= primary.WorkArea.Top && rectAfterDisp.bottom <= primaryBottom);
 
                 // WM_POWERBROADCAST resume keeps overlay topmost and service running smoothly
                 service.Stop();
@@ -423,28 +427,41 @@ public class HwMonitorIntegrationTests
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
                 long memBefore = GC.GetTotalMemory(forceFullCollection: true);
-                var proc = Process.GetCurrentProcess();
-                var cpuBefore = proc.TotalProcessorTime;
-                var sw = Stopwatch.StartNew();
 
                 HardwareSnapshot last = warm;
-                const int ticks = 3;
+                const int ticks = 4;
+                var sampleDurationsMs = new double[ticks];
+                var uiUpdateDurationsMs = new double[ticks];
+                var totalSw = Stopwatch.StartNew();
+
                 for (int i = 0; i < ticks; i++)
                 {
-                    Thread.Sleep(250);
+                    Thread.Sleep(100);
+                    var swSample = Stopwatch.StartNew();
                     last = svc.SampleNow();
+                    swSample.Stop();
+                    sampleDurationsMs[i] = swSample.Elapsed.TotalMilliseconds;
+
+                    var swUi = Stopwatch.StartNew();
                     overlay.UpdateMetrics(last.CpuUsagePercent, last.CpuTempCelsius, last.GpuUsagePercent, last.GpuTempCelsius, last.MemoryUsagePercent, last.VramUsagePercent);
                     WpfStaHost.Pump();
+                    swUi.Stop();
+                    uiUpdateDurationsMs[i] = swUi.Elapsed.TotalMilliseconds;
                 }
 
-                sw.Stop();
-                var cpuDeltaMs = (proc.TotalProcessorTime - cpuBefore).TotalMilliseconds;
+                totalSw.Stop();
                 long memAfter = GC.GetTotalMemory(forceFullCollection: false);
                 long allocDeltaKb = Math.Max(0, memAfter - memBefore) / 1024;
-                double workingSetMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+                Array.Sort(sampleDurationsMs);
+                Array.Sort(uiUpdateDurationsMs);
+                double medianSampleMs = sampleDurationsMs[ticks / 2];
+                double medianUiMs = uiUpdateDurationsMs[ticks / 2];
 
                 Assert.NotNull(last.CpuUsagePercent);
                 Assert.NotNull(last.MemoryUsagePercent);
+                Assert.NotEqual("--%", Assert.IsType<TextBlock>(overlay.FindName("HValCpuUsage")).Text);
+                Assert.True(medianSampleMs < 500.0, $"Warm SampleNow() median took {medianSampleMs:F1}ms (expected < 500ms)");
+                Assert.True(medianUiMs < 250.0, $"Warm overlay UpdateMetrics() median took {medianUiMs:F1}ms (expected < 250ms)");
 
                 _output.WriteLine(
                     $"[LIVE HOST] CPU={last.CpuUsagePercent}% Temp={last.CpuTempCelsius}°C ({last.CpuTempSource ?? "N/A"}) | " +
@@ -455,13 +472,214 @@ public class HwMonitorIntegrationTests
                     $"[LIVE MONITORS] Count={monitors.Count} | " +
                     string.Join("; ", monitors.Select(m => $"{m.DeviceName}={m.FormatLabel(zh: false)}")));
                 _output.WriteLine(
-                    $"[LIVE OVERHEAD] {ticks} sample+render ticks over {sw.ElapsedMilliseconds}ms: " +
-                    $"CPU time={cpuDeltaMs:F1}ms ({cpuDeltaMs / ticks:F2}ms/tick), managed heap delta={allocDeltaKb} KB, process WorkingSet={workingSetMb:F1} MB");
+                    $"[LIVE OVERHEAD] {ticks} warm ticks over {totalSw.ElapsedMilliseconds}ms: " +
+                    $"median SampleNow={medianSampleMs:F2}ms, median UI Update={medianUiMs:F2}ms, managed heap delta={allocDeltaKb} KB");
             }
             finally
             {
                 overlay.Close();
                 WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HideToTrayAndMinimize_LeavesOwnerlessHwMonitorOverlayVisible()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "MinimizeToTray": true,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                const int GWL_STYLE = -16;
+                const long WS_VISIBLE = 0x10000000L;
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                Assert.Null(overlay.Owner);
+                var overlayHwnd = new WindowInteropHelper(overlay).Handle;
+                Assert.NotEqual(IntPtr.Zero, overlayHwnd);
+                Assert.True(overlay.IsVisible);
+                Assert.True(((long)Native.GetWindowLongPtr(overlayHwnd, GWL_STYLE) & WS_VISIBLE) != 0);
+
+                // HideToTray hides MainWindow while overlay remains visible
+                var hideToTray = typeof(MainWindow).GetMethod("HideToTray", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                hideToTray.Invoke(win, [false]);
+                WpfStaHost.Pump();
+                Assert.False(win.IsVisible);
+                Assert.True(overlay.IsVisible);
+                Assert.True(((long)Native.GetWindowLongPtr(overlayHwnd, GWL_STYLE) & WS_VISIBLE) != 0);
+
+                // Restore & Minimize MainWindow: overlay still remains visible
+                win.Show();
+                win.WindowState = WindowState.Minimized;
+                WpfStaHost.Pump();
+                Assert.True(overlay.IsVisible);
+                Assert.True(((long)Native.GetWindowLongPtr(overlayHwnd, GWL_STYLE) & WS_VISIBLE) != 0);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void Consecutive20xToggle_ZeroThemeChangedAndHwndSourceLeaks_AndExternalCloseStopsService()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            static int GetThemeSubscriberCount()
+            {
+                var ev = (Delegate?)typeof(Theme).GetField("Changed", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null);
+                return ev?.GetInvocationList().Length ?? 0;
+            }
+
+            var win = CreateOffscreenWindow();
+            try
+            {
+                int baselineSubs = GetThemeSubscriberCount();
+                var hwndSourceField = typeof(HardwareMonitorWindow).GetField("_hwndSource", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                for (int i = 0; i < 20; i++)
+                {
+                    win.SetHwMonitorEnabled(true);
+                    WpfStaHost.Pump();
+                    var ov = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                    // Only HardwareMonitorWindow itself subscribes to Theme.Changed (no duplicate MainWindow subscription)
+                    Assert.Equal(baselineSubs + 1, GetThemeSubscriberCount());
+                    Assert.NotNull(hwndSourceField.GetValue(ov));
+
+                    win.SetHwMonitorEnabled(false);
+                    WpfStaHost.Pump();
+                    Assert.Null(win.HwMonitorWindow);
+                    Assert.Null(win.HwMonitorService);
+                    Assert.Null(hwndSourceField.GetValue(ov));
+                    Assert.Equal(baselineSubs, GetThemeSubscriberCount());
+                }
+
+                Assert.True(win.PendingHwMonitorDisposeTask.Wait(TimeSpan.FromSeconds(10)), "Pending async dispose tasks did not complete");
+                Assert.Empty(Application.Current.Windows.OfType<HardwareMonitorWindow>());
+                Assert.Equal(baselineSubs, GetThemeSubscriberCount());
+
+                // External WM_CLOSE on overlay must stop and clear _hwMonitorService so it cannot spin headlessly
+                win.SetHwMonitorEnabled(true);
+                WpfStaHost.Pump();
+                var extOverlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var extSvc = Assert.IsType<HardwareMonitorService>(win.HwMonitorService);
+                Assert.True(extSvc.IsRunning);
+
+                extOverlay.Close();
+                WpfStaHost.Pump();
+                Assert.Null(win.HwMonitorWindow);
+                Assert.Null(win.HwMonitorService);
+                Assert.False(extSvc.IsRunning);
+                Assert.True(win.PendingHwMonitorDisposeTask.Wait(TimeSpan.FromSeconds(5)));
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void NonBlockingUiStopAndDispose_DoesNotFreezeUiThread_AndSessionEndingShutsDownOverlay()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            WpfStaHost.Pump();
+            try
+            {
+                var svc = Assert.IsType<HardwareMonitorService>(win.HwMonitorService);
+                using var sampleEntered = new ManualResetEventSlim(false);
+                using var releaseSample = new ManualResetEventSlim(false);
+
+                svc.SampleTestHook = () =>
+                {
+                    sampleEntered.Set();
+                    releaseSample.Wait(TimeSpan.FromSeconds(5));
+                };
+
+                // Kick a background sample that holds _sampleGate
+                var bgSampleTask = Task.Run(() => svc.SampleNow());
+                Assert.True(sampleEntered.Wait(TimeSpan.FromSeconds(5)), "Sample did not enter _sampleGate");
+
+                try
+                {
+                    // Disabling on UI thread must return immediately without blocking on _sampleGate
+                    var sw = Stopwatch.StartNew();
+                    win.SetHwMonitorEnabled(false);
+                    sw.Stop();
+
+                    Assert.True(sw.ElapsedMilliseconds < 250, $"UI thread blocked for {sw.ElapsedMilliseconds}ms while stopping hardware monitor");
+                    Assert.False(svc.IsRunning);
+                    Assert.Null(win.HwMonitorService);
+                    Assert.Null(win.HwMonitorWindow);
+                }
+                finally
+                {
+                    releaseSample.Set();
+                }
+
+                Assert.True(bgSampleTask.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(win.PendingHwMonitorDisposeTask.Wait(TimeSpan.FromSeconds(5)));
+
+                // Re-enable and verify App_SessionEnding (AllowSessionEnd) shuts down overlay & service
+                win.SetHwMonitorEnabled(true);
+                WpfStaHost.Pump();
+                var overlay2 = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var svc2 = Assert.IsType<HardwareMonitorService>(win.HwMonitorService);
+                Assert.True(overlay2.IsVisible);
+                Assert.True(svc2.IsRunning);
+
+                var appSessionEnding = typeof(MainWindow).GetMethod("App_SessionEnding", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var ctor = typeof(SessionEndingCancelEventArgs).GetConstructor(
+                    BindingFlags.Instance | BindingFlags.NonPublic,
+                    binder: null,
+                    types: [typeof(ReasonSessionEnding)],
+                    modifiers: null)!;
+                var sessionArgs = (SessionEndingCancelEventArgs)ctor.Invoke([ReasonSessionEnding.Shutdown]);
+                appSessionEnding.Invoke(win, [Application.Current, sessionArgs]);
+                WpfStaHost.Pump();
+
+                Assert.False(sessionArgs.Cancel);
+                Assert.Null(win.HwMonitorWindow);
+                Assert.Null(win.HwMonitorService);
+                Assert.False(svc2.IsRunning);
+                Assert.False(overlay2.IsVisible);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
             }
         });
     }

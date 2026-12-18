@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -202,6 +203,7 @@ public partial class MainWindow
 
     void CloseSettings()
     {
+        FlushPendingHwSettingsSave();
         if (SettingsOverlay.Visibility != Visibility.Visible) return;
         SettingsOverlay.Visibility = Visibility.Collapsed;
 
@@ -586,7 +588,20 @@ public partial class MainWindow
         var device = item.Tag as string ?? "";
         if (string.Equals(_settings.HwMonitorDevice, device, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorDevice = device;
-        _settings.Save();
+        SaveHwSettingsNow();
+        if (_hwDisconnectedScreenItem != null && !ReferenceEquals(item, _hwDisconnectedScreenItem))
+        {
+            _hwUiSyncing = true;
+            try
+            {
+                SetHwMonitorScreenCombo.Items.Remove(_hwDisconnectedScreenItem);
+                _hwDisconnectedScreenItem = null;
+            }
+            finally
+            {
+                _hwUiSyncing = false;
+            }
+        }
         SyncHwMonitorFromSettings();
     }
 
@@ -595,7 +610,7 @@ public partial class MainWindow
         if (_hwUiSyncing || sender is not RadioButton rb || rb.Tag is not string anchor) return;
         if (string.Equals(_settings.HwMonitorAnchor, anchor, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorAnchor = anchor;
-        _settings.Save();
+        SaveHwSettingsNow();
         SyncHwMonitorFromSettings();
     }
 
@@ -607,7 +622,7 @@ public partial class MainWindow
         int clamped = Math.Clamp(raw, -4000, 4000);
         if (_settings.HwMonitorOffsetX == clamped) return;
         _settings.HwMonitorOffsetX = clamped;
-        _settings.Save();
+        ScheduleHwSettingsSave();
         SyncHwMonitorFromSettings();
     }
 
@@ -619,17 +634,22 @@ public partial class MainWindow
         int clamped = Math.Clamp(raw, -4000, 4000);
         if (_settings.HwMonitorOffsetY == clamped) return;
         _settings.HwMonitorOffsetY = clamped;
-        _settings.Save();
+        ScheduleHwSettingsSave();
         SyncHwMonitorFromSettings();
     }
 
-    void SetHwOffsetBox_LostFocus(object sender, RoutedEventArgs e) => NormalizeHwOffsetBoxes();
+    void SetHwOffsetBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        NormalizeHwOffsetBoxes();
+        FlushPendingHwSettingsSave();
+    }
 
     void SetHwOffsetBox_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
             NormalizeHwOffsetBoxes();
+            FlushPendingHwSettingsSave();
             e.Handled = true;
         }
     }
@@ -666,7 +686,7 @@ public partial class MainWindow
         _settings.HwMonitorOffsetY = nextY;
         NormalizeHwOffsetBoxes();
         if (!changed) return;
-        _settings.Save();
+        SaveHwSettingsNow();
         SyncHwMonitorFromSettings();
     }
 
@@ -678,9 +698,15 @@ public partial class MainWindow
         SetHwOpacityValueTb.Text = $"{pct}%";
         if (Math.Abs(_settings.HwMonitorOpacity - opacity) < 0.0001) return;
         _settings.HwMonitorOpacity = opacity;
-        _settings.Save();
-        SyncHwMonitorFromSettings();
+        if (_hwMonitorWindow != null)
+            _hwMonitorWindow.SetBackgroundOpacity(opacity);
+        else if (_settings.HwMonitorEnabled)
+            SyncHwMonitorFromSettings();
+        ScheduleHwSettingsSave();
     }
+
+    void SetHwOpacitySlider_DragCompleted(object sender, DragCompletedEventArgs e) =>
+        FlushPendingHwSettingsSave();
 
     void SetHwLayout_Checked(object sender, RoutedEventArgs e)
     {
@@ -688,7 +714,7 @@ public partial class MainWindow
         var layout = SetHwLayoutVert?.IsChecked == true ? "vertical" : "horizontal";
         if (string.Equals(_settings.HwMonitorLayout, layout, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorLayout = layout;
-        _settings.Save();
+        SaveHwSettingsNow();
         SyncHwMonitorFromSettings();
     }
 
@@ -700,7 +726,7 @@ public partial class MainWindow
         int clamped = Math.Clamp(parsed, 500, 10000);
         if (_settings.HwMonitorIntervalMs == clamped) return;
         _settings.HwMonitorIntervalMs = clamped;
-        _settings.Save();
+        SaveHwSettingsNow();
         SyncHwMonitorFromSettings();
     }
 }

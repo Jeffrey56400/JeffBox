@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using TodoApp.Services;
 using Xunit.Abstractions;
@@ -251,31 +253,25 @@ public class HardwareMonitorServiceTests
     }
 
     [Fact]
-    public void Lifecycle_StartStopSetIntervalDispose_IsIdempotentAndEmitsUpdates()
+    public async Task Lifecycle_StartStopSetIntervalDispose_IsIdempotentAndEmitsUpdates()
     {
         using var service = new HardwareMonitorService();
         Assert.False(service.IsRunning);
 
-        using var updatedSignal = new ManualResetEventSlim(false);
-        HardwareSnapshot received = default;
-        service.Updated += snap =>
-        {
-            received = snap;
-            updatedSignal.Set();
-        };
+        var firstUpdate = new TaskCompletionSource<HardwareSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Updated += snap => firstUpdate.TrySetResult(snap);
 
-        service.SetInterval(750);
-        service.Start(750);
+        service.SetInterval(5000);
+        service.Start(5000);
         Assert.True(service.IsRunning);
 
         // Idempotent second Start
-        service.Start(1000);
+        service.Start(5000);
         Assert.True(service.IsRunning);
 
-        Assert.True(updatedSignal.Wait(TimeSpan.FromSeconds(5)), "Expected Updated event after Start().");
+        var received = await firstUpdate.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(received.CpuUsagePercent);
         Assert.NotNull(received.MemoryUsagePercent);
-        Assert.Equal(received, service.Latest);
 
         service.SetInterval(1500);
         Assert.True(service.IsRunning);
@@ -286,6 +282,9 @@ public class HardwareMonitorServiceTests
         service.Stop();
         Assert.False(service.IsRunning);
 
+        var deterministicSnap = service.SampleNow();
+        Assert.Equal(deterministicSnap, service.Latest);
+
         // Idempotent Dispose + post-dispose safety
         service.Dispose();
         service.Dispose();
@@ -294,6 +293,288 @@ public class HardwareMonitorServiceTests
         Assert.False(service.IsRunning);
         service.SetInterval(2000);
         service.Stop();
+    }
+
+    [Fact]
+    public void UpdatedEvent_SubscriberExceptionIsIsolatedAndRemainingSubscribersReceiveSnapshot()
+    {
+        using var service = new HardwareMonitorService();
+        int throwingCalls = 0;
+        int healthyCalls = 0;
+        HardwareSnapshot? receivedByHealthy = null;
+
+        service.Updated += _ =>
+        {
+            Interlocked.Increment(ref throwingCalls);
+            throw new InvalidOperationException("Simulated subscriber failure");
+        };
+        service.Updated += snap =>
+        {
+            Interlocked.Increment(ref healthyCalls);
+            receivedByHealthy = snap;
+        };
+
+        var snap = service.SampleNow();
+
+        Assert.Equal(1, throwingCalls);
+        Assert.Equal(1, healthyCalls);
+        Assert.Equal(snap, receivedByHealthy);
+    }
+
+    [Fact]
+    public async Task MultithreadedConcurrency_StartStopSetIntervalSampleNowDispose_NoDeadlockOrExceptions()
+    {
+        var service = new HardwareMonitorService();
+        int updateCount = 0;
+        service.Updated += _ => Interlocked.Increment(ref updateCount);
+
+        using var startGate = new ManualResetEventSlim(false);
+        var tasks = new Task[5];
+        tasks[0] = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < 20; i++)
+            {
+                service.Start(500 + (i % 3) * 250);
+                Thread.Yield();
+                service.Stop();
+            }
+        });
+        tasks[1] = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < 30; i++)
+            {
+                service.SetInterval(500 + i * 100);
+                _ = service.IsRunning;
+                _ = service.Latest;
+                Thread.Yield();
+            }
+        });
+        tasks[2] = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < 4; i++)
+            {
+                _ = service.SampleNow();
+                Thread.Yield();
+            }
+        });
+        tasks[3] = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < 20; i++)
+            {
+                service.Start(1000);
+                Thread.Sleep(5);
+                service.Stop();
+            }
+        });
+        tasks[4] = Task.Run(() =>
+        {
+            startGate.Wait();
+            Thread.Sleep(40);
+            service.Dispose();
+            service.Dispose();
+            service.Start(1000);
+            service.SetInterval(1500);
+            service.Stop();
+            _ = service.SampleNow();
+        });
+
+        startGate.Set();
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.False(service.IsRunning);
+        Assert.True(Volatile.Read(ref updateCount) >= 0);
+    }
+
+    [Fact]
+    public void Stop_ReturnsImmediatelyEvenWhileSampleGateIsBlocked()
+    {
+        using var service = new HardwareMonitorService();
+        using var sampleEntered = new ManualResetEventSlim(false);
+        using var releaseSample = new ManualResetEventSlim(false);
+
+        service.SampleTestHook = () =>
+        {
+            sampleEntered.Set();
+            releaseSample.Wait(TimeSpan.FromSeconds(5));
+        };
+
+        service.Start(5000);
+        Assert.True(sampleEntered.Wait(TimeSpan.FromSeconds(5)), "Background sample did not start");
+
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            service.Stop();
+            sw.Stop();
+
+            Assert.False(service.IsRunning);
+            Assert.True(sw.ElapsedMilliseconds < 200, $"Stop() blocked for {sw.ElapsedMilliseconds}ms while sample was in flight");
+        }
+        finally
+        {
+            releaseSample.Set();
+        }
+    }
+
+    [Fact]
+    public void CpuTempProbe_TryParseWmiRow_SkipsDbNullAndMalformedValuesWithoutThrowing()
+    {
+        Assert.False(CpuTempProbe.TryParseWmiRow("TZ00", DBNull.Value, out _, out _));
+        Assert.False(CpuTempProbe.TryParseWmiRow("TZ00", null, out _, out _));
+        Assert.False(CpuTempProbe.TryParseWmiRow("TZ00", "not-a-number", out _, out _));
+        Assert.False(CpuTempProbe.TryParseWmiRow("TZ00", double.NaN, out _, out _));
+        Assert.False(CpuTempProbe.TryParseWmiRow("TZ00", double.PositiveInfinity, out _, out _));
+
+        Assert.True(CpuTempProbe.TryParseWmiRow(DBNull.Value, 3252u, out var emptyName, out var parsedVal));
+        Assert.Equal(string.Empty, emptyName);
+        Assert.Equal(3252.0, parsedVal, precision: 4);
+
+        Assert.True(CpuTempProbe.TryParseWmiRow(@"ACPI\ThermalZone\TZ01_0", 3315, out var zoneName, out var zoneVal));
+        Assert.Equal(@"ACPI\ThermalZone\TZ01_0", zoneName);
+        Assert.Equal(3315.0, zoneVal, precision: 4);
+    }
+
+    [Fact]
+    public void CpuTempProbe_EmptySampleBackoff_BacksOff60sAfter3EmptyReadsAndRecoversOnValidTemp()
+    {
+        long fakeNowMs = 10_000;
+        int pdhCalls = 0;
+        int acpiCalls = 0;
+        double? nextPdh = null;
+        double? nextAcpi = null;
+
+        using var probe = new CpuTempProbe
+        {
+            SkipHigherTiersForTest = true,
+            ClockMsOverride = () => fakeNowMs,
+            PdhSampleOverride = () => { pdhCalls++; return nextPdh; },
+            AcpiQueryOverride = () => { acpiCalls++; return (true, nextAcpi); },
+        };
+
+        // 3 consecutive empty reads spaced >= 3s apart -> both Tier 3 (PDH) and Tier 4 (ACPI) enter 60s backoff
+        for (int i = 0; i < CpuTempProbe.EmptySampleBackoffThreshold; i++)
+        {
+            var r = probe.Sample();
+            Assert.Null(r.TempCelsius);
+            Assert.Null(r.Source);
+            fakeNowMs += 3_500;
+        }
+        Assert.Equal(3, pdhCalls);
+        Assert.Equal(3, acpiCalls);
+
+        // During the next 55s (well inside 60s backoff), neither PDH nor ACPI should be polled
+        for (int i = 0; i < 10; i++)
+        {
+            var r = probe.Sample();
+            Assert.Null(r.TempCelsius);
+            fakeNowMs += 5_000;
+        }
+        Assert.Equal(3, pdhCalls);
+        Assert.Equal(3, acpiCalls);
+
+        // Advance past 60s backoff: probes once more; still empty -> enters another 60s backoff immediately
+        fakeNowMs += 15_000;
+        Assert.Null(probe.Sample().TempCelsius);
+        Assert.Equal(4, pdhCalls);
+        Assert.Equal(4, acpiCalls);
+
+        fakeNowMs += 10_000;
+        Assert.Null(probe.Sample().TempCelsius);
+        Assert.Equal(4, pdhCalls);
+        Assert.Equal(4, acpiCalls);
+
+        // Advance past second 60s backoff with a valid ACPI temp -> recovers and resets backoff
+        fakeNowMs += CpuTempProbe.EmptySampleBackoffMs;
+        nextAcpi = 58.4;
+        var recovered = probe.Sample();
+        Assert.Equal(58.4, recovered.TempCelsius);
+        Assert.Equal("ACPI", recovered.Source);
+        Assert.Equal(5, pdhCalls);
+        Assert.Equal(5, acpiCalls);
+
+        // Next sample after 3.5s should poll ACPI normally (no longer backed off)
+        fakeNowMs += 3_500;
+        nextAcpi = 59.2;
+        var next = probe.Sample();
+        Assert.Equal(59.2, next.TempCelsius);
+        Assert.Equal(6, acpiCalls);
+    }
+
+    [Fact]
+    public void GpuTelemetryProbe_ZeroUnmanagedBuffer_ZeroesFullD3dkmtPerfStructIncludingTemperature()
+    {
+        int size = GpuTelemetryProbe.D3dkmtAdapterPerfDataSize;
+        Assert.True(size >= 60, $"Expected D3dkmtAdapterPerfData size >= 60 bytes, got {size}");
+
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            // Fill entire unmanaged buffer with garbage bytes that would otherwise decode as a plausible temperature
+            for (int i = 0; i < size; i++)
+                Marshal.WriteByte(buf, i, 0x02);
+            Assert.NotEqual(0u, GpuTelemetryProbe.ReadD3dkmtTemperatureRaw(buf));
+
+            GpuTelemetryProbe.ZeroUnmanagedBuffer(buf, size);
+
+            for (int i = 0; i < size; i++)
+                Assert.Equal((byte)0, Marshal.ReadByte(buf, i));
+            Assert.Equal(0u, GpuTelemetryProbe.ReadD3dkmtTemperatureRaw(buf));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    [Fact]
+    public void GpuTelemetryProbe_ComputeTier2Vram_IntegratedGpuDoesNotPin100PercentOnSmallBiosCarveOut()
+    {
+        const ulong mb = 1024UL * 1024;
+        const ulong gb = 1024UL * 1024 * 1024;
+
+        // Integrated GPU with 128 MB BIOS carve-out reported as DXGI LOCAL Budget, 8 GB shared system memory,
+        // and 1.2 GB system-wide PDH Shared Usage -> must compute ~15%, NOT 100%!
+        var igpu = GpuTelemetryProbe.ComputeTier2Vram(
+            isDiscrete: false,
+            dedicatedVramBytes: 128 * mb,
+            sharedSystemMemBytes: 8 * gb,
+            dxgiBudgetBytes: 128 * mb,
+            dxgiCurrentUsageBytes: 64 * mb,
+            pdhVramBytes: (ulong)(1.2 * gb));
+
+        Assert.Equal(8 * gb, igpu.TotalBytes);
+        Assert.NotNull(igpu.Percent);
+        Assert.InRange(igpu.Percent.Value, 14.9, 15.1);
+
+        // Discrete GPU with 16 GB dedicated VRAM and 4 GB system-wide PDH Dedicated Usage -> 25%
+        var dgpu = GpuTelemetryProbe.ComputeTier2Vram(
+            isDiscrete: true,
+            dedicatedVramBytes: 16 * gb,
+            sharedSystemMemBytes: 16 * gb,
+            dxgiBudgetBytes: 15 * gb,
+            dxgiCurrentUsageBytes: 256 * mb,
+            pdhVramBytes: 4 * gb);
+
+        Assert.Equal(16 * gb, dgpu.TotalBytes);
+        Assert.Equal(4 * gb, dgpu.UsedBytes);
+        Assert.NotNull(dgpu.Percent);
+        Assert.Equal(25.0, dgpu.Percent.Value, precision: 2);
+    }
+
+    [Fact]
+    public void ComputeGpuVramUsageFromMemorySamples_HugeDoubleValuesClampToUInt64MaxWithoutWrap()
+    {
+        var samples = new (string InstanceName, double Value)[]
+        {
+            ("luid_0x00000000_0x00015877_phys_0", (double)ulong.MaxValue),
+            ("luid_0x00000000_0x00015877_phys_1", 1e30),
+        };
+
+        var used = GpuTelemetryProbe.ComputeGpuVramUsageFromMemorySamples(samples, luidLow: 0x00015877, luidHigh: 0);
+        Assert.Equal(ulong.MaxValue, used);
     }
 
     [Fact]

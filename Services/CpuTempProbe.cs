@@ -23,6 +23,8 @@ internal sealed class CpuTempProbe : IDisposable
     private const long WmiHwMonitorMinIntervalMs = 1_000;
     private const long ThermalZoneMinIntervalMs = 2_500;
     private const long AcpiMinIntervalMs = 3_000;
+    internal const int EmptySampleBackoffThreshold = 3;
+    internal const long EmptySampleBackoffMs = 60_000;
 
     private const uint PdhFmtDouble = 0x00000200u;
     private const uint PdhCstatusValidData = 0x00000000u;
@@ -54,43 +56,56 @@ internal sealed class CpuTempProbe : IDisposable
     private int _pdhBufferBytes;
     private long _lastPdhReadMs = long.MinValue;
     private double? _cachedPdhTemp;
+    private int _pdhConsecutiveEmpty;
+    private long _pdhBackoffUntilMs = long.MinValue;
 
     // Tier 4: MSAcpi_ThermalZoneTemperature (root\WMI, permanently disabled on access/error)
     private bool _acpiPermanentlyDisabled;
     private long _lastAcpiReadMs = long.MinValue;
     private double? _cachedAcpiTemp;
+    private int _acpiConsecutiveEmpty;
+    private long _acpiBackoffUntilMs = long.MinValue;
+
+    // 测试注入点（生产均为 null，零开销）
+    internal Func<long>? ClockMsOverride { get; set; }
+    internal Func<double?>? PdhSampleOverride { get; set; }
+    internal Func<(bool Success, double? TempCelsius)>? AcpiQueryOverride { get; set; }
+    internal bool SkipHigherTiersForTest { get; set; }
 
     public (double? TempCelsius, string? Source) Sample()
     {
         if (_disposed)
             return (null, null);
 
-        var nowMs = Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency;
+        var nowMs = ClockMsOverride?.Invoke() ?? (Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
 
-        // Tier 1: HWiNFO shared memory (pure RAM read, zero EC traffic)
-        if (_hwInfoActive || ShouldProbe(nowMs, _lastHwInfoProbeMs, HwInfoRetryIntervalMs))
+        if (!SkipHigherTiersForTest)
         {
-            _lastHwInfoProbeMs = nowMs;
-            var hwInfoTemp = TryReadHwInfo();
-            if (hwInfoTemp.HasValue)
+            // Tier 1: HWiNFO shared memory (pure RAM read, zero EC traffic)
+            if (_hwInfoActive || ShouldProbe(nowMs, _lastHwInfoProbeMs, HwInfoRetryIntervalMs))
             {
-                _hwInfoActive = true;
-                return (hwInfoTemp, "HWiNFO");
+                _lastHwInfoProbeMs = nowMs;
+                var hwInfoTemp = TryReadHwInfo();
+                if (hwInfoTemp.HasValue)
+                {
+                    _hwInfoActive = true;
+                    return (hwInfoTemp, "HWiNFO");
+                }
+                _hwInfoActive = false;
             }
-            _hwInfoActive = false;
+
+            // Tier 2: LibreHardwareMonitor / OpenHardwareMonitor WMI (probed once at init)
+            var wmiHwTemp = TryReadWmiHardwareMonitor(nowMs);
+            if (wmiHwTemp.HasValue)
+                return (wmiHwTemp, _wmiHwMonitorSource);
         }
 
-        // Tier 2: LibreHardwareMonitor / OpenHardwareMonitor WMI (probed once at init)
-        var wmiHwTemp = TryReadWmiHardwareMonitor(nowMs);
-        if (wmiHwTemp.HasValue)
-            return (wmiHwTemp, _wmiHwMonitorSource);
-
-        // Tier 3: Native PDH \Thermal Zone Information(*) (throttled >= 2500ms)
+        // Tier 3: Native PDH \Thermal Zone Information(*) (throttled >= 2500ms, 60s backoff after 3 consecutive empty reads)
         var pdhTemp = TryReadPdhThermalZone(nowMs);
         if (pdhTemp.HasValue)
             return (pdhTemp, "ThermalZone");
 
-        // Tier 4: MSAcpi_ThermalZoneTemperature (throttled >= 3000ms, cached-off on failure)
+        // Tier 4: MSAcpi_ThermalZoneTemperature (throttled >= 3000ms, cached-off on failure, 60s backoff after 3 empty reads)
         var acpiTemp = TryReadAcpiThermalZone(nowMs);
         if (acpiTemp.HasValue)
             return (acpiTemp, "ACPI");
@@ -227,49 +242,72 @@ internal sealed class CpuTempProbe : IDisposable
         if (_pdhUnavailable)
             return null;
 
+        if (_pdhBackoffUntilMs != long.MinValue && nowMs < _pdhBackoffUntilMs)
+            return null;
+
         if (!ShouldProbe(nowMs, _lastPdhReadMs, ThermalZoneMinIntervalMs))
             return _cachedPdhTemp;
 
         _lastPdhReadMs = nowMs;
 
-        if (!_pdhInitialized)
+        double? temp;
+        if (PdhSampleOverride != null)
         {
-            _pdhInitialized = true;
-            // Try 0.1°C High Precision Temperature first, fallback to integer Kelvin Temperature.
-            if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\High Precision Temperature"))
+            temp = HardwareMonitorService.NormalizePlausibleTemp(PdhSampleOverride());
+        }
+        else
+        {
+            if (!_pdhInitialized)
             {
-                _pdhUseHighPrecision = true;
+                _pdhInitialized = true;
+                // Try 0.1°C High Precision Temperature first, fallback to integer Kelvin Temperature.
+                if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\High Precision Temperature"))
+                {
+                    _pdhUseHighPrecision = true;
+                }
+                else if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\Temperature"))
+                {
+                    _pdhUseHighPrecision = false;
+                }
+                else
+                {
+                    _pdhUnavailable = true;
+                    return null;
+                }
             }
-            else if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\Temperature"))
+
+            temp = CollectPdhThermalZone(_pdhUseHighPrecision);
+            if (!temp.HasValue && _pdhUseHighPrecision && !_pdhTestedHighPrecision)
             {
-                _pdhUseHighPrecision = false;
+                // Some machines expose the High Precision counter definition but report 0; fallback to standard Temperature.
+                _pdhTestedHighPrecision = true;
+                ClosePdh();
+                if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\Temperature"))
+                {
+                    _pdhUseHighPrecision = false;
+                    temp = CollectPdhThermalZone(highPrecision: false);
+                }
+                else
+                {
+                    _pdhUnavailable = true;
+                }
             }
-            else
+            else if (_pdhUseHighPrecision)
             {
-                _pdhUnavailable = true;
-                return null;
+                _pdhTestedHighPrecision = true;
             }
         }
 
-        var temp = CollectPdhThermalZone(_pdhUseHighPrecision);
-        if (!temp.HasValue && _pdhUseHighPrecision && !_pdhTestedHighPrecision)
+        if (temp.HasValue)
         {
-            // Some machines expose the High Precision counter definition but report 0; fallback to standard Temperature.
-            _pdhTestedHighPrecision = true;
-            ClosePdh();
-            if (TryOpenPdhCounter(@"\Thermal Zone Information(*)\Temperature"))
-            {
-                _pdhUseHighPrecision = false;
-                temp = CollectPdhThermalZone(highPrecision: false);
-            }
-            else
-            {
-                _pdhUnavailable = true;
-            }
+            _pdhConsecutiveEmpty = 0;
+            _pdhBackoffUntilMs = long.MinValue;
         }
-        else if (_pdhUseHighPrecision)
+        else
         {
-            _pdhTestedHighPrecision = true;
+            _pdhConsecutiveEmpty++;
+            if (_pdhConsecutiveEmpty >= EmptySampleBackoffThreshold)
+                _pdhBackoffUntilMs = nowMs + EmptySampleBackoffMs;
         }
 
         _cachedPdhTemp = temp;
@@ -279,23 +317,30 @@ internal sealed class CpuTempProbe : IDisposable
     private bool TryOpenPdhCounter(string counterPath)
     {
         ClosePdh();
+        IntPtr query = IntPtr.Zero;
         try
         {
-            if (PdhOpenQueryW(null, IntPtr.Zero, out var query) != 0 || query == IntPtr.Zero)
+            if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0 || query == IntPtr.Zero)
                 return false;
 
             if (PdhAddEnglishCounterW(query, counterPath, IntPtr.Zero, out var counter) != 0 || counter == IntPtr.Zero)
             {
                 PdhCloseQuery(query);
+                query = IntPtr.Zero;
                 return false;
             }
 
             _pdhQuery = query;
+            query = IntPtr.Zero;
             _pdhCounter = counter;
             return true;
         }
         catch
         {
+            if (query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(query); } catch { }
+            }
             ClosePdh();
             return false;
         }
@@ -374,12 +419,15 @@ internal sealed class CpuTempProbe : IDisposable
         if (_acpiPermanentlyDisabled)
             return null;
 
+        if (_acpiBackoffUntilMs != long.MinValue && nowMs < _acpiBackoffUntilMs)
+            return null;
+
         if (!ShouldProbe(nowMs, _lastAcpiReadMs, AcpiMinIntervalMs))
             return _cachedAcpiTemp;
 
         _lastAcpiReadMs = nowMs;
 
-        var result = TryQueryAcpiThermalZonesOnce();
+        var result = AcpiQueryOverride != null ? AcpiQueryOverride() : TryQueryAcpiThermalZonesOnce();
         if (!result.Success)
         {
             _acpiPermanentlyDisabled = true;
@@ -387,8 +435,44 @@ internal sealed class CpuTempProbe : IDisposable
             return null;
         }
 
-        _cachedAcpiTemp = result.TempCelsius;
-        return result.TempCelsius;
+        var temp = HardwareMonitorService.NormalizePlausibleTemp(result.TempCelsius);
+        if (temp.HasValue)
+        {
+            _acpiConsecutiveEmpty = 0;
+            _acpiBackoffUntilMs = long.MinValue;
+        }
+        else
+        {
+            _acpiConsecutiveEmpty++;
+            if (_acpiConsecutiveEmpty >= EmptySampleBackoffThreshold)
+                _acpiBackoffUntilMs = nowMs + EmptySampleBackoffMs;
+        }
+
+        _cachedAcpiTemp = temp;
+        return temp;
+    }
+
+    internal static bool TryParseWmiRow(object? nameObj, object? valObj, out string name, out double value)
+    {
+        name = string.Empty;
+        value = 0.0;
+        if (valObj is null or DBNull)
+            return false;
+
+        try
+        {
+            var parsed = Convert.ToDouble(valObj, System.Globalization.CultureInfo.InvariantCulture);
+            if (!double.IsFinite(parsed))
+                return false;
+
+            name = nameObj is null or DBNull ? string.Empty : nameObj.ToString() ?? string.Empty;
+            value = parsed;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal static (bool Success, double? TempCelsius) TryQueryAcpiThermalZonesOnce()
@@ -679,12 +763,14 @@ internal sealed class CpuTempProbe : IDisposable
                         obj = (IWbemClassObject)Marshal.GetObjectForIUnknown(rawObj);
                         if (obj.Get(nameProp, 0, out var nameObj, out _, out _) >= 0 &&
                             obj.Get(valProp, 0, out var valObj, out _, out _) >= 0 &&
-                            valObj != null)
+                            TryParseWmiRow(nameObj, valObj, out var name, out var val))
                         {
-                            var name = nameObj?.ToString() ?? string.Empty;
-                            var val = Convert.ToDouble(valObj, System.Globalization.CultureInfo.InvariantCulture);
                             results.Add((name, val));
                         }
+                    }
+                    catch
+                    {
+                        // Skip malformed or unconvertible WMI row without aborting enumeration or disabling ACPI.
                     }
                     finally
                     {

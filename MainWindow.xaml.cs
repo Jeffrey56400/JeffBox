@@ -345,7 +345,7 @@ public partial class MainWindow : Window
             SaveWindowBounds();
             FlushTodoOnClose();
             LauncherStorage.Flush();
-            _settings.Save();
+            SaveHwSettingsNow();
         }
         var action = _shutdown.BeginSessionEnding(hasDirtyMd);
         _forceExit = _shutdown.ForceExit;
@@ -362,36 +362,43 @@ public partial class MainWindow : Window
                 _ = Dispatcher.BeginInvoke(() => Close());
                 break;
             case SessionEndingAction.AllowSessionEnd:
+                ShutdownHwMonitor();
                 break;
         }
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        if (System.Windows.Application.Current is { } app)
-            app.SessionEnding -= App_SessionEnding;
-        if (ReferenceEquals(Views.ThemeDialog.EnsureOwnerVisible?.Target, this))
-            Views.ThemeDialog.EnsureOwnerVisible = null;
-        TodoStorage.SaveFailed -= OnStorageSaveFailed;
-        AppSettings.SaveFailed -= OnStorageSaveFailed;
-        LauncherStorage.SaveFailed -= OnStorageSaveFailed;
-        Services.Theme.Changed -= OnTodoThemeChanged;
-
-        try { _lifecycleCts.Cancel(); }
-        catch (ObjectDisposedException) { }
-        _lifecycleCts.Dispose();
-
-        if (!_suppressSaveOnClose)
+        try
         {
-            FlushTodoOnClose();
-            LauncherStorage.Flush();
-            _settings.Save();
+            if (System.Windows.Application.Current is { } app)
+                app.SessionEnding -= App_SessionEnding;
+            if (ReferenceEquals(Views.ThemeDialog.EnsureOwnerVisible?.Target, this))
+                Views.ThemeDialog.EnsureOwnerVisible = null;
+            TodoStorage.SaveFailed -= OnStorageSaveFailed;
+            AppSettings.SaveFailed -= OnStorageSaveFailed;
+            LauncherStorage.SaveFailed -= OnStorageSaveFailed;
+            Services.Theme.Changed -= OnTodoThemeChanged;
+
+            try { _lifecycleCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+            _lifecycleCts.Dispose();
+
+            if (!_suppressSaveOnClose)
+            {
+                FlushTodoOnClose();
+                LauncherStorage.Flush();
+                SaveHwSettingsNow();
+            }
         }
-        StopTodoTimers();
-        ShutdownHwMonitor();
-        DisposeTray();
-        UnregisterAllHotkeys();
-        base.OnClosed(e);
+        finally
+        {
+            try { StopTodoTimers(); } catch (Exception ex) { AppLog.Warn("MainWindow.OnClosed", "StopTodoTimers failed", ex); }
+            try { ShutdownHwMonitor(); } catch (Exception ex) { AppLog.Warn("MainWindow.OnClosed", "ShutdownHwMonitor failed", ex); }
+            try { DisposeTray(); } catch (Exception ex) { AppLog.Warn("MainWindow.OnClosed", "DisposeTray failed", ex); }
+            try { UnregisterAllHotkeys(); } catch (Exception ex) { AppLog.Warn("MainWindow.OnClosed", "UnregisterAllHotkeys failed", ex); }
+            base.OnClosed(e);
+        }
     }
 
     Grid? GetActiveThemeDialogOverlay()

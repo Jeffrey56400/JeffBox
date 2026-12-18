@@ -62,6 +62,7 @@ public sealed partial class Loc
         new("Shell.HwMonitorToggle", ("显示独立悬浮窗（置顶且鼠标穿透）", "Show standalone overlay (always on top, click-through)")),
         new("Shell.HwMonitorScreenLabel", ("目标显示器", "Target display")),
         new("Shell.HwMonitorScreenPrimaryAuto", ("主显示器 (自动)", "Primary display (Auto)")),
+        new("Shell.HwMonitorScreenDisconnectedFmt", ("{0} (已断开)", "{0} (Disconnected)")),
         new("Shell.HwMonitorAnchorLabel", ("停靠位置", "Anchor position")),
         new("Shell.HwMonitorAnchorTopLeft", ("左上", "Top Left")),
         new("Shell.HwMonitorAnchorTopCenter", ("顶中", "Top Center")),

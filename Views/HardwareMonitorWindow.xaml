@@ -18,11 +18,19 @@
         TextOptions.TextFormattingMode="Display"
         FontFamily="Consolas, Segoe UI">
     <Grid x:Name="RootGrid" IsHitTestVisible="False">
+        <!-- 静态背景胶囊层：单独承载阴影效果，避免每秒刷新指标文字时重跑模糊着色器 -->
         <Border x:Name="SurfaceBorder"
-                Margin="6"
+                Margin="10"
                 CornerRadius="10"
+                BorderThickness="1"
+                IsHitTestVisible="False" />
+        <!-- 前景内容层：与 SurfaceBorder 等宽等高，文字原地更新不触及背景阴影 -->
+        <Border x:Name="ContentBorder"
+                Margin="10"
                 Padding="12,6"
                 BorderThickness="1"
+                BorderBrush="Transparent"
+                Background="Transparent"
                 IsHitTestVisible="False">
             <Grid x:Name="ContentHost" IsHitTestVisible="False">
                 <!-- 横向精简 HUD 条 -->

@@ -667,8 +667,15 @@
                             <ContentPresenter Content="{TemplateBinding SelectionBoxItem}"
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                               Margin="10,0,26,0"
-                                              HorizontalAlignment="Left" VerticalAlignment="Center"
-                                              IsHitTestVisible="False" />
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                              IsHitTestVisible="False">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                        <Setter Property="TextWrapping" Value="NoWrap" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
                             <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                                    AllowsTransparency="True" PopupAnimation="Fade">
                                 <Border Background="{DynamicResource Card}" CornerRadius="10" Margin="0,4,0,0"
@@ -2006,8 +2013,8 @@
                                 Click="SettingsCloseBtn_Click" />
                     </Grid>
                     <ScrollViewer Grid.Row="1" MaxHeight="556" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <!-- 右侧 8px 让位给覆盖式滚动条，滑块不压「停用」等按钮 -->
-                        <StackPanel Margin="0,0,8,0">
+                        <!-- 右侧 14px 让位给覆盖式滚动条，滑块不压停靠胶囊、72% 或 Y + 按钮 -->
+                        <StackPanel Margin="0,0,14,0">
                     <TextBlock x:Name="LangLabelTb" Style="{StaticResource SettingsLabel}" Text="语言" />
                     <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"
                             HorizontalAlignment="Left">
@@ -2195,7 +2202,8 @@
                     <Slider x:Name="SetHwOpacitySlider" Style="{StaticResource SlimSlider}"
                             Minimum="0" Maximum="95" SmallChange="1" LargeChange="10"
                             TickFrequency="1" IsSnapToTickEnabled="True"
-                            ValueChanged="SetHwOpacitySlider_ValueChanged" />
+                            ValueChanged="SetHwOpacitySlider_ValueChanged"
+                            Thumb.DragCompleted="SetHwOpacitySlider_DragCompleted" />
 
                     <TextBlock x:Name="HwMonitorLayoutLabelTb" Style="{StaticResource SettingsSubLabel}" Text="布局样式" />
                     <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"

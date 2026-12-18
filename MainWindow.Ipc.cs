@@ -30,7 +30,7 @@ public partial class MainWindow
                 FlushTodoOnClose();
                 _mdView?.FlushDraft();
                 LauncherStorage.Flush();
-                _settings.Save();
+                SaveHwSettingsNow();
             }
 
             _forceExit = true;
@@ -47,6 +47,7 @@ public partial class MainWindow
         }
         finally
         {
+            try { ShutdownHwMonitor(); } catch { }
             if (shutdownApplication && System.Windows.Application.Current is { } app)
             {
                 if (app is App jbApp)

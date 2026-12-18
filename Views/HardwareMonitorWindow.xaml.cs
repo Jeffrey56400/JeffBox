@@ -32,8 +32,18 @@ public partial class HardwareMonitorWindow : Window
     static readonly string[] CachedPercentStrings = BuildRangeStrings(0, 100, "%");
     static readonly string[] CachedTempStrings = BuildRangeStrings(0, 125, "°C");
 
-    static readonly DropShadowEffect FloatingTextShadow = CreateFrozenShadow(
-        Color.FromRgb(0, 0, 0), blurRadius: 5, shadowDepth: 1, direction: 315, opacity: 0.92);
+    static readonly DropShadowEffect FloatingDarkOutlinePass1 = CreateFrozenShadow(
+        Color.FromRgb(0, 0, 0), blurRadius: 2.0, shadowDepth: 0, direction: 0, opacity: 1.0);
+    static readonly DropShadowEffect FloatingDarkOutlinePass2 = CreateFrozenShadow(
+        Color.FromRgb(0, 0, 0), blurRadius: 2.0, shadowDepth: 0, direction: 0, opacity: 1.0);
+    static readonly DropShadowEffect FloatingDarkOutlinePass3 = CreateFrozenShadow(
+        Color.FromRgb(0, 0, 0), blurRadius: 2.2, shadowDepth: 0, direction: 0, opacity: 1.0);
+    static readonly DropShadowEffect FloatingLightOutlinePass1 = CreateFrozenShadow(
+        Color.FromRgb(255, 255, 255), blurRadius: 2.0, shadowDepth: 0, direction: 0, opacity: 1.0);
+    static readonly DropShadowEffect FloatingLightOutlinePass2 = CreateFrozenShadow(
+        Color.FromRgb(255, 255, 255), blurRadius: 2.0, shadowDepth: 0, direction: 0, opacity: 1.0);
+    static readonly DropShadowEffect FloatingLightOutlinePass3 = CreateFrozenShadow(
+        Color.FromRgb(255, 255, 255), blurRadius: 2.2, shadowDepth: 0, direction: 0, opacity: 1.0);
 
     static readonly Thickness HorizontalPadding = new(12, 6, 12, 6);
     static readonly Thickness VerticalPadding = new(12, 9, 12, 9);
@@ -140,6 +150,28 @@ public partial class HardwareMonitorWindow : Window
                 UpdateLayout();
             ApplyPlacement();
         }
+    }
+
+    /// <summary>
+    /// 仅更新背景透明度并重刷外观，不重枚举显示器或重新定位窗口（供透明度滑块拖动时无卡顿实时预览）。
+    /// </summary>
+    public void SetBackgroundOpacity(double opacity)
+    {
+        if (_isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                _ = Dispatcher.BeginInvoke(() => SetBackgroundOpacity(opacity));
+            return;
+        }
+
+        double clamped = double.IsFinite(opacity)
+            ? Math.Clamp(opacity, 0.0, 0.95)
+            : DefaultBackgroundOpacity;
+        if (Math.Abs(_backgroundOpacity - clamped) < 0.0001)
+            return;
+        _backgroundOpacity = clamped;
+        ApplyThemeAndOpacity();
     }
 
     /// <summary>
@@ -300,7 +332,17 @@ public partial class HardwareMonitorWindow : Window
         long exStyle = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
         long desired = exStyle | RequiredGhostExStyle;
         if (desired != exStyle)
+        {
             Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (nint)desired);
+            Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_FRAMECHANGED);
+        }
     }
 
     void CheckGhostAndTopmostLightly()
@@ -308,7 +350,17 @@ public partial class HardwareMonitorWindow : Window
         if (_hwnd == IntPtr.Zero || !IsVisible) return;
         long exStyle = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
         if ((exStyle & RequiredGhostExStyle) != RequiredGhostExStyle)
+        {
             Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (nint)(exStyle | RequiredGhostExStyle));
+            Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_FRAMECHANGED);
+        }
 
         if ((exStyle & Native.WS_EX_TOPMOST) == 0)
             EnsureTopmost();
@@ -324,6 +376,13 @@ public partial class HardwareMonitorWindow : Window
             if (!_isClosed)
                 ApplyPlacement();
         }, DispatcherPriority.Loaded);
+    }
+
+    internal static bool ShouldResizeOnMove(uint currentWindowDpi, uint targetMonitorDpi)
+    {
+        uint cur = currentWindowDpi > 0 ? currentWindowDpi : 96u;
+        uint tgt = targetMonitorDpi > 0 ? targetMonitorDpi : 96u;
+        return cur != tgt;
     }
 
     void ApplyPlacement()
@@ -344,20 +403,40 @@ public partial class HardwareMonitorWindow : Window
             wPx,
             hPx);
 
-        if (Native.GetWindowRect(_hwnd, out var cur) && cur.left == px && cur.top == py)
+        uint currentDpi = Native.GetDpiForWindowSafe(_hwnd);
+        bool dpiChanged = ShouldResizeOnMove(currentDpi, target.DpiX);
+
+        if (!dpiChanged && Native.GetWindowRect(_hwnd, out var cur) && cur.left == px && cur.top == py)
         {
             CheckGhostAndTopmostLightly();
             return;
         }
 
-        Native.SetWindowPos(
-            _hwnd,
-            Native.HWND_TOPMOST,
-            px,
-            py,
-            0,
-            0,
-            Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+        if (dpiChanged)
+        {
+            // 跨不同 DPI 屏迁移时去掉 SWP_NOSIZE 并直接传入目标物理宽高，
+            // 避免高 DPI 大尺寸窗口跨屏骑线导致 WM_DPICHANGED 永不触发；随后异步复校精确位置。
+            Native.SetWindowPos(
+                _hwnd,
+                Native.HWND_TOPMOST,
+                px,
+                py,
+                wPx,
+                hPx,
+                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+            ScheduleReposition();
+        }
+        else
+        {
+            Native.SetWindowPos(
+                _hwnd,
+                Native.HWND_TOPMOST,
+                px,
+                py,
+                0,
+                0,
+                Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+        }
     }
 
     (int WidthPx, int HeightPx) ComputeTargetPixelSize(MonitorDisplayInfo target)
@@ -393,7 +472,7 @@ public partial class HardwareMonitorWindow : Window
     {
         HorizontalPanel.Visibility = _verticalLayout ? Visibility.Collapsed : Visibility.Visible;
         VerticalPanel.Visibility = _verticalLayout ? Visibility.Visible : Visibility.Collapsed;
-        SurfaceBorder.Padding = _verticalLayout ? VerticalPadding : HorizontalPadding;
+        ContentBorder.Padding = _verticalLayout ? VerticalPadding : HorizontalPadding;
         SurfaceBorder.CornerRadius = _verticalLayout ? VerticalRadius : HorizontalRadius;
     }
 
@@ -414,25 +493,47 @@ public partial class HardwareMonitorWindow : Window
 
         if (floatingContrast)
         {
-            // 纯透明/低透明度浮字模式：高对比纯白文字 + 锐利深色文字阴影，确保任意壁纸上清晰可读
+            // 纯透明/低透明度浮字模式：跟随浅/深色主题并渲染 1px 全向实心轮廓描边 + 柔化外缘，
+            // 在同色背景上隐形无痕，在反色（纯白/纯黑）背景上提供清晰锐利的广播级字幕轮廓。
             SurfaceBorder.Effect = null;
-            ContentHost.Effect = FloatingTextShadow;
-
-            _labelBrush = FreezeBrush(Color.FromRgb(0xDC, 0xE3, 0xF2));
-            _normalBrush = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
-            _mutedBrush = FreezeBrush(Color.FromRgb(0xC8, 0xD1, 0xE4));
-            _warnBrush = FreezeBrush(Color.FromRgb(0xFF, 0xD1, 0x66));
-            _critBrush = FreezeBrush(Color.FromRgb(0xFF, 0x6B, 0x72));
-            _dividerBrush = FreezeBrush(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+            if (dark)
+            {
+                HorizontalPanel.Effect = FloatingDarkOutlinePass1;
+                VerticalPanel.Effect = FloatingDarkOutlinePass1;
+                ContentHost.Effect = FloatingDarkOutlinePass2;
+                ContentBorder.Effect = FloatingDarkOutlinePass3;
+                _labelBrush = FreezeBrush(Color.FromRgb(0xE2, 0xE8, 0xF0));
+                _normalBrush = FreezeBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
+                _mutedBrush = FreezeBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
+                _warnBrush = FreezeBrush(Color.FromRgb(0xFF, 0xD1, 0x66));
+                _critBrush = FreezeBrush(Color.FromRgb(0xFF, 0x6B, 0x72));
+                _dividerBrush = FreezeBrush(Color.FromArgb(0xC0, 0xFF, 0xFF, 0xFF));
+            }
+            else
+            {
+                HorizontalPanel.Effect = FloatingLightOutlinePass1;
+                VerticalPanel.Effect = FloatingLightOutlinePass1;
+                ContentHost.Effect = FloatingLightOutlinePass2;
+                ContentBorder.Effect = FloatingLightOutlinePass3;
+                _labelBrush = FreezeBrush(Color.FromRgb(0x37, 0x41, 0x51));
+                _normalBrush = FreezeBrush(Color.FromRgb(0x11, 0x18, 0x27));
+                _mutedBrush = FreezeBrush(Color.FromRgb(0x4B, 0x55, 0x63));
+                _warnBrush = FreezeBrush(Color.FromRgb(0xB4, 0x53, 0x09));
+                _critBrush = FreezeBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                _dividerBrush = FreezeBrush(Color.FromArgb(0xC0, 0x11, 0x18, 0x27));
+            }
         }
         else
         {
-            // 半透明玻璃胶囊模式：完整跟随应用浅/深色主题
+            // 半透明玻璃胶囊模式：完整跟随应用浅/深色主题；阴影仅挂在静态背景 Border 上，指标刷新零模糊重算
+            HorizontalPanel.Effect = null;
+            VerticalPanel.Effect = null;
             ContentHost.Effect = null;
+            ContentBorder.Effect = null;
             var shadowColor = Theme.Color("ShadowColor");
             SurfaceBorder.Effect = CreateFrozenShadow(
                 shadowColor,
-                blurRadius: 8,
+                blurRadius: 7,
                 shadowDepth: 2,
                 direction: 270,
                 opacity: (dark ? 0.36 : 0.16) * _backgroundOpacity);

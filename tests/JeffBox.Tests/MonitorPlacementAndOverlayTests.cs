@@ -271,7 +271,7 @@ public class MonitorPlacementAndOverlayTests
                 var vRamUsage = (TextBlock)win.FindName("VValRamUsage");
                 var vVramUsage = (TextBlock)win.FindName("VValVramUsage");
 
-                // Pure transparent (0.0) in Light theme still switches to high-contrast white + dark text shadow
+                // Pure transparent (0.0) respects Light vs Dark theme with tight contrasting halo
                 Theme.Apply(Theme.Light);
                 win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.0, verticalLayout: false);
                 win.UpdateMetrics(24.2, 51.8, 18.0, 46.4, 48.1, 31.0);
@@ -279,9 +279,22 @@ public class MonitorPlacementAndOverlayTests
 
                 Assert.Equal(0.0, win.BackgroundOpacity);
                 Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Null(surfaceBorder.Child); // Card background border is a static sibling behind text
                 Assert.Null(surfaceBorder.Effect);
-                Assert.IsType<DropShadowEffect>(contentHost.Effect);
+                var lightHalo = Assert.IsType<DropShadowEffect>(contentHost.Effect);
+                Assert.Equal(Color.FromRgb(0xFF, 0xFF, 0xFF), lightHalo.Color);
+                Assert.Equal(Color.FromRgb(0x11, 0x18, 0x27), ((SolidColorBrush)hCpuUsage.Foreground).Color);
+
+                // Pure transparent (0.0) in Dark theme uses crisp white ink + tight dark shadow
+                Theme.Apply(Theme.Dark);
+                WpfStaHost.Pump();
+                var darkShadow = Assert.IsType<DropShadowEffect>(contentHost.Effect);
+                Assert.Equal(Color.FromRgb(0x00, 0x00, 0x00), darkShadow.Color);
                 Assert.Equal(Color.FromRgb(0xFF, 0xFF, 0xFF), ((SolidColorBrush)hCpuUsage.Foreground).Color);
+
+                // Switch back to Light for translucent pill verification below
+                Theme.Apply(Theme.Light);
+                WpfStaHost.Pump();
 
                 // Verify formatted valid values across both horizontal and vertical layouts
                 Assert.Equal("24%", hCpuUsage.Text);
@@ -371,6 +384,60 @@ public class MonitorPlacementAndOverlayTests
                 Assert.True((exStyleAfterReShow & Native.WS_EX_TOOLWINDOW) != 0);
                 Assert.True((exStyleAfterReShow & Native.WS_EX_NOACTIVATE) != 0);
                 Assert.True((exStyleAfterReShow & Native.WS_EX_TOPMOST) != 0);
+            }
+            finally
+            {
+                Theme.Apply(prevTheme);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(192u, 96u, true)]
+    [InlineData(240u, 96u, true)]
+    [InlineData(96u, 144u, true)]
+    [InlineData(120u, 120u, false)]
+    [InlineData(96u, 0u, false)]
+    [InlineData(0u, 96u, false)]
+    public void HardwareMonitorWindow_ShouldResizeOnMove_DetectsMixedDpiMigration(
+        uint currentWindowDpi, uint targetMonitorDpi, bool expectedResize)
+    {
+        Assert.Equal(expectedResize, HardwareMonitorWindow.ShouldResizeOnMove(currentWindowDpi, targetMonitorDpi));
+    }
+
+    [Fact]
+    public void HardwareMonitorWindow_SetBackgroundOpacity_UpdatesAppearanceInPlaceWithoutRecreatingHwnd()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var prevTheme = Theme.Current;
+            Theme.Apply(Theme.Light);
+            var win = new HardwareMonitorWindow();
+            try
+            {
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: false);
+                win.Show();
+                WpfStaHost.Pump();
+
+                var hwnd = new WindowInteropHelper(win).Handle;
+                var surfaceBorder = (Border)win.FindName("SurfaceBorder");
+                var contentHost = (Grid)win.FindName("ContentHost");
+
+                win.SetBackgroundOpacity(0.0);
+                Assert.Equal(hwnd, new WindowInteropHelper(win).Handle);
+                Assert.Equal(0.0, win.BackgroundOpacity, precision: 4);
+                Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Null(surfaceBorder.Effect);
+                Assert.IsType<DropShadowEffect>(contentHost.Effect);
+
+                win.SetBackgroundOpacity(0.85);
+                Assert.Equal(hwnd, new WindowInteropHelper(win).Handle);
+                Assert.Equal(0.85, win.BackgroundOpacity, precision: 4);
+                Assert.Equal((byte)Math.Round(0.85 * 255.0), ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Null(contentHost.Effect);
+                Assert.IsType<DropShadowEffect>(surfaceBorder.Effect);
             }
             finally
             {

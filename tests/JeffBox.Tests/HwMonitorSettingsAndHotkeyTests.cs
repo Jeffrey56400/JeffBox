@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using TodoApp;
 using TodoApp.Services;
@@ -10,6 +11,7 @@ using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using RadioButton = System.Windows.Controls.RadioButton;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -383,19 +385,27 @@ public class HwMonitorSettingsAndHotkeyTests
                 Assert.Equal(16, AppSettings.Load().HwMonitorOffsetY);
 
                 xBox.Text = "9999";
+                Assert.True(win.HasPendingHwSettingsSave);
+                win.FlushPendingHwSettingsSave();
                 Assert.Equal(4000, AppSettings.Load().HwMonitorOffsetX);
                 yBox.Text = "-9999";
+                Assert.True(win.HasPendingHwSettingsSave);
+                win.FlushPendingHwSettingsSave();
                 Assert.Equal(-4000, AppSettings.Load().HwMonitorOffsetY);
 
-                // 5) 透明度滑块（0% ~ 95%）
+                // 5) 透明度滑块（0% ~ 95%，防抖落盘 + 实时预览）
                 var slider = Assert.IsType<Slider>(win.FindName("SetHwOpacitySlider"));
                 var opacityTb = Assert.IsType<TextBlock>(win.FindName("SetHwOpacityValueTb"));
                 slider.Value = 0;
                 Assert.Equal("0%", opacityTb.Text);
+                Assert.True(win.HasPendingHwSettingsSave);
+                win.FlushPendingHwSettingsSave();
                 Assert.Equal(0.0, AppSettings.Load().HwMonitorOpacity, precision: 4);
 
                 slider.Value = 95;
                 Assert.Equal("95%", opacityTb.Text);
+                Assert.True(win.HasPendingHwSettingsSave);
+                win.FlushPendingHwSettingsSave();
                 Assert.Equal(0.95, AppSettings.Load().HwMonitorOpacity, precision: 4);
 
                 // 6) 布局样式
@@ -471,6 +481,301 @@ public class HwMonitorSettingsAndHotkeyTests
             }
 
             Assert.Equal(1, shutdownCount);
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorOffsetBoxes_RejectInvalidInputAndRollbackOnLostFocusAndEnter()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false,
+          "HwMonitorOffsetX": 32,
+          "HwMonitorOffsetY": -48
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var xBox = Assert.IsType<TextBox>(win.FindName("SetHwOffsetXBox"));
+                var yBox = Assert.IsType<TextBox>(win.FindName("SetHwOffsetYBox"));
+                var lostFocus = typeof(MainWindow).GetMethod("SetHwOffsetBox_LostFocus", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var keyDown = typeof(MainWindow).GetMethod("SetHwOffsetBox_KeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                // 非法文本 "abc" 不改写设置，按 Enter 回滚显示为原合法值 "32"
+                xBox.Text = "abc";
+                Assert.Equal(32, AppSettings.Current.HwMonitorOffsetX);
+                using var dummySrc = new HwndSource(0, 0, 0, 0, 0, "offsetKey", IntPtr.Zero);
+                var enterArgs = new KeyEventArgs(Keyboard.PrimaryDevice, dummySrc, 0, Key.Enter)
+                {
+                    RoutedEvent = UIElement.KeyDownEvent,
+                };
+                keyDown.Invoke(win, [xBox, enterArgs]);
+                Assert.True(enterArgs.Handled);
+                Assert.Equal("32", xBox.Text);
+                Assert.Equal(32, AppSettings.Load().HwMonitorOffsetX);
+
+                // 单独负号 "-" 与 Int32 溢出均不改写设置，LostFocus 回滚为原合法值 "-48"
+                yBox.Text = "-";
+                Assert.Equal(-48, AppSettings.Current.HwMonitorOffsetY);
+                lostFocus.Invoke(win, [yBox, new RoutedEventArgs(UIElement.LostFocusEvent)]);
+                Assert.Equal("-48", yBox.Text);
+
+                xBox.Text = "999999999999999999";
+                Assert.Equal(32, AppSettings.Current.HwMonitorOffsetX);
+                lostFocus.Invoke(win, [xBox, new RoutedEventArgs(UIElement.LostFocusEvent)]);
+                Assert.Equal("32", xBox.Text);
+
+                // 越界整数 "9999" 夹紧为 4000，按 Enter 规范化显示并立即刷盘
+                xBox.Text = "9999";
+                Assert.Equal(4000, AppSettings.Current.HwMonitorOffsetX);
+                var enterArgs2 = new KeyEventArgs(Keyboard.PrimaryDevice, dummySrc, 0, Key.Enter)
+                {
+                    RoutedEvent = UIElement.KeyDownEvent,
+                };
+                keyDown.Invoke(win, [xBox, enterArgs2]);
+                Assert.Equal("4000", xBox.Text);
+                Assert.False(win.HasPendingHwSettingsSave);
+                Assert.Equal(4000, AppSettings.Load().HwMonitorOffsetX);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorOpacitySlider_DebouncesDiskSaveAndAppliesLivePreview()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorOpacity": 0.72
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var slider = Assert.IsType<Slider>(win.FindName("SetHwOpacitySlider"));
+
+                int syncCalls = 0;
+                win.HwMonitorSyncHook = () => syncCalls++;
+
+                // 连续拖动滑块 10 步：悬浮窗外观实时更新，但不触发全量 SyncHwMonitorFromSettings 重枚举，且尚未同步刷盘
+                for (int pct = 10; pct <= 50; pct += 5)
+                {
+                    slider.Value = pct;
+                    Assert.Equal(pct / 100.0, overlay.BackgroundOpacity, precision: 4);
+                }
+
+                Assert.Equal(0, syncCalls);
+                Assert.True(win.HasPendingHwSettingsSave);
+                Assert.Equal(0.72, AppSettings.Load().HwMonitorOpacity, precision: 4);
+
+                // 关闭设置浮层立即刷出防抖挂起的保存
+                var closeSettings = typeof(MainWindow).GetMethod("CloseSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                closeSettings.Invoke(win, null);
+                Assert.False(win.HasPendingHwSettingsSave);
+                Assert.Equal(0.50, AppSettings.Load().HwMonitorOpacity, precision: 4);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorScreenCombo_DisconnectedDeviceShowsOfflineEntryAndAllowsResetToAuto()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false,
+          "HwMonitorDevice": "\\\\.\\DISPLAY_OFFLINE_7"
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var screenCombo = Assert.IsType<ComboBox>(win.FindName("SetHwMonitorScreenCombo"));
+                win.PopulateHwMonitorScreenList([
+                    (@"\\.\DISPLAY1", "显示器 1 (主屏 · 1920×1080)"),
+                ]);
+
+                // 0=自动, 1=DISPLAY1, 2=已断开占位项（且默认选中占位项）
+                Assert.Equal(3, screenCombo.Items.Count);
+                Assert.Equal(2, screenCombo.SelectedIndex);
+                var offlineItem = Assert.IsType<ComboBoxItem>(screenCombo.Items[2]);
+                Assert.Equal(@"\\.\DISPLAY_OFFLINE_7", offlineItem.Tag);
+                Assert.Contains("已断开", offlineItem.Content?.ToString() ?? "");
+
+                // 用户可点选第 0 项「主显示器 (自动)」顺利触发 SelectionChanged 重置为空串，并清理占位项
+                screenCombo.SelectedIndex = 0;
+                Assert.Equal("", AppSettings.Load().HwMonitorDevice);
+                Assert.Equal(2, screenCombo.Items.Count);
+                Assert.Equal(0, screenCombo.SelectedIndex);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void AppSettings_ResetAfterCorruption_And_DataBackup_CoverAllHwMonitorFields()
+    {
+        using var sb = new SandboxScope();
+
+        // 1) 损坏 settings.json 后调用 ResetAfterCorruption：所有 9 项 HwMonitor* 与 HotkeyHwMonitor 归零为默认值
+        File.WriteAllText(sb.PathInData("settings.json"), "{ invalid-json");
+        _ = AppSettings.Load();
+        Assert.True(AppSettings.LastLoadFailed);
+
+        var reset = AppSettings.ResetAfterCorruption();
+        Assert.False(AppSettings.LastLoadFailed);
+        Assert.False(reset.HwMonitorEnabled);
+        Assert.Equal("", reset.HotkeyHwMonitor);
+        Assert.Equal("", reset.HwMonitorDevice);
+        Assert.Equal("top-right", reset.HwMonitorAnchor);
+        Assert.Equal(16, reset.HwMonitorOffsetX);
+        Assert.Equal(16, reset.HwMonitorOffsetY);
+        Assert.Equal(0.72, reset.HwMonitorOpacity, precision: 4);
+        Assert.Equal("horizontal", reset.HwMonitorLayout);
+        Assert.Equal(1500, reset.HwMonitorIntervalMs);
+
+        // 2) DataBackup 导出与导入恢复完整保留全部 9 项 HwMonitor* 与 HotkeyHwMonitor
+        var custom = new AppSettings
+        {
+            HwMonitorEnabled = true,
+            HotkeyHwMonitor = "Ctrl+Alt+M",
+            HwMonitorDevice = @"\\.\DISPLAY2",
+            HwMonitorAnchor = "bottom-center",
+            HwMonitorOffsetX = -88,
+            HwMonitorOffsetY = 44,
+            HwMonitorOpacity = 0.35,
+            HwMonitorLayout = "vertical",
+            HwMonitorIntervalMs = 2000,
+        };
+        custom.Save();
+        TodoStorage.Save([]);
+
+        var exportDir = Path.Combine(Path.GetTempPath(), "jb-hw-backup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exportDir);
+        try
+        {
+            var zipPath = Path.Combine(exportDir, "hw-backup.zip");
+            DataBackup.Export(zipPath);
+
+            // 用默认值覆写本地 settings.json 再执行恢复
+            new AppSettings().Save();
+            Assert.False(AppSettings.Load().HwMonitorEnabled);
+
+            DataBackup.Restore(zipPath);
+            var restored = AppSettings.Load();
+            Assert.True(restored.HwMonitorEnabled);
+            Assert.Equal("Ctrl+Alt+M", restored.HotkeyHwMonitor);
+            Assert.Equal(@"\\.\DISPLAY2", restored.HwMonitorDevice);
+            Assert.Equal("bottom-center", restored.HwMonitorAnchor);
+            Assert.Equal(-88, restored.HwMonitorOffsetX);
+            Assert.Equal(44, restored.HwMonitorOffsetY);
+            Assert.Equal(0.35, restored.HwMonitorOpacity, precision: 4);
+            Assert.Equal("vertical", restored.HwMonitorLayout);
+            Assert.Equal(2000, restored.HwMonitorIntervalMs);
+        }
+        finally
+        {
+            if (Directory.Exists(exportDir)) Directory.Delete(exportDir, true);
+        }
+    }
+
+    [Fact]
+    public void MainWindow_HkHwMonitorCapture_EscapeDoesNotCloseSettingsOverlay()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var settingsOverlay = Assert.IsType<Grid>(win.FindName("SettingsOverlay"));
+                Assert.Equal(Visibility.Visible, settingsOverlay.Visibility);
+
+                var hkHw = Assert.IsType<HotkeyBox>(win.FindName("HkHwMonitor"));
+                var captureBox = Assert.IsType<Border>(hkHw.FindName("Box"));
+                captureBox.Focus();
+                WpfStaHost.Pump();
+                Assert.True(captureBox.IsKeyboardFocused, "Expected HkHwMonitor capture box to receive keyboard focus");
+                Assert.True(hkHw.IsCapturing);
+
+                var previewKeyDown = typeof(MainWindow).GetMethod("Window_PreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                using var src = new HwndSource(0, 0, 0, 0, 0, "hkEsc", IntPtr.Zero);
+                var escWhileCapturing = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                    Source = captureBox,
+                };
+                previewKeyDown.Invoke(win, [win, escWhileCapturing]);
+
+                // 捕获态按 Esc 不得关闭 SettingsOverlay
+                Assert.Equal(Visibility.Visible, settingsOverlay.Visibility);
+
+                // 退出捕获态后按 Esc 正常关闭 SettingsOverlay
+                var exitCapture = typeof(HotkeyBox).GetMethod("ExitCapture", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                exitCapture.Invoke(hkHw, null);
+                WpfStaHost.Pump();
+                Assert.False(hkHw.IsCapturing);
+
+                var escAfterCapture = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                };
+                previewKeyDown.Invoke(win, [win, escAfterCapture]);
+                Assert.Equal(Visibility.Collapsed, settingsOverlay.Visibility);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
         });
     }
 }

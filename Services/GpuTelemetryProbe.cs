@@ -28,7 +28,11 @@ internal sealed class GpuTelemetryProbe : IDisposable
     private const uint DeviceIdBasicRender = 0x008C;
     private const uint VendorIdAmd = 0x1002;
     private const uint DxgiMemorySegmentGroupLocal = 0;
+    private const uint DxgiMemorySegmentGroupNonLocal = 1;
     private const uint KmtQaiTypeAdapterPerfData = 62;
+    private const int D3dkmtMaxConsecutiveFailures = 3;
+    // Largest IEEE-754 double strictly less than 2^64 (ulong.MaxValue - 2047); avoids x64 double->ulong wraparound.
+    private const double MaxSafeUInt64AsDouble = 18446744073709549568.0;
 
     private const uint PdhFmtDouble = 0x00000200u;
     private const uint PdhCstatusValidData = 0x00000000u;
@@ -58,6 +62,7 @@ internal sealed class GpuTelemetryProbe : IDisposable
     private uint _d3dkmtAdapter;
     private IntPtr _d3dkmtPerfBuffer;
     private int _d3dkmtPerfBufferSize;
+    private int _d3dkmtConsecutiveFailures;
     private bool _d3dkmtTempFailed;
 
     private IntPtr _pdhQuery;
@@ -261,19 +266,36 @@ internal sealed class GpuTelemetryProbe : IDisposable
         if (_dxgiLuid.LowPart == 0 && _dxgiLuid.HighPart == 0)
             return;
 
+        uint openedAdapter = 0;
         try
         {
             var open = new D3dkmtOpenAdapterFromLuid { AdapterLuid = _dxgiLuid };
             if (D3DKMTOpenAdapterFromLuid(ref open) == 0 && open.hAdapter != 0)
             {
-                _d3dkmtAdapter = open.hAdapter;
-                _d3dkmtPerfBufferSize = Marshal.SizeOf<D3dkmtAdapterPerfData>();
-                _d3dkmtPerfBuffer = Marshal.AllocHGlobal(_d3dkmtPerfBufferSize);
+                openedAdapter = open.hAdapter;
+                int size = Marshal.SizeOf<D3dkmtAdapterPerfData>();
+                IntPtr buf = Marshal.AllocHGlobal(size);
+                ZeroUnmanagedBuffer(buf, size);
+                _d3dkmtAdapter = openedAdapter;
+                _d3dkmtPerfBufferSize = size;
+                _d3dkmtPerfBuffer = buf;
+                openedAdapter = 0; // ownership transferred
             }
         }
         catch
         {
+            if (openedAdapter != 0)
+            {
+                try
+                {
+                    var close = new D3dkmtCloseAdapter { hAdapter = openedAdapter };
+                    D3DKMTCloseAdapter(ref close);
+                }
+                catch { }
+            }
             _d3dkmtAdapter = 0;
+            _d3dkmtPerfBuffer = IntPtr.Zero;
+            _d3dkmtPerfBufferSize = 0;
         }
     }
 
@@ -282,9 +304,10 @@ internal sealed class GpuTelemetryProbe : IDisposable
         if (_dxgiLuid.LowPart == 0 && _dxgiLuid.HighPart == 0)
             return;
 
+        IntPtr query = IntPtr.Zero;
         try
         {
-            if (PdhOpenQueryW(null, IntPtr.Zero, out var query) != 0 || query == IntPtr.Zero)
+            if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0 || query == IntPtr.Zero)
                 return;
 
             IntPtr engineCounter = IntPtr.Zero;
@@ -303,10 +326,12 @@ internal sealed class GpuTelemetryProbe : IDisposable
             if (engineCounter == IntPtr.Zero && vramCounter == IntPtr.Zero)
             {
                 PdhCloseQuery(query);
+                query = IntPtr.Zero;
                 return;
             }
 
             _pdhQuery = query;
+            query = IntPtr.Zero; // ownership transferred
             _pdhEngineCounter = engineCounter;
             _pdhVramCounter = vramCounter;
             // Collect baseline sample for rate counter delta.
@@ -315,6 +340,10 @@ internal sealed class GpuTelemetryProbe : IDisposable
         }
         catch
         {
+            if (query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(query); } catch { }
+            }
             if (_pdhQuery != IntPtr.Zero)
             {
                 try { PdhCloseQuery(_pdhQuery); } catch { }
@@ -340,25 +369,39 @@ internal sealed class GpuTelemetryProbe : IDisposable
         {
             try
             {
-                if (_queryVideoMemoryInfo(_dxgiAdapter3, 0, DxgiMemorySegmentGroupLocal, out var memInfo) >= 0)
+                bool isDiscrete = _dxgiDedicatedVram >= DiscreteVramThresholdBytes;
+                bool gotMemInfo;
+                DxgiQueryVideoMemoryInfo memInfo = default;
+
+                if (isDiscrete)
                 {
-                    ulong totalBytes;
-                    if (_dxgiDedicatedVram >= DiscreteVramThresholdBytes)
-                        totalBytes = _dxgiDedicatedVram;
-                    else if (memInfo.Budget > 0)
-                        totalBytes = memInfo.Budget;
-                    else
-                        totalBytes = _dxgiDedicatedVram + _dxgiSharedMem;
+                    gotMemInfo = _queryVideoMemoryInfo(_dxgiAdapter3, 0, DxgiMemorySegmentGroupLocal, out memInfo) >= 0;
+                }
+                else
+                {
+                    // Integrated GPUs track PDH Shared Usage; query NON_LOCAL first to match shared system memory,
+                    // falling back to LOCAL on UMA drivers that report Budget=0 for NON_LOCAL.
+                    gotMemInfo = _queryVideoMemoryInfo(_dxgiAdapter3, 0, DxgiMemorySegmentGroupNonLocal, out memInfo) >= 0 &&
+                                 memInfo.Budget > 0;
+                    if (!gotMemInfo)
+                        gotMemInfo = _queryVideoMemoryInfo(_dxgiAdapter3, 0, DxgiMemorySegmentGroupLocal, out memInfo) >= 0;
+                }
+
+                if (gotMemInfo)
+                {
+                    var (usedBytes, totalBytes, pct) = ComputeTier2Vram(
+                        isDiscrete,
+                        _dxgiDedicatedVram,
+                        _dxgiSharedMem,
+                        memInfo.Budget,
+                        memInfo.CurrentUsage,
+                        pdhVramBytes);
 
                     if (totalBytes > 0)
                     {
-                        var systemUsed = pdhVramBytes.HasValue
-                            ? Math.Max(pdhVramBytes.Value, memInfo.CurrentUsage)
-                            : memInfo.CurrentUsage;
-                        var usedBytes = Math.Min(systemUsed, totalBytes);
                         vramTotalGb = Math.Round(totalBytes / BytesPerGb, 2);
                         vramUsedGb = Math.Round(usedBytes / BytesPerGb, 2);
-                        vramPct = HardwareMonitorService.ComputeUsagePercent(usedBytes, totalBytes);
+                        vramPct = pct;
                         hasDxgiVram = vramPct.HasValue;
                     }
                 }
@@ -427,8 +470,9 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
         try
         {
-            // Zero PhysicalAdapterIndex (first 4 bytes) before each query.
-            Marshal.WriteInt32(_d3dkmtPerfBuffer, 0, 0);
+            // Zero the entire D3dkmtAdapterPerfData buffer before every query so drivers that omit Temperature
+            // cannot expose uninitialized heap bytes as a bogus GPU temperature.
+            ZeroUnmanagedBuffer(_d3dkmtPerfBuffer, _d3dkmtPerfBufferSize);
             var query = new D3dkmtQueryAdapterInfo
             {
                 hAdapter = _d3dkmtAdapter,
@@ -439,10 +483,11 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
             if (D3DKMTQueryAdapterInfo(ref query) != 0)
             {
-                _d3dkmtTempFailed = true;
+                RecordD3dkmtFailure();
                 return null;
             }
 
+            _d3dkmtConsecutiveFailures = 0;
             var perf = Marshal.PtrToStructure<D3dkmtAdapterPerfData>(_d3dkmtPerfBuffer);
             if (perf.Temperature == 0)
                 return null;
@@ -452,9 +497,72 @@ internal sealed class GpuTelemetryProbe : IDisposable
         }
         catch
         {
-            _d3dkmtTempFailed = true;
+            RecordD3dkmtFailure();
             return null;
         }
+    }
+
+    private void RecordD3dkmtFailure()
+    {
+        _d3dkmtConsecutiveFailures++;
+        if (_d3dkmtConsecutiveFailures >= D3dkmtMaxConsecutiveFailures)
+            _d3dkmtTempFailed = true;
+    }
+
+    internal static int D3dkmtAdapterPerfDataSize => Marshal.SizeOf<D3dkmtAdapterPerfData>();
+
+    internal static uint ReadD3dkmtTemperatureRaw(IntPtr buffer) =>
+        Marshal.PtrToStructure<D3dkmtAdapterPerfData>(buffer).Temperature;
+
+    internal static void ZeroUnmanagedBuffer(IntPtr buffer, int byteCount)
+    {
+        if (buffer == IntPtr.Zero || byteCount <= 0)
+            return;
+
+        int offset = 0;
+        while (offset + 8 <= byteCount)
+        {
+            Marshal.WriteInt64(buffer, offset, 0L);
+            offset += 8;
+        }
+        while (offset < byteCount)
+        {
+            Marshal.WriteByte(buffer, offset, 0);
+            offset++;
+        }
+    }
+
+    internal static (ulong UsedBytes, ulong TotalBytes, double? Percent) ComputeTier2Vram(
+        bool isDiscrete,
+        ulong dedicatedVramBytes,
+        ulong sharedSystemMemBytes,
+        ulong dxgiBudgetBytes,
+        ulong dxgiCurrentUsageBytes,
+        ulong? pdhVramBytes)
+    {
+        ulong totalBytes;
+        if (isDiscrete)
+        {
+            totalBytes = dedicatedVramBytes;
+        }
+        else
+        {
+            // For integrated GPUs, match PDH Shared Usage against the larger of DXGI Budget and SharedSystemMemory
+            // so a tiny BIOS carve-out (e.g. 128 MB LOCAL budget) never pins iGPU VRAM% at 100%.
+            totalBytes = Math.Max(dxgiBudgetBytes, sharedSystemMemBytes);
+            if (totalBytes == 0)
+                totalBytes = dedicatedVramBytes + sharedSystemMemBytes;
+        }
+
+        if (totalBytes == 0)
+            return (0, 0, null);
+
+        var systemUsed = pdhVramBytes.HasValue
+            ? Math.Max(pdhVramBytes.Value, dxgiCurrentUsageBytes)
+            : dxgiCurrentUsageBytes;
+        var usedBytes = Math.Min(systemUsed, totalBytes);
+        var pct = HardwareMonitorService.ComputeUsagePercent(usedBytes, totalBytes);
+        return (usedBytes, totalBytes, pct);
     }
 
     private (double? GpuUsagePercent, ulong? SystemVramBytes) SamplePdhGpuCounters()
@@ -556,7 +664,7 @@ internal sealed class GpuTelemetryProbe : IDisposable
                 continue;
 
             matched = true;
-            var bytes = (ulong)Math.Min(value, ulong.MaxValue);
+            var bytes = value >= MaxSafeUInt64AsDouble ? ulong.MaxValue : (ulong)value;
             total = ulong.MaxValue - total < bytes ? ulong.MaxValue : total + bytes;
         }
 
@@ -668,21 +776,28 @@ internal sealed class GpuTelemetryProbe : IDisposable
                 if (init == null || shutdown == null || getCount == null || getHandle == null ||
                     getUtil == null || getTemp == null || getMem == null)
                 {
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
                 if (init() != NvmlSuccess)
                 {
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
                 inited = true;
 
                 if (getCount(out uint count) != NvmlSuccess || count == 0)
                 {
+                    inited = false;
                     shutdown();
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
@@ -707,8 +822,11 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
                 if (devs.Count == 0)
                 {
+                    inited = false;
                     shutdown();
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
@@ -886,6 +1004,7 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
             bool created = false;
             AdlMainControlDestroyDelegate? destroy = null;
+            AdlMainMallocCallback? mallocCb = null;
             try
             {
                 var create = TryGetDelegate<AdlMainControlCreateDelegate>(lib, "ADL_Main_Control_Create");
@@ -896,22 +1015,29 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
                 if (create == null || destroy == null || numAdaptersFn == null || (getTemp == null && getActivity == null))
                 {
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
-                AdlMainMallocCallback mallocCb = size => size > 0 ? Marshal.AllocHGlobal(size) : IntPtr.Zero;
+                mallocCb = size => size > 0 ? Marshal.AllocHGlobal(size) : IntPtr.Zero;
                 if (create(mallocCb, 1) != AdlOk)
                 {
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
                 created = true;
 
                 if (numAdaptersFn(out int count) != AdlOk || count <= 0)
                 {
+                    created = false;
                     destroy();
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
@@ -943,8 +1069,11 @@ internal sealed class GpuTelemetryProbe : IDisposable
 
                 if (selectedIndex < 0)
                 {
+                    created = false;
                     destroy();
-                    NativeLibrary.Free(lib);
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    NativeLibrary.Free(toFree);
                     return null;
                 }
 
@@ -953,10 +1082,21 @@ internal sealed class GpuTelemetryProbe : IDisposable
             catch
             {
                 if (created && destroy != null)
+                {
+                    created = false;
                     try { destroy(); } catch { }
+                }
                 if (lib != IntPtr.Zero)
-                    try { NativeLibrary.Free(lib); } catch { }
+                {
+                    var toFree = lib;
+                    lib = IntPtr.Zero;
+                    try { NativeLibrary.Free(toFree); } catch { }
+                }
                 return null;
+            }
+            finally
+            {
+                GC.KeepAlive(mallocCb);
             }
         }
 

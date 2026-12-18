@@ -50,6 +50,9 @@ public sealed class HardwareMonitorService : IDisposable
 
     public event Action<HardwareSnapshot>? Updated;
 
+    /// <summary>测试扩展点：在 _sampleGate 锁内采样开始前触发（用于确定性验证非阻塞 Stop/Dispose）。</summary>
+    internal Action? SampleTestHook { get; set; }
+
     public HardwareSnapshot Latest
     {
         get
@@ -82,13 +85,17 @@ public sealed class HardwareMonitorService : IDisposable
             if (_disposed)
                 return;
 
-            _intervalMs = clamped;
             if (_isRunning)
             {
-                _timer?.Change(_intervalMs, Timeout.Infinite);
+                if (_intervalMs != clamped)
+                {
+                    _intervalMs = clamped;
+                    _timer?.Change(_intervalMs, Timeout.Infinite);
+                }
                 return;
             }
 
+            _intervalMs = clamped;
             _isRunning = true;
             _timer = new System.Threading.Timer(OnTimerTick, null, 0, Timeout.Infinite);
         }
@@ -123,7 +130,7 @@ public sealed class HardwareMonitorService : IDisposable
 
     public HardwareSnapshot SampleNow()
     {
-        return SampleInternal(raiseEvent: true);
+        return SampleInternal(raiseEvent: true, requireRunningToRaise: false);
     }
 
     public void Dispose()
@@ -135,6 +142,7 @@ public sealed class HardwareMonitorService : IDisposable
                 return;
             _disposed = true;
             _isRunning = false;
+            Updated = null;
             timerToDispose = _timer;
             _timer = null;
         }
@@ -159,7 +167,7 @@ public sealed class HardwareMonitorService : IDisposable
             if (!IsRunning)
                 return;
 
-            SampleInternal(raiseEvent: true);
+            SampleInternal(raiseEvent: true, requireRunningToRaise: true);
         }
         catch (Exception ex)
         {
@@ -178,11 +186,17 @@ public sealed class HardwareMonitorService : IDisposable
         }
     }
 
-    private HardwareSnapshot SampleInternal(bool raiseEvent)
+    private HardwareSnapshot SampleInternal(bool raiseEvent, bool requireRunningToRaise)
     {
         HardwareSnapshot snapshot;
+        Action<HardwareSnapshot>? handlers = null;
         lock (_sampleGate)
         {
+            if (_disposed)
+                return Latest;
+
+            SampleTestHook?.Invoke();
+
             if (_disposed)
                 return Latest;
 
@@ -208,17 +222,20 @@ public sealed class HardwareMonitorService : IDisposable
                 GpuSource: gpu.GpuSource);
 
             lock (_gate)
+            {
                 _latest = snapshot;
+                if (raiseEvent && !_disposed && (!requireRunningToRaise || _isRunning))
+                    handlers = Updated;
+            }
         }
 
-        if (raiseEvent)
+        if (handlers != null)
         {
-            var handlers = Updated;
-            if (handlers != null)
+            foreach (Delegate d in handlers.GetInvocationList())
             {
                 try
                 {
-                    handlers.Invoke(snapshot);
+                    ((Action<HardwareSnapshot>)d)(snapshot);
                 }
                 catch (Exception ex)
                 {

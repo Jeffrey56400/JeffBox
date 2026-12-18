@@ -8,13 +8,16 @@ public partial class MainWindow
 {
     bool _hwUiSyncing;
     bool _hwMonitorShutDown;
-    bool _hwThemeSubscribed;
     bool _hwSensorStatusCustomOverride;
     int _hwMonitorAppliedIntervalMs;
     string? _hwSensorStatusText;
     HardwareSnapshot? _lastHwSnapshot;
     Views.HardwareMonitorWindow? _hwMonitorWindow;
     HardwareMonitorService? _hwMonitorService;
+    ComboBoxItem? _hwDisconnectedScreenItem;
+    DispatcherTimer? _hwSettingsSaveTimer;
+    bool _hwSettingsSavePending;
+    Task _hwDisposeTask = Task.CompletedTask;
 
     /// <summary>测试/集成扩展点：SyncHwMonitorFromSettings 被调用时的通知回调</summary>
     internal Action? HwMonitorSyncHook;
@@ -26,18 +29,52 @@ public partial class MainWindow
     internal Views.HardwareMonitorWindow? HwMonitorWindow => _hwMonitorWindow;
     internal HardwareMonitorService? HwMonitorService => _hwMonitorService;
     internal HardwareSnapshot? LastHwMonitorSnapshot => _lastHwSnapshot;
+    internal Task PendingHwMonitorDisposeTask => _hwDisposeTask;
+    internal bool HasPendingHwSettingsSave => _hwSettingsSavePending;
 
     void InitHwMonitor()
     {
-        if (!_hwThemeSubscribed)
-        {
-            Theme.Changed += OnHwMonitorThemeChanged;
-            _hwThemeSubscribed = true;
-        }
         RefreshHwMonitorScreenList();
         SyncHwMonitorSettingsUi();
         SyncHwMonitorTrayCheck();
         SyncHwMonitorFromSettings();
+    }
+
+    void ScheduleHwSettingsSave()
+    {
+        _hwSettingsSavePending = true;
+        if (_hwMonitorShutDown || Dispatcher.HasShutdownStarted)
+        {
+            FlushPendingHwSettingsSave();
+            return;
+        }
+        if (_hwSettingsSaveTimer == null)
+        {
+            _hwSettingsSaveTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(250),
+            };
+            _hwSettingsSaveTimer.Tick += (_, _) => FlushPendingHwSettingsSave();
+        }
+        _hwSettingsSaveTimer.Stop();
+        _hwSettingsSaveTimer.Start();
+    }
+
+    internal void FlushPendingHwSettingsSave()
+    {
+        _hwSettingsSaveTimer?.Stop();
+        if (!_hwSettingsSavePending)
+            return;
+        _hwSettingsSavePending = false;
+        if (!_suppressSaveOnClose)
+            _settings.Save();
+    }
+
+    void SaveHwSettingsNow()
+    {
+        _hwSettingsSaveTimer?.Stop();
+        _hwSettingsSavePending = false;
+        _settings.Save();
     }
 
     /// <summary>切换独立硬件监控悬浮窗开关（全局快捷键 / 托盘菜单共用入口）</summary>
@@ -55,7 +92,7 @@ public partial class MainWindow
             return;
         }
         _settings.HwMonitorEnabled = enabled;
-        _settings.Save();
+        SaveHwSettingsNow();
         SyncHwMonitorToggleControl();
         SyncHwMonitorTrayCheck();
         SyncHwMonitorFromSettings();
@@ -158,17 +195,17 @@ public partial class MainWindow
 
     void OnHwMonitorWindowClosed(object? sender, EventArgs e)
     {
-        if (ReferenceEquals(_hwMonitorWindow, sender))
-        {
-            _hwMonitorWindow!.Closed -= OnHwMonitorWindowClosed;
-            _hwMonitorWindow = null;
-        }
-    }
+        if (!ReferenceEquals(_hwMonitorWindow, sender))
+            return;
 
-    void OnHwMonitorThemeChanged(string mode)
-    {
-        if (_hwMonitorShutDown) return;
-        _hwMonitorWindow?.RefreshTheme();
+        _hwMonitorWindow!.Closed -= OnHwMonitorWindowClosed;
+        _hwMonitorWindow = null;
+
+        if (!_hwMonitorShutDown)
+        {
+            // 外部 WM_CLOSE 关闭悬浮窗时联动停止后台采样服务，避免空转采样
+            StopAndDisposeHwMonitorRuntime(clearSensorStatus: true, waitForExit: false);
+        }
     }
 
     void OnHwMonitorMetricsUpdated(HardwareSnapshot snapshot)
@@ -268,23 +305,37 @@ public partial class MainWindow
         try
         {
             SetHwMonitorScreenCombo.Items.Clear();
+            _hwDisconnectedScreenItem = null;
             SetHwMonitorScreenCombo.Items.Add(new ComboBoxItem
             {
                 Content = Loc.Get("Shell.HwMonitorScreenPrimaryAuto"),
                 Tag = "",
             });
 
+            bool savedFound = string.IsNullOrWhiteSpace(_settings.HwMonitorDevice);
             if (displays != null)
             {
                 foreach (var (deviceName, label) in displays)
                 {
                     if (string.IsNullOrWhiteSpace(deviceName)) continue;
+                    if (!savedFound && string.Equals(deviceName, _settings.HwMonitorDevice, StringComparison.OrdinalIgnoreCase))
+                        savedFound = true;
                     SetHwMonitorScreenCombo.Items.Add(new ComboBoxItem
                     {
                         Content = string.IsNullOrWhiteSpace(label) ? deviceName : label,
                         Tag = deviceName,
                     });
                 }
+            }
+
+            if (!savedFound && !string.IsNullOrWhiteSpace(_settings.HwMonitorDevice))
+            {
+                _hwDisconnectedScreenItem = new ComboBoxItem
+                {
+                    Content = Loc.F("Shell.HwMonitorScreenDisconnectedFmt", _settings.HwMonitorDevice),
+                    Tag = _settings.HwMonitorDevice,
+                };
+                SetHwMonitorScreenCombo.Items.Add(_hwDisconnectedScreenItem);
             }
 
             SelectHwMonitorScreenByDevice(_settings.HwMonitorDevice);
@@ -316,7 +367,7 @@ public partial class MainWindow
             SetHwMonitorScreenCombo.SelectedIndex = matchIdx;
     }
 
-    void StopAndDisposeHwMonitorRuntime(bool clearSensorStatus)
+    void StopAndDisposeHwMonitorRuntime(bool clearSensorStatus, bool waitForExit = false)
     {
         var svc = _hwMonitorService;
         _hwMonitorService = null;
@@ -325,14 +376,35 @@ public partial class MainWindow
         {
             try
             {
+                // UI 线程仅同步解绑与 Stop()（不竞争 _sampleGate，立即将 IsRunning 置为 false），
+                // 将可能等待在途 WMI/PDH/NVML 的 Dispose() 投递到后台线程，绝不卡死主界面。
                 svc.Updated -= OnHwMonitorMetricsUpdated;
                 svc.Stop();
-                svc.Dispose();
             }
             catch (Exception ex)
             {
-                AppLog.Warn("MainWindow.HwMonitor", "Failed to dispose HardwareMonitorService", ex);
+                AppLog.Warn("MainWindow.HwMonitor", "Failed to stop HardwareMonitorService", ex);
             }
+
+            var prevDispose = _hwDisposeTask;
+            _hwDisposeTask = Task.Run(() =>
+            {
+                try { prevDispose.Wait(TimeSpan.FromSeconds(3)); } catch { }
+                try
+                {
+                    svc.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("MainWindow.HwMonitor", "Failed to dispose HardwareMonitorService", ex);
+                }
+            });
+        }
+
+        if (waitForExit)
+        {
+            try { _hwDisposeTask.Wait(TimeSpan.FromMilliseconds(350)); }
+            catch { }
         }
 
         var win = _hwMonitorWindow;
@@ -365,13 +437,10 @@ public partial class MainWindow
         if (_hwMonitorShutDown) return;
         _hwMonitorShutDown = true;
 
-        if (_hwThemeSubscribed)
-        {
-            Theme.Changed -= OnHwMonitorThemeChanged;
-            _hwThemeSubscribed = false;
-        }
+        _hwSettingsSaveTimer?.Stop();
+        _hwSettingsSavePending = false;
 
-        StopAndDisposeHwMonitorRuntime(clearSensorStatus: false);
+        StopAndDisposeHwMonitorRuntime(clearSensorStatus: false, waitForExit: true);
         HwMonitorShutdownHook?.Invoke();
     }
 
