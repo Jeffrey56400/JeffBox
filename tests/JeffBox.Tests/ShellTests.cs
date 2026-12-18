@@ -336,7 +336,7 @@ public class ShellTests
     {
         var ver = typeof(MainWindow).Assembly.GetName().Version;
         Assert.NotNull(ver);
-        Assert.Equal("1.2.0", $"{ver!.Major}.{ver.Minor}.{ver.Build}");
+        Assert.Equal("1.3.0", $"{ver!.Major}.{ver.Minor}.{ver.Build}");
     }
 
     [Fact]

@@ -2,7 +2,7 @@
 
 **[中文说明](README.zh-CN.md)**
 
-> A ~3.0 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
+> A ~3.2 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
 
 ![.NET 9](https://img.shields.io/badge/.NET-9-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
@@ -16,17 +16,17 @@
 
 ## Why JeffBox
 
-- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **3.02 MB** as a Framework-Dependent single-file publish.
+- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **3.19 MB** as a Framework-Dependent single-file publish.
 - **Your data never leaves your PC.** Stored locally in `%APPDATA%\JeffBox` (or `<exe-dir>\data\` in **portable mode**). No account, no cloud sync, no telemetry, no auto-update.
 - **Always one hotkey away.** Tray-resident with five global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher + standalone Hardware Monitor Overlay toggle) using occlusion-aware Z-order detection.
 - **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized; idle private memory is **28.75 MB** (`FrameworkDependent`).
-- **Dark / light / follow-system themes + English / 简体中文 UI**, live Windows `AppsUseLightTheme` sync, titlebar **Always-on-Top pin (`Ctrl+Shift+T`)**, WCAG-checked contrast, rounded cards, overlay scrollbars and smooth animations.
+- **Native Windows 11 Fluent UI (with seamless Win10 fallback)**: native DWM Mica backdrop & rounded corners on Win11 with crisp 3-tier solid layering & `1px` window border on Win10; **Dark / Light / Follow System** themes + **5 WCAG-verified accent color presets (including live Follow System DWM accent)**, **Win11 two-column Settings Center**, English / 简体中文 UI, and titlebar **Always-on-Top pin (`Ctrl+Shift+T`)**.
 
 ## Features
 
 ### ✅ Todo
 
-- Task tree: multi-level nested subtasks (guarded up to 16 levels deep), persisted collapse/expand state, collapse/expand-all in one click
+- **De-nested subtask tree & responsive right detail drawer**: multi-level nested subtasks (guarded up to 16 levels deep, persisted collapse/expand, one-click collapse/expand-all) rendered as full-legibility compact hover rows with `1.5px` vertical tree guide lines (no nested card-in-card shadows); clicking a task opens a right slide-out detail drawer (**side-by-side split mode** at `≥ 860px` width, overlay drawer on narrower windows)
 - **Quick-input natural language parsing**: recognizes inline relative dates/times (`今天` / `明天 15:00` / `后天` / `下周一..日`), priority (`!高` / `!中` / `!低` / `!p3..p1`), and recurrence (`每天` / `每个工作日` / `每周` / `每月`) right from the add bar
 - Priority (none/low/med/high with color bars), due dates, **advance reminders** (on time / 5m / 15m / 30m / 1h early) with **snooze** (15m / 1h / tomorrow), sleep/resume wake checks, and tray notification click-to-open
 - **Recurring tasks**: daily, weekdays, weekly, or monthly — automatically creates the next occurrence on completion (preserving attachments & short-month anchor days; protects edited next occurrences via undoable delete)
@@ -39,8 +39,8 @@
 
 ### 📝 Notes (Markdown)
 
-- Typora-style: edit ⇄ preview toggled in the same pane, **split-screen live preview** on wide windows with **edit ⇄ preview scroll sync** (state persisted), plus drag-and-drop `.md` / `.txt` opening directly onto the editor
-- **Interactive preview**: click **`- [ ]` task checkboxes in preview** to toggle `[x]` back into the Markdown source (preserving Editor `Ctrl+Z` Undo history; automatically disabled for read-only or `>2 MB` files), **hover-to-copy button on code blocks**, and strict relative-link extension allowlisting (blocks executables/scripts; opens relative `.md` / `.txt` links directly inside Notes)
+- **Fluent CommandBar & 3-state view switcher**: single-row CommandBar consolidating primary actions (New / Open / Save / Outline toggle + `⋯ More` flyout) with an **`[Edit | Split | Preview]` 3-state segmented switcher**; **split-screen live preview** on wide windows with **edit ⇄ preview scroll sync** (state persisted), centered `820px` comfortable reading column in single-pane preview, and drag-and-drop `.md` / `.txt` opening
+- **Interactive preview & reader typography**: click **`- [ ]` task checkboxes in preview** to toggle `[x]` back into the Markdown source (preserving Editor `Ctrl+Z` Undo history; automatically disabled for read-only or `>2 MB` files), **code-block language header bar + high-contrast copy pill**, accent-bar blockquotes, and strict relative-link extension allowlisting (blocks executables/scripts; opens relative `.md` / `.txt` links directly inside Notes)
 - Optional `.md` / `.markdown` double-click file association (off by default on fresh installs; toggle in Settings, paths self-heal on move/rename)
 - Full syntax: headings, tables, CommonMark multi-backtick code fences (with horizontal scrolling), quotes, indented task lists, nested lists, `~~strikethrough~~`, `==highlight==`, footnotes, inline & block math
 - Single-pass parser + **virtualized block preview** (`VirtualizingStackPanel`) with $O(1)$ outline jumping (no block-count cap); `>2 MB` files open in lightweight read-only preview without loading full text into the editor
@@ -50,7 +50,7 @@
 
 ### ⚡ Launcher
 
-- Tile wall: **single click to launch**, **`Alt+1..9` quick-launch** for the 1st–9th visible tile, **"Run as administrator"** (context menu or `Ctrl+Shift+Enter`), and **"Open file location"**; asynchronous background icon extraction (bounded on-demand STA pool with 60s idle reclamation, unreachable UNC safe), custom icons + **"reset to default icon"**
+- **Search-first header, keycap badges & Grid/List dual view**: top search bar paired with a persisted **`[⊞ Grid | ☰ List]` view switcher** (Fluent micro-bordered tiles or high-density `42px` Compact List rows); **single click to launch**, **`Alt+1..9` keycap badges** for instant keyboard launch of the 1st–9th visible item, **"Run as administrator"** (context menu or `Ctrl+Shift+Enter`), and **"Open file location"**; asynchronous background icon extraction (bounded on-demand STA pool with 60s idle reclamation, unreachable UNC safe), custom icons + **"reset to default icon"**
 - **Auto-hide & `Ctrl`-keep**: hides window to tray after launching an app by default (toggle in Settings → Launcher); **hold `Ctrl`** while clicking or pressing `Enter` to keep the window open for launching multiple items
 - **Cross-category fuzzy & Pinyin search**: start typing right away to match names/paths/Chinese Pinyin initials, `↑↓` select, `Enter` launch, `Esc` clear
 - **Rich targets**: apps, shortcuts, files, folders, environment-variable paths (`%USERNAME%`, etc.), websites (`https://`), custom protocols (`ms-settings:`), and `PATH` commands, with optional arguments & working directory
@@ -69,7 +69,7 @@
 - Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, single-click toggle matching master hotkey rules, double-click to open, tool tab shortcuts, Hardware Monitor toggle & Settings in menu, switchable to "exit on close"), **titlebar Always-on-Top pin (`Ctrl+Shift+T`, persisted)**, optional auto-start (synced with installer `autostart` task), named-pipe single-instance IPC (including `--quit` graceful flush & shutdown), lazy-loaded tool views
 - **Fully customizable hotkeys**: click the box and press any combo. Five slots (master summon + Todo / Notes / Launcher direct hotkeys + Hardware Monitor Overlay toggle) with three-layer conflict diagnosis (common defaults KB, **live response forensics**, and reserved-combo blocking)
 - **Portable mode, manual update check & clean unregistration**: supports `JeffBox.portable` / `data\` folder beside the exe, user-initiated **Check for updates** (SemVer 2.0 pre-release aware) in Settings → About, and **Remove integration** / `JeffBox.exe --unregister` / `JeffBox.exe --quit`
-- Date picker with **year/month 3×3 quick-jump grid**, queued theme-aware dialogs (`ThemeDialog`), **Light / Dark / Follow System** dynamic theme switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
+- Date picker with **year/month 3×3 quick-jump grid**, **Win11 two-column Settings Center** (4 category anchors scroll-synced with grouped Fluent Setting Cards), queued theme-aware dialogs (`ThemeDialog`), **Light / Dark / Follow System + 5 accent presets** live switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
 - Native `PerMonitorV2` + `longPathAware` application manifest, multi-monitor & mixed-DPI safe window positioning with monitor-unplug fallback, pre-validated full ZIP backup/restore, and **silent daily rolling auto-backups** (`backups\auto-yyyyMMdd.zip`, retains latest 7 snapshots when data changes)
 
 ## Getting started
@@ -80,9 +80,9 @@ Three single-file builds are defined in `Properties/PublishProfiles/` (recommend
 
 | Profile | Artifact | Size | Idle Private RAM (`t=10s`) | Cold Start Median (5 runs) | Notes |
 |---|---|---:|---:|---:|---|
-| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **3.02 MB** (`3,167,370 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
-| **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 139.58 MB (`146,355,882 B`) | 32.30 MB | 519 ms | Uncompressed single-file with bundled .NET 9 runtime. Nearly matches FD memory & warm-cache speed without runtime install. |
-| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.90 MB (`65,958,452 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
+| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **3.19 MB** (`3,347,594 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
+| **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 140.33 MB (`147,150,506 B`) | 32.30 MB | 519 ms | Uncompressed single-file with bundled .NET 9 runtime. Nearly matches FD memory & warm-cache speed without runtime install. |
+| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.99 MB (`66,047,446 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
 
 *Benchmarked on Windows 11 x64 (`JEFFBOX_DATA` sandbox, 5 cold runs to `WaitForInputIdle`, `FD` runs: `1079.0 / 501.1 / 495.3 / 523.4 / 508.1 ms`; `SCFast` runs: `1836.7 / 494.8 / 523.1 / 518.9 / 507.2 ms`; `SC` runs: `2107.4 / 1423.5 / 1384.3 / 1321.3 / 1316.2 ms`).*
 
@@ -152,7 +152,7 @@ JeffBox/
 │   ├── SystemIntegration.cs / UpdateChecker.cs # HKCU self-healing / --unregister & manual GitHub Releases check
 │   ├── ShutdownCoordinator.cs / WindowZOrder.cs # testable close state machine, Z-order summon & multi-DPI bounds
 │   ├── TrayIcon.cs / SingleInstanceIpc.cs  # Win32 Shell_NotifyIconW tray & named-pipe single-instance IPC
-│   ├── Theme.cs / Loc*.cs                  # dynamic WCAG theme resources / split i18n dictionaries
+│   ├── Theme.cs / Win11Backdrop.cs / Loc*.cs # Fluent tokens, 5 WCAG accent presets, Win11 Mica/Win10 fallback & split i18n dictionaries
 │   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded on-demand STA icon LRU cache
 │   ├── Pinyin.cs / LauncherTarget.cs       # zero-dependency GB2312 Pinyin initials & URL/protocol/PATH resolver
 │   ├── Md*.cs                              # Markdown encoding IO, draft recovery, assets Recycle Bin cleaner, HTML/PDF export, bounded folder index
@@ -191,6 +191,7 @@ JeffBox/
 - [x] Portable mode, Inno Setup installer script, CI workflow, manual update check & `--unregister` / `--quit` graceful cleanup
 - [x] v1.2: Upcoming (7d) filter + Pinyin/`#tag` operator search, natural-language quick input, advance reminders, Daily/Weekly review Markdown, interactive preview task checkboxes & code copy, Always-on-Top pin + Follow System theme, silent daily rolling auto-backups & Launcher `Alt+1..9` / Run as administrator
 - [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM, live network speed & disk usage, custom visible metrics with selective probing, 9–22 pt font scaling, temporary drag-unlock repositioning, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
+- [x] v1.3: Windows 11 Fluent UI Overhaul & Win10 seamless fallback (adaptive Mica / 3-tier solid shell, 5 WCAG-verified accent presets with live Follow System DWM accent clamping, Win11 two-column Settings Center, de-nested Todo subtask tree & responsive split/overlay right detail drawer, Notes Fluent CommandBar + 3-state view switcher + reader typography, Launcher search-first header + `Alt+1..9` keycap badges + Grid/Compact List dual view)
 
 Feature requests and feedback are welcome in Issues (中文/English).
 

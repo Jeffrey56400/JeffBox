@@ -40,10 +40,10 @@ public class V12ShellLauncherBackupTests
     {
         var repoRoot = FindRepoRoot();
 
-        // 1) Assembly version bumped to 1.2.0
+        // 1) Assembly version bumped to 1.3.0
         var asmVer = typeof(App).Assembly.GetName().Version;
         Assert.NotNull(asmVer);
-        Assert.Equal(new Version(1, 2, 0, 0), asmVer);
+        Assert.Equal(new Version(1, 3, 0, 0), asmVer);
 
         // 2) app.manifest declares PerMonitorV2, longPathAware, and Win10/11 supportedOS
         var manifestPath = Path.Combine(repoRoot, "app.manifest");
@@ -58,14 +58,14 @@ public class V12ShellLauncherBackupTests
         // 3) TodoApp.csproj references app.manifest and sets metadata
         var csproj = File.ReadAllText(Path.Combine(repoRoot, "TodoApp.csproj"));
         Assert.Contains("<ApplicationManifest>app.manifest</ApplicationManifest>", csproj);
-        Assert.Contains("<Version>1.2.0</Version>", csproj);
+        Assert.Contains("<Version>1.3.0</Version>", csproj);
         Assert.Contains("<Company>", csproj);
         Assert.Contains("<Copyright>", csproj);
         Assert.Contains("<Description>", csproj);
 
         // 4) installer/JeffBox.iss checks
         var iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "JeffBox.iss"));
-        Assert.Contains("#define MyAppVersion \"1.2.0\"", iss);
+        Assert.Contains("#define MyAppVersion \"1.3.0\"", iss);
         Assert.Contains("AppMutex=Local\\JeffBox.SingleInstance", iss);
         Assert.Contains("ArchitecturesAllowed=x64compatible", iss);
         Assert.Contains("ArchitecturesInstallIn64BitMode=x64compatible", iss);
@@ -470,7 +470,7 @@ public class V12ShellLauncherBackupTests
             called = true;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"tag_name":"v1.2.0"}"""),
+                Content = new StringContent("""{"tag_name":"v1.3.0"}"""),
             };
         }));
 
