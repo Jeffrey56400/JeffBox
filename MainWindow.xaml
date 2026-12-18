@@ -1430,9 +1430,9 @@
                                 <TextBlock Style="{StaticResource CardText}" Text="{Binding Text}" />
 
                                 <!-- 截止时间 / 重复周期 / 子任务进度胶囊 -->
-                                <StackPanel x:Name="ChipsRow" Orientation="Horizontal" Margin="1,5,0,1">
-                                    <StackPanel.Style>
-                                        <Style TargetType="StackPanel">
+                                <WrapPanel x:Name="ChipsRow" Orientation="Horizontal" Margin="1,5,0,-2">
+                                    <WrapPanel.Style>
+                                        <Style TargetType="WrapPanel">
                                             <Setter Property="Visibility" Value="Visible" />
                                             <Style.Triggers>
                                                 <MultiDataTrigger>
@@ -1445,9 +1445,9 @@
                                                 </MultiDataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </StackPanel.Style>
+                                    </WrapPanel.Style>
 
-                                    <Border x:Name="DueChip" CornerRadius="5" Padding="7,2.5" Margin="0,0,6,0">
+                                    <Border x:Name="DueChip" CornerRadius="5" Padding="7,2.5" Margin="0,0,6,3">
                                         <Border.Style>
                                             <Style TargetType="Border">
                                                 <Setter Property="Background" Value="{DynamicResource DueChipBg}" />
@@ -1497,13 +1497,13 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <Border CornerRadius="5" Background="{DynamicResource ChipBg}" Padding="7,2.5" Margin="0,0,6,0"
+                                    <Border CornerRadius="5" Background="{DynamicResource ChipBg}" Padding="7,2.5" Margin="0,0,6,3"
                                             Visibility="{Binding HasRecurrence, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="{Binding RecurrenceText, StringFormat='↻ {0}'}" FontSize="11"
                                                    Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
                                     </Border>
 
-                                    <Border CornerRadius="5" Background="{DynamicResource SubPillBg}" Padding="7,2.5"
+                                    <Border CornerRadius="5" Background="{DynamicResource SubPillBg}" Padding="7,2.5" Margin="0,0,6,3"
                                             Visibility="{Binding HasSubs, Converter={StaticResource BoolToVis}}">
                                         <StackPanel Orientation="Horizontal">
                                             <Grid Width="11" Height="11" VerticalAlignment="Center">
@@ -1517,7 +1517,7 @@
                                                        Foreground="{DynamicResource SubPillFg}" Margin="5,0,0,0" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Border>
-                                </StackPanel>
+                                </WrapPanel>
                             </StackPanel>
 
                             <Button Grid.Column="4" Style="{StaticResource ChevronBtn}"
@@ -1797,7 +1797,7 @@
                                 CornerRadius="8" Padding="12,10" Margin="0,6,0,2"
                                 MaxHeight="320" SnapsToDevicePixels="True">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel>
+                                <StackPanel Margin="0,0,8,0">
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -2011,7 +2011,7 @@
 
                     <!-- ======== Row 3: 待办列表 / 日历视图 ======== -->
                     <Grid Grid.Row="3" Margin="20,0,20,0">
-                        <Grid x:Name="CalendarPanel" Visibility="Collapsed">
+                        <Grid x:Name="CalendarPanel" Visibility="Collapsed" SizeChanged="CalendarPanel_SizeChanged">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -2439,60 +2439,6 @@
                                     Click="DetailDoneBtn_Click" />
                         </Grid>
                     </StackPanel>
-                </Grid>
-            </Border>
-        </Grid>
-
-        <!-- ======== 5. 移动任务到目标父级浮层（右键「移到…」） ======== -->
-        <Grid x:Name="MoveOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
-              KeyboardNavigation.TabNavigation="Cycle">
-            <Border x:Name="MoveMask" Background="{DynamicResource OverlayMask}" Opacity="0"
-                    MouseLeftButtonUp="MoveMask_MouseLeftButtonUp" />
-            <Border x:Name="MoveCard" Width="356" CornerRadius="12" Background="{DynamicResource Card}"
-                    BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                    Padding="20,16" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
-                    MaxHeight="440" Opacity="0" RenderTransformOrigin="0.5,0.5" SnapsToDevicePixels="True">
-                <Border.RenderTransform>
-                    <ScaleTransform x:Name="MoveScale" ScaleX="0.97" ScaleY="0.97" />
-                </Border.RenderTransform>
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="28" ShadowDepth="8" Direction="270"
-                                      Opacity="0.28" Color="{DynamicResource ShadowColor}" />
-                </Border.Effect>
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <TextBlock x:Name="MoveTitleTb" Grid.Row="0" FontSize="14" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextMain}" TextTrimming="CharacterEllipsis"
-                               Margin="0,0,0,10" />
-                    <Grid Grid.Row="1" Margin="0,0,0,10">
-                        <TextBox x:Name="MoveSearchBox" Style="{StaticResource SearchInput}"
-                                 Padding="10,0,10,0" TextChanged="MoveSearchBox_TextChanged" />
-                        <TextBlock x:Name="MoveSearchHintTb" Text="搜索目标任务…"
-                                   Foreground="{DynamicResource TextFaint}" FontSize="12"
-                                   IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0,0,0">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Text, ElementName=MoveSearchBox}" Value="">
-                                            <Setter Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                    </Grid>
-                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" MaxHeight="260">
-                        <StackPanel x:Name="MoveTargetList" />
-                    </ScrollViewer>
-                    <Button x:Name="MoveCancelBtn" Grid.Row="3" Style="{StaticResource GhostBtn}"
-                            Content="取消" HorizontalAlignment="Right" Margin="0,10,0,0"
-                            Click="MoveCancelBtn_Click" />
                 </Grid>
             </Border>
         </Grid>
@@ -3162,6 +3108,60 @@
                 </Button>
             </StackPanel>
         </Border>
+
+        <!-- ======== 8b. 移动任务到目标父级浮层（排在 FirstRunGuideCard / UndoToast 之后，且保持 ZIndex=0 不压过动态追加的 ThemeDialog） ======== -->
+        <Grid x:Name="MoveOverlay" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
+              KeyboardNavigation.TabNavigation="Cycle">
+            <Border x:Name="MoveMask" Background="{DynamicResource OverlayMask}" Opacity="0"
+                    MouseLeftButtonUp="MoveMask_MouseLeftButtonUp" />
+            <Border x:Name="MoveCard" Width="356" CornerRadius="12" Background="{DynamicResource Card}"
+                    BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                    Padding="20,16" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    MaxHeight="440" Opacity="0" RenderTransformOrigin="0.5,0.5" SnapsToDevicePixels="True">
+                <Border.RenderTransform>
+                    <ScaleTransform x:Name="MoveScale" ScaleX="0.97" ScaleY="0.97" />
+                </Border.RenderTransform>
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="28" ShadowDepth="8" Direction="270"
+                                      Opacity="0.28" Color="{DynamicResource ShadowColor}" />
+                </Border.Effect>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="MoveTitleTb" Grid.Row="0" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextMain}" TextTrimming="CharacterEllipsis"
+                               Margin="0,0,0,10" />
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <TextBox x:Name="MoveSearchBox" Style="{StaticResource SearchInput}"
+                                 Padding="10,0,10,0" TextChanged="MoveSearchBox_TextChanged" />
+                        <TextBlock x:Name="MoveSearchHintTb" Text="搜索目标任务…"
+                                   Foreground="{DynamicResource TextFaint}" FontSize="12"
+                                   IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0,0,0">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=MoveSearchBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" MaxHeight="260">
+                        <StackPanel x:Name="MoveTargetList" />
+                    </ScrollViewer>
+                    <Button x:Name="MoveCancelBtn" Grid.Row="3" Style="{StaticResource GhostBtn}"
+                            Content="取消" HorizontalAlignment="Right" Margin="0,10,0,0"
+                            Click="MoveCancelBtn_Click" />
+                </Grid>
+            </Border>
+        </Grid>
 
         <!-- ======== 9. Win10 1px 窗口外框描边层（Win11 Mica / RoundSolid 或窗口最大化时自动设为 0px，不拦截点击） ======== -->
         <Border x:Name="WindowFrameBorder"

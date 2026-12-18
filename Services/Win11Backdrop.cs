@@ -97,7 +97,12 @@ public static class Win11Backdrop
             var chrome = WindowChrome.GetWindowChrome(window);
             if (chrome != null && !chrome.IsFrozen)
             {
-                var desiredGlass = isMica ? new Thickness(-1) : new Thickness(0);
+                var desiredGlass = tier switch
+                {
+                    BackdropTier.Win11Mica => new Thickness(-1),
+                    BackdropTier.Win11RoundSolid => new Thickness(1),
+                    _ => new Thickness(0),
+                };
                 if (chrome.GlassFrameThickness != desiredGlass)
                     chrome.GlassFrameThickness = desiredGlass;
             }

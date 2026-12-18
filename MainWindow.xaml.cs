@@ -274,6 +274,7 @@ public partial class MainWindow : Window
         ApplyWindowBackdrop();
         SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
         ApplyLanguage();
+        _launchView?.SetViewMode(_settings.LauncherViewMode, save: false);
         SyncAccentChecks();
         SyncAccentSwatchColors();
         ApplyAllHotkeys();
@@ -463,7 +464,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+            if (IsWindowOrBehindShortcut(e.Key, e.KeyboardDevice.Modifiers))
                 e.Handled = true;
             return;
         }
@@ -501,7 +502,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+            if (IsWindowOrBehindShortcut(e.Key, e.KeyboardDevice.Modifiers))
                 e.Handled = true;
             return;
         }
@@ -520,26 +521,29 @@ public partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 }
-                if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+                if (IsWindowOrBehindShortcut(e.Key, e.KeyboardDevice.Modifiers))
                     e.Handled = true;
                 return;
             }
             if (inDetail)
             {
-                if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
-                    e.Handled = true;
-                return;
+                if (!(e.KeyboardDevice.Modifiers == ModifierKeys.Control && e.Key is Key.F or Key.N))
+                {
+                    if (IsWindowOrBehindShortcut(e.Key, e.KeyboardDevice.Modifiers))
+                        e.Handled = true;
+                    return;
+                }
             }
         }
 
-        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
+        if (e.KeyboardDevice.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
         {
             ToggleAlwaysOnTop();
             e.Handled = true;
             return;
         }
 
-        if (TryHandleToolSwitchShortcut(e.Key, Keyboard.Modifiers))
+        if (TryHandleToolSwitchShortcut(e.Key, e.KeyboardDevice.Modifiers))
         {
             e.Handled = true;
             return;
@@ -649,7 +653,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (IsWindowOrBehindShortcut(e.Key, Keyboard.Modifiers))
+        if (IsWindowOrBehindShortcut(e.Key, e.KeyboardDevice.Modifiers))
             e.Handled = true;
     }
 
@@ -894,6 +898,13 @@ public partial class MainWindow : Window
     void SwitchTool(ToolTab tab)
     {
         if (ToolHost == null) return;
+        if (tab != ToolTab.Todo)
+        {
+            if (MoveOverlay?.Visibility == Visibility.Visible)
+                CloseMoveOverlay();
+            if (DetailOverlay?.Visibility == Visibility.Visible)
+                CloseDetail();
+        }
         var changing = tab != _tab;
         _tab = tab;
         var nav = tab == ToolTab.Md ? NavMd : tab == ToolTab.Launch ? NavLaunch : NavTodo;

@@ -571,11 +571,11 @@ public class ThemeContrastTests
                     Assert.Equal(Colors.Transparent, src!.CompositionTarget!.BackgroundColor);
                     Assert.Equal(new Thickness(-1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
 
-                    // Win11RoundSolid (transparency disabled) -> ShellBg composition background + GlassFrameThickness(0)
+                    // Win11RoundSolid (transparency disabled) -> ShellBg composition background + GlassFrameThickness(1) to preserve Win11 DWM rounded corners & shadow
                     Win11Backdrop.TransparencyEnabledOverride = () => false;
                     Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.Apply(win, hwnd, isDark: true));
                     Assert.Equal(Theme.Color("ShellBg", Theme.Dark), src.CompositionTarget.BackgroundColor);
-                    Assert.Equal(new Thickness(0), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+                    Assert.Equal(new Thickness(1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
 
                     // Win10Solid -> ShellBg composition background + GlassFrameThickness(0)
                     Win11Backdrop.OsBuildOverride = () => 19045;

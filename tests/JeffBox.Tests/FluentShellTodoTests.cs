@@ -85,6 +85,42 @@ public class FluentShellTodoTests
         return m.Invoke(target, args);
     }
 
+    sealed class SimulatedModifiersKeyboardDevice : KeyboardDevice
+    {
+        readonly ModifierKeys _mods;
+
+        public SimulatedModifiersKeyboardDevice(InputManager inputManager, ModifierKeys mods)
+            : base(inputManager)
+        {
+            _mods = mods;
+        }
+
+        protected override KeyStates GetKeyStatesFromSystem(Key key)
+        {
+            if ((_mods & ModifierKeys.Control) != 0 && key is Key.LeftCtrl or Key.RightCtrl)
+                return KeyStates.Down;
+            if ((_mods & ModifierKeys.Shift) != 0 && key is Key.LeftShift or Key.RightShift)
+                return KeyStates.Down;
+            if ((_mods & ModifierKeys.Alt) != 0 && key is Key.LeftAlt or Key.RightAlt)
+                return KeyStates.Down;
+            return KeyStates.None;
+        }
+    }
+
+    static KeyEventArgs MakePreviewKeyArgs(UIElement source, Key key, ModifierKeys mods = ModifierKeys.None)
+    {
+        var ps = PresentationSource.FromVisual(source)
+            ?? throw new InvalidOperationException("Element has no PresentationSource.");
+        KeyboardDevice device = mods == ModifierKeys.None
+            ? Keyboard.PrimaryDevice
+            : new SimulatedModifiersKeyboardDevice(InputManager.Current, mods);
+        return new KeyEventArgs(device, ps, 0, key)
+        {
+            RoutedEvent = UIElement.PreviewKeyDownEvent,
+            Source = source,
+        };
+    }
+
     static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent) where T : DependencyObject
     {
         if (parent == null) yield break;
@@ -590,9 +626,15 @@ public class FluentShellTodoTests
                     var sortCombo = Assert.IsType<ComboBox>(win.FindName("SortCombo"));
                     Assert.True(searchHost.MinWidth >= 110);
 
-                    win.UpdateTodoToolbarResponsiveLayout(620);
+                    win.UpdateTodoToolbarResponsiveLayout(660);
                     Assert.Equal(0, Grid.GetRow(searchHost));
                     Assert.Equal(2, Grid.GetColumn(searchHost));
+
+                    // Default 680x720 window (583px ListToolbar width) and narrow 420px both use clean 2-row wrap mode
+                    win.UpdateTodoToolbarResponsiveLayout(583);
+                    Assert.Equal(1, Grid.GetRow(searchHost));
+                    Assert.Equal(0, Grid.GetColumn(searchHost));
+                    Assert.Equal(0, Grid.GetRow(sortCombo));
 
                     win.UpdateTodoToolbarResponsiveLayout(420);
                     Assert.Equal(1, Grid.GetRow(searchHost));
@@ -671,5 +713,456 @@ public class FluentShellTodoTests
             Loc.Init("zh");
             Theme.Apply(Theme.Light, Theme.AccentBlue);
         }
+    }
+
+    // ---------- 6. Red-Team Regressions: Left Rail Overlay Teardown, Split Keyboard Nav & Launcher Lifecycle ----------
+
+    [Fact]
+    public void LeftRailAndSettingsClicks_CommitAndCloseDetailAndMoveOverlays_InBothNarrowAndWideModes()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","Theme":"light","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow(width: 680, height: 720);
+            try
+            {
+                var taskA = new TodoViewModel(new TodoItem { Text = "Rail Task A", Details = "Old Notes A" });
+                var taskB = new TodoViewModel(new TodoItem { Text = "Rail Task B" });
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                Invoke(win, "Attach", taskA);
+                Invoke(win, "Attach", taskB);
+                all.Add(taskA);
+                all.Add(taskB);
+                Invoke(win, "ApplyFilter");
+                WpfStaHost.Pump();
+
+                var detailOverlay = Assert.IsType<Grid>(win.FindName("DetailOverlay"));
+                var overlayMask = Assert.IsType<Border>(win.FindName("OverlayMask"));
+                var moveOverlay = Assert.IsType<Grid>(win.FindName("MoveOverlay"));
+                var settingsOverlay = Assert.IsType<Grid>(win.FindName("SettingsOverlay"));
+                var detailTitleBox = Assert.IsType<TextBox>(win.FindName("DetailTitleBox"));
+                var detailNotesBox = Assert.IsType<TextBox>(win.FindName("DetailNotesBox"));
+                var navTodo = Assert.IsType<RadioButton>(win.FindName("NavTodo"));
+                var navMd = Assert.IsType<RadioButton>(win.FindName("NavMd"));
+                var navLaunch = Assert.IsType<RadioButton>(win.FindName("NavLaunch"));
+                var settingsBtn = Assert.IsType<Button>(win.FindName("SettingsBtn"));
+
+                // 1) Narrow mode (680px): edit in DetailOverlay without blurring, then click NavMd on left rail
+                Invoke(win, "OpenDetail", taskA);
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+                detailTitleBox.Text = "Committed Before NavMd";
+                detailNotesBox.Text = "Committed Notes Before NavMd";
+
+                navMd.IsChecked = true;
+                WpfStaHost.Pump();
+
+                Assert.Equal(Visibility.Collapsed, detailOverlay.Visibility);
+                Assert.False(overlayMask.IsHitTestVisible);
+                Assert.Equal("Committed Before NavMd", taskA.Text);
+                Assert.Equal("Committed Notes Before NavMd", taskA.Details);
+
+                // 2) Wide Split Mode (940px): open DetailOverlay, edit without blurring, click SettingsBtn, then exit via NavLaunch
+                win.Width = 940;
+                navTodo.IsChecked = true;
+                WpfStaHost.Pump();
+
+                Invoke(win, "OpenDetail", taskA);
+                WpfStaHost.Pump();
+                Assert.True(win.IsDetailSplitMode);
+                detailTitleBox.Text = "Committed Before Settings";
+
+                settingsBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+
+                Assert.Equal(Visibility.Collapsed, detailOverlay.Visibility);
+                Assert.False(overlayMask.IsHitTestVisible);
+                Assert.Equal("Committed Before Settings", taskA.Text);
+                Assert.Equal(Visibility.Visible, settingsOverlay.Visibility);
+
+                navLaunch.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                navLaunch.IsChecked = true;
+                WpfStaHost.Pump();
+
+                Assert.Equal(Visibility.Collapsed, settingsOverlay.Visibility);
+                Assert.Equal(Visibility.Collapsed, detailOverlay.Visibility);
+
+                // 3) MoveOverlay open -> ShowSettings closes MoveOverlay before opening SettingsOverlay
+                navTodo.IsChecked = true;
+                WpfStaHost.Pump();
+                Invoke(win, "OpenMoveOverlay", taskA);
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, moveOverlay.Visibility);
+
+                settingsBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Collapsed, moveOverlay.Visibility);
+                Assert.Equal(Visibility.Visible, settingsOverlay.Visibility);
+            }
+            finally
+            {
+                Loc.Init("zh");
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void WideSplitMode_TabNavigationContinue_EscPriority_AndCtrlFCtrlNFromDrawer()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","Theme":"light","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow(width: 680, height: 720);
+            try
+            {
+                var task = new TodoViewModel(new TodoItem { Text = "Split Nav Task" });
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                Invoke(win, "Attach", task);
+                all.Add(task);
+                Invoke(win, "ApplyFilter");
+                WpfStaHost.Pump();
+
+                var detailOverlay = Assert.IsType<Grid>(win.FindName("DetailOverlay"));
+                var detailTitleBox = Assert.IsType<TextBox>(win.FindName("DetailTitleBox"));
+                var detailNotesBox = Assert.IsType<TextBox>(win.FindName("DetailNotesBox"));
+                var searchBox = Assert.IsType<TextBox>(win.FindName("SearchBox"));
+                var inputBox = Assert.IsType<TextBox>(win.FindName("InputBox"));
+                var detailsToggleBtn = Assert.IsType<Button>(win.FindName("DetailsToggleBtn"));
+                var newDetailsPanel = Assert.IsType<Border>(win.FindName("NewDetailsPanel"));
+                var newDetailsBox = Assert.IsType<TextBox>(win.FindName("NewDetailsBox"));
+                var previewKeyDown = typeof(MainWindow).GetMethod("Window_PreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                // 1) Narrow modal Overlay Mode (< 860px): TabNavigation is Cycle, and Ctrl+F / Ctrl+N stay blocked behind modal mask
+                Invoke(win, "OpenDetail", task);
+                WpfStaHost.Pump();
+                Assert.False(win.IsDetailSplitMode);
+                Assert.Equal(KeyboardNavigationMode.Cycle, KeyboardNavigation.GetTabNavigation(detailOverlay));
+
+                detailTitleBox.Focus();
+                WpfStaHost.Pump();
+                var narrowCtrlF = MakePreviewKeyArgs(detailTitleBox, Key.F, ModifierKeys.Control);
+                previewKeyDown.Invoke(win, [win, narrowCtrlF]);
+                Assert.True(narrowCtrlF.Handled);
+                Assert.False(searchBox.IsKeyboardFocused);
+
+                // 2) Widen to 940px (>= 860px Split Mode): TabNavigation flips dynamically to Continue
+                win.Width = 940;
+                WpfStaHost.Pump();
+                win.UpdateDetailDrawerLayout();
+                Assert.True(win.IsDetailSplitMode);
+                Assert.Equal(KeyboardNavigationMode.Continue, KeyboardNavigation.GetTabNavigation(detailOverlay));
+
+                // 3) Ctrl+F and Ctrl+N while focused INSIDE right Split drawer jump straight to left SearchBox / InputBox
+                detailTitleBox.Focus();
+                WpfStaHost.Pump();
+                Assert.True(detailTitleBox.IsKeyboardFocused);
+
+                var splitCtrlF = MakePreviewKeyArgs(detailTitleBox, Key.F, ModifierKeys.Control);
+                previewKeyDown.Invoke(win, [win, splitCtrlF]);
+                WpfStaHost.Pump();
+                Assert.True(splitCtrlF.Handled);
+                Assert.True(searchBox.IsKeyboardFocused);
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+
+                detailNotesBox.Focus();
+                WpfStaHost.Pump();
+                Assert.True(detailNotesBox.IsKeyboardFocused);
+
+                var splitCtrlN = MakePreviewKeyArgs(detailNotesBox, Key.N, ModifierKeys.Control);
+                previewKeyDown.Invoke(win, [win, splitCtrlN]);
+                WpfStaHost.Pump();
+                Assert.True(splitCtrlN.Handled);
+                Assert.True(inputBox.IsKeyboardFocused);
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+
+                // 4) Esc in SearchBox with query clears SearchBox first without closing split DetailOverlay; second Esc closes drawer
+                searchBox.Text = "Split";
+                searchBox.Focus();
+                WpfStaHost.Pump();
+                Assert.True(searchBox.IsKeyboardFocused);
+
+                var escClearSearch = MakePreviewKeyArgs(searchBox, Key.Escape);
+                previewKeyDown.Invoke(win, [win, escClearSearch]);
+                WpfStaHost.Pump();
+                Assert.True(escClearSearch.Handled);
+                Assert.Equal("", searchBox.Text);
+                Assert.True(searchBox.IsKeyboardFocused);
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+
+                var escCloseFromEmptySearch = MakePreviewKeyArgs(searchBox, Key.Escape);
+                previewKeyDown.Invoke(win, [win, escCloseFromEmptySearch]);
+                WpfStaHost.Pump();
+                Assert.True(escCloseFromEmptySearch.Handled);
+                Assert.Equal(Visibility.Collapsed, detailOverlay.Visibility);
+
+                // 5) Esc while NewDetailsPanel is expanded collapses NewDetailsPanel first without closing split DetailOverlay
+                Invoke(win, "OpenDetail", task);
+                WpfStaHost.Pump();
+                detailsToggleBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                newDetailsBox.Focus();
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, newDetailsPanel.Visibility);
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+
+                var escCollapseNewDetails = MakePreviewKeyArgs(newDetailsBox, Key.Escape);
+                previewKeyDown.Invoke(win, [win, escCollapseNewDetails]);
+                WpfStaHost.Pump();
+                Assert.True(escCollapseNewDetails.Handled);
+                Assert.Equal(Visibility.Collapsed, newDetailsPanel.Visibility);
+                Assert.True(inputBox.IsKeyboardFocused);
+                Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
+
+                var escCloseAfterCollapse = MakePreviewKeyArgs(inputBox, Key.Escape);
+                previewKeyDown.Invoke(win, [win, escCloseAfterCollapse]);
+                WpfStaHost.Pump();
+                Assert.True(escCloseAfterCollapse.Handled);
+                Assert.Equal(Visibility.Collapsed, detailOverlay.Visibility);
+            }
+            finally
+            {
+                Loc.Init("zh");
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void LaunchToolView_HostWindowClosedUnsubscribesTheme_AndCorruptionResetSyncsLiveViewMode()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","Theme":"light","LauncherViewMode":"list","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow(width: 680, height: 720);
+            try
+            {
+                var navLaunch = Assert.IsType<RadioButton>(win.FindName("NavLaunch"));
+                navLaunch.IsChecked = true;
+                WpfStaHost.Pump();
+
+                var launchView = Assert.IsType<LaunchToolView>(GetFieldOrNull<LaunchToolView>(win, "_launchView"));
+                Assert.Equal(LaunchToolView.ViewModeList, launchView.ViewMode);
+                Assert.True(GetField<bool>(launchView, "_themeHooked"));
+
+                // Simulate corrupt settings reset prompt auto-confirming reset while LaunchToolView is live in "list" mode
+                File.WriteAllText(sb.PathInData("settings.json"), "{corrupt-json");
+                _ = AppSettings.Load();
+                Assert.True(AppSettings.LastLoadFailed);
+
+                var resetTask = win.HandleSettingsCorruptionPromptAsync();
+                WpfStaHost.Pump();
+                var tdOverlay = Invoke(win, "GetActiveThemeDialogOverlay") as Grid;
+                Assert.NotNull(tdOverlay);
+                var resetOkBtn = FindVisualChildren<Button>(tdOverlay!).Last();
+                resetOkBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WpfStaHost.Pump();
+                Assert.True(resetTask.IsCompletedSuccessfully);
+
+                // Live LaunchToolView immediately re-synced from "list" back to default "grid"
+                Assert.Equal(LaunchToolView.ViewModeGrid, launchView.ViewMode);
+
+                // HostWindow_Closed defensively unhooks Theme.Changed even before Unloaded fires
+                Invoke(launchView, "HostWindow_Closed", win, EventArgs.Empty);
+                Assert.False(GetField<bool>(launchView, "_themeHooked"));
+            }
+            finally
+            {
+                Loc.Init("zh");
+                CleanupWindow(win);
+            }
+        });
+    }
+
+    // ---------- 7. Red-Team Narrow (480x540) & Default (680x720) English Geometric Bounds Verification ----------
+
+    [Fact]
+    public void Narrow480x540_AndDefault680x720_EnglishGeometry_Toolbar_ChipsRow_ZOrder_AndCalendarUnclipped()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","Theme":"light","AccentColor":"emerald","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateShownWindow(width: 680, height: 720);
+            try
+            {
+                var rootGrid = Assert.IsType<Grid>(win.FindName("RootGrid"));
+                var todoView = Assert.IsType<Grid>(win.FindName("TodoView"));
+                var listToolbar = Assert.IsType<Grid>(win.FindName("ListToolbar"));
+                var filterPill = Assert.IsType<Border>(win.FindName("FilterPillBorder"));
+                var searchHost = Assert.IsType<Grid>(win.FindName("SearchHostGrid"));
+                var quickChips = Assert.IsType<StackPanel>(win.FindName("QuickChipsPanel"));
+                var quickOverdueBtn = Assert.IsType<ToggleButton>(win.FindName("QuickOverdueBtn"));
+                var sortCombo = Assert.IsType<ComboBox>(win.FindName("SortCombo"));
+                var newDetailsPanel = Assert.IsType<Border>(win.FindName("NewDetailsPanel"));
+                var detailOverlay = Assert.IsType<Grid>(win.FindName("DetailOverlay"));
+                var moveOverlay = Assert.IsType<Grid>(win.FindName("MoveOverlay"));
+                var firstRunCard = Assert.IsType<Border>(win.FindName("FirstRunGuideCard"));
+                var undoToast = Assert.IsType<Border>(win.FindName("UndoToast"));
+
+                // 1) MoveOverlay visual Z-order > FirstRunGuideCard & UndoToast (while keeping ZIndex=0 so dynamic ThemeDialog overlays still sit above MoveOverlay, and UndoToast child index stays after DetailOverlay)
+                static int GetVisualChildIndex(DependencyObject parent, DependencyObject target)
+                {
+                    int count = VisualTreeHelper.GetChildrenCount(parent);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (ReferenceEquals(VisualTreeHelper.GetChild(parent, i), target))
+                            return i;
+                    }
+                    return -1;
+                }
+                Assert.True(GetVisualChildIndex(rootGrid, moveOverlay) > GetVisualChildIndex(rootGrid, firstRunCard));
+                Assert.True(GetVisualChildIndex(rootGrid, moveOverlay) > GetVisualChildIndex(rootGrid, undoToast));
+                Assert.True(rootGrid.Children.IndexOf(undoToast) > rootGrid.Children.IndexOf(detailOverlay));
+
+                // 2) NewDetailsPanel inner StackPanel reserves 8px right margin for SlimScrollBar
+                var newDetailsScroller = Assert.IsType<ScrollViewer>(newDetailsPanel.Child);
+                var newDetailsStack = Assert.IsType<StackPanel>(newDetailsScroller.Content);
+                Assert.Equal(new Thickness(0, 0, 8, 0), newDetailsStack.Margin);
+
+                // Populate rich English tasks (Due + Remind + Workdays Recurrence + Subtasks 1/2)
+                var richTask = new TodoViewModel(new TodoItem
+                {
+                    Text = "Prepare Win11 Fluent Release Notes",
+                    Priority = 3,
+                    DueAt = DateTime.Today.AddHours(17),
+                    Remind = true,
+                    Recurrence = TodoRecurrence.Workdays,
+                    Children =
+                    {
+                        new TodoItem { Text = "Audit dark tokens", IsDone = true },
+                        new TodoItem { Text = "Verify narrow bounds", IsDone = false },
+                    },
+                });
+                var extra1 = new TodoViewModel(new TodoItem { Text = "Morning sync", DueAt = DateTime.Today.AddHours(9) });
+                var extra2 = new TodoViewModel(new TodoItem { Text = "Design review", DueAt = DateTime.Today.AddHours(14) });
+
+                var all = GetField<ObservableCollection<TodoViewModel>>(win, "_all");
+                foreach (var vm in new[] { richTask, extra1, extra2 })
+                {
+                    Invoke(win, "Attach", vm);
+                    all.Add(vm);
+                }
+                Invoke(win, "ApplyFilter");
+                win.UpdateLayout();
+                WpfStaHost.Pump();
+
+                void AssertToolbarGeometryClean(string label)
+                {
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+
+                    double filterRight = filterPill.TranslatePoint(new Point(filterPill.ActualWidth, 0), listToolbar).X;
+                    double sortLeft = sortCombo.TranslatePoint(new Point(0, 0), listToolbar).X;
+                    double sortRightInToolbar = sortCombo.TranslatePoint(new Point(sortCombo.ActualWidth, 0), listToolbar).X;
+                    double sortRightInTodo = sortCombo.TranslatePoint(new Point(sortCombo.ActualWidth, 0), todoView).X;
+
+                    double searchRight = searchHost.TranslatePoint(new Point(searchHost.ActualWidth, 0), listToolbar).X;
+                    double chipsLeft = quickChips.TranslatePoint(new Point(0, 0), listToolbar).X;
+                    double overdueRightInToolbar = quickOverdueBtn.TranslatePoint(new Point(quickOverdueBtn.ActualWidth, 0), listToolbar).X;
+                    double overdueRightInTodo = quickOverdueBtn.TranslatePoint(new Point(quickOverdueBtn.ActualWidth, 0), todoView).X;
+
+                    Assert.True(searchHost.ActualWidth >= 112.0 - 0.5,
+                        $"[{label}] SearchHostGrid width ({searchHost.ActualWidth:F1}) shrank below MinWidth 112");
+                    Assert.True(filterRight <= sortLeft + 0.5,
+                        $"[{label}] FilterPillBorder ({filterRight:F1}) overlapped SortCombo ({sortLeft:F1})");
+                    Assert.True(searchRight <= chipsLeft + 0.5,
+                        $"[{label}] SearchHostGrid ({searchRight:F1}) overlapped QuickChipsPanel ({chipsLeft:F1})");
+                    Assert.True(sortRightInToolbar <= listToolbar.ActualWidth + 0.5 && sortRightInTodo <= todoView.ActualWidth + 0.5,
+                        $"[{label}] SortCombo right ({sortRightInTodo:F1}) overflowed TodoView ({todoView.ActualWidth:F1})");
+                    Assert.True(overdueRightInToolbar <= listToolbar.ActualWidth + 0.5 && overdueRightInTodo <= todoView.ActualWidth + 0.5,
+                        $"[{label}] QuickOverdueBtn right ({overdueRightInTodo:F1}) overflowed TodoView ({todoView.ActualWidth:F1})");
+                }
+
+                // 3) Verify English ListToolbar at default 680x720 AND narrow MinWidth 480x540
+                AssertToolbarGeometryClean("680x720-en");
+
+                win.Width = 480;
+                win.Height = 540;
+                win.UpdateLayout();
+                WpfStaHost.Pump();
+
+                AssertToolbarGeometryClean("480x540-en");
+
+                // 4) Verify ChipsRow (WrapPanel) wraps pills cleanly at 480x540 English with 0 horizontal clipping
+                var listItems = Assert.IsType<ListBox>(win.FindName("ListItems"));
+                listItems.UpdateLayout();
+                WpfStaHost.Pump();
+                var richContainer = Assert.IsType<ListBoxItem>(listItems.ItemContainerGenerator.ContainerFromItem(richTask));
+                var rootCard = FindVisualChildren<Border>(richContainer)
+                    .First(b => b.Name == "CardRoot" && ReferenceEquals(b.DataContext, richTask));
+                var chipsRow = FindVisualChildren<WrapPanel>(rootCard).First(p => p.Name == "ChipsRow");
+                Assert.Equal(Visibility.Visible, chipsRow.Visibility);
+
+                var visibleChipBorders = chipsRow.Children.OfType<Border>()
+                    .Where(b => b.Visibility == Visibility.Visible)
+                    .ToList();
+                Assert.Equal(3, visibleChipBorders.Count);
+                foreach (var chip in visibleChipBorders)
+                {
+                    double chipRight = chip.TranslatePoint(new Point(chip.ActualWidth, 0), chipsRow).X;
+                    Assert.True(chipRight <= chipsRow.ActualWidth + 0.5,
+                        $"Todo chip ({chipRight:F1}) clipped past ChipsRow ({chipsRow.ActualWidth:F1}) at 480x540 en");
+                }
+
+                // 5) Verify CalendarPanel at 480x540 English with CalDetailCard open across BOTH 5-row and 6-row 31-day months
+                var calDetailCard = Assert.IsType<Border>(win.FindName("CalDetailCard"));
+                Invoke(win, "SetCalendarMode", true, false);
+                win.UpdateLayout();
+                WpfStaHost.Pump();
+
+                foreach (var testMonth in new[] { new DateTime(2026, 12, 1), new DateTime(2026, 8, 1) })
+                {
+                    var activeDay = new DateTime(testMonth.Year, testMonth.Month, 15, 0, 0, 0, DateTimeKind.Unspecified);
+                    richTask.DueAt = activeDay.AddHours(9);
+                    extra1.DueAt = activeDay.AddHours(13);
+                    extra2.DueAt = activeDay.AddHours(17);
+
+                    SetField(win, "_calMonth", testMonth);
+                    SetField(win, "_calSelected", activeDay);
+                    Invoke(win, "BuildCalendar");
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+
+                    Assert.Equal(Visibility.Visible, calDetailCard.Visibility);
+                    Assert.True(calDetailCard.MaxHeight <= 110.5,
+                        $"Expected compact CalDetailCard.MaxHeight <= 110 at 480x540, got {calDetailCard.MaxHeight:F1}");
+
+                    var calCells = GetField<Dictionary<DateTime, Border>>(win, "_calCells");
+                    Assert.Equal(31, calCells.Count);
+
+                    foreach (var (date, cell) in calCells)
+                    {
+                        var numTb = FindVisualChildren<TextBlock>(cell)
+                            .First(tb => tb.Text == date.Day.ToString(CultureInfo.InvariantCulture));
+                        double numTop = numTb.TranslatePoint(new Point(0, 0), cell).Y;
+                        double numBottom = numTb.TranslatePoint(new Point(0, numTb.ActualHeight), cell).Y;
+                        double interiorTop = cell.BorderThickness.Top;
+                        double interiorBottom = cell.ActualHeight - cell.BorderThickness.Bottom;
+
+                        Assert.True(numTb.ActualHeight >= numTb.DesiredSize.Height - 0.5,
+                            $"Month {testMonth:yyyy-MM} day {date.Day} numeral height ({numTb.ActualHeight:F1}) < desired ({numTb.DesiredSize.Height:F1})");
+                        Assert.True(numTop >= interiorTop - 0.5 && numBottom <= interiorBottom + 0.5,
+                            $"Month {testMonth:yyyy-MM} day {date.Day} numeral [{numTop:F1}..{numBottom:F1}] clipped by cell [{interiorTop:F1}..{interiorBottom:F1}]");
+                    }
+                }
+            }
+            finally
+            {
+                Loc.Init("zh");
+                Theme.Apply(Theme.Light, Theme.AccentBlue);
+                CleanupWindow(win);
+            }
+        });
     }
 }

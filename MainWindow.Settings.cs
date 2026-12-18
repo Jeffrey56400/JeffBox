@@ -234,6 +234,11 @@ public partial class MainWindow
 
     void ShowSettings()
     {
+        if (MoveOverlay?.Visibility == Visibility.Visible)
+            CloseMoveOverlay();
+        if (DetailOverlay?.Visibility == Visibility.Visible)
+            CloseDetail();
+
         if (SettingsOverlay.Visibility != Visibility.Visible)
         {
             var curFocus = Keyboard.FocusedElement;

@@ -28,6 +28,7 @@ public partial class MainWindow
 {
     /// <summary>子任务树最大允许深度（根任务为第 1 层 Level=0，最深节点 Level=15 共 16 层，远低于 JSON MaxDepth=64 限制）</summary>
     public const int MaxTodoDepth = 16;
+    public const double TodoToolbarSingleRowMinWidth = 640.0;
 
     static readonly (string Name, string Color)[] Priorities =
     {
@@ -107,26 +108,39 @@ public partial class MainWindow
             QuickChipsPanel == null || SortCombo == null)
             return;
 
-        double w = availableWidth ?? (ListToolbar.ActualWidth > 0 ? ListToolbar.ActualWidth : 600);
-        bool wrap = w > 0 && w < 520;
+        double w = availableWidth ?? (ListToolbar.ActualWidth > 0 ? ListToolbar.ActualWidth : 583.0);
+        double minSingleRow = TodoToolbarSingleRowMinWidth;
+        if (FilterPillBorder.DesiredSize.Width > 0 &&
+            QuickChipsPanel.DesiredSize.Width > 0 &&
+            SortCombo.DesiredSize.Width > 0)
+        {
+            double dynamicRequired = FilterPillBorder.DesiredSize.Width + 8.0 +
+                                     Math.Max(112.0, SearchHostGrid.MinWidth) + 6.0 +
+                                     QuickChipsPanel.DesiredSize.Width + 6.0 +
+                                     Math.Max(96.0, SortCombo.DesiredSize.Width) + 2.0;
+            if (dynamicRequired > minSingleRow)
+                minSingleRow = dynamicRequired;
+        }
+        bool wrap = w > 0 && w < minSingleRow;
 
         if (wrap)
         {
-            ToolbarColFilter.Width = GridLength.Auto;
-            ToolbarColGap1.Width = new GridLength(8);
-            ToolbarColSearch.Width = new GridLength(1, GridUnitType.Star);
+            ToolbarColFilter.Width = new GridLength(1, GridUnitType.Star);
+            ToolbarColGap1.Width = new GridLength(0);
+            ToolbarColSearch.Width = new GridLength(0);
             ToolbarColGap2.Width = new GridLength(6);
             ToolbarColChips.Width = GridLength.Auto;
             ToolbarColGap3.Width = new GridLength(0);
-            ToolbarColSort.Width = GridLength.Auto;
+            ToolbarColSort.Width = new GridLength(0);
 
             Grid.SetRow(FilterPillBorder, 0);
             Grid.SetColumn(FilterPillBorder, 0);
-            Grid.SetColumnSpan(FilterPillBorder, 1);
+            Grid.SetColumnSpan(FilterPillBorder, 5);
+            FilterPillBorder.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
 
             Grid.SetRow(SortCombo, 0);
             Grid.SetColumn(SortCombo, 4);
-            Grid.SetColumnSpan(SortCombo, 3);
+            Grid.SetColumnSpan(SortCombo, 1);
             SortCombo.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
 
             Grid.SetRow(SearchHostGrid, 1);
@@ -136,7 +150,7 @@ public partial class MainWindow
 
             Grid.SetRow(QuickChipsPanel, 1);
             Grid.SetColumn(QuickChipsPanel, 4);
-            Grid.SetColumnSpan(QuickChipsPanel, 3);
+            Grid.SetColumnSpan(QuickChipsPanel, 1);
             QuickChipsPanel.Margin = new Thickness(0, 6, 0, 0);
             QuickChipsPanel.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
         }
@@ -153,6 +167,7 @@ public partial class MainWindow
             Grid.SetRow(FilterPillBorder, 0);
             Grid.SetColumn(FilterPillBorder, 0);
             Grid.SetColumnSpan(FilterPillBorder, 1);
+            FilterPillBorder.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
 
             Grid.SetRow(SearchHostGrid, 0);
             Grid.SetColumn(SearchHostGrid, 2);
@@ -342,9 +357,13 @@ public partial class MainWindow
             return false;
         if (SettingsOverlay.Visibility == Visibility.Visible)
             return false;
+        var mods = e.KeyboardDevice.Modifiers;
         if (DetailOverlay.Visibility == Visibility.Visible)
         {
-            if (!IsDetailSplitMode || IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, DetailOverlay))
+            if (!IsDetailSplitMode)
+                return false;
+            bool allowFromSplitDrawer = mods == ModifierKeys.Control && e.Key is Key.F or Key.N;
+            if (!allowFromSplitDrawer && IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, DetailOverlay))
                 return false;
         }
 
@@ -359,7 +378,6 @@ public partial class MainWindow
             return false;
         }
 
-        var mods = Keyboard.Modifiers;
         if (mods == ModifierKeys.Control && e.Key == Key.Z && _pendingUndo is { Count: > 0 })
         {
             if (Keyboard.FocusedElement is TextBox tb && tb.CanUndo)
@@ -487,6 +505,14 @@ public partial class MainWindow
         else
             InputBox.Focus();
     }
+
+    internal bool HasOpenTodoDropdownOrNewDetails() =>
+        SortCombo.IsDropDownOpen ||
+        NewHourCombo.IsDropDownOpen ||
+        NewMinCombo.IsDropDownOpen ||
+        NewRecurrenceCombo.IsDropDownOpen ||
+        (NewDatePicker?.FindName("CalPopup") is Popup { IsOpen: true }) ||
+        NewDetailsPanel.Visibility == Visibility.Visible;
 
     bool TryCollapseOpenTodoDropdownOrNewDetails()
     {
@@ -695,6 +721,8 @@ public partial class MainWindow
 
         UpdateStats();
         RefreshDetailOnLanguageChanged();
+        if (ListToolbar?.ActualWidth > 0)
+            UpdateTodoToolbarResponsiveLayout();
     }
 
     void RebuildSortAndRecurrenceCombos()
@@ -1079,6 +1107,7 @@ public partial class MainWindow
             UpdateNewRemindEnabled();
             NewDetailsPanel.Visibility = Visibility.Visible;
             DetailsToggleBtn.Content = Loc.Get("Collapse");
+            NewDetailsPanel.UpdateLayout();
             NewDetailsBox.Focus();
         }
     }
@@ -2205,6 +2234,8 @@ public partial class MainWindow
         EmptyState.Visibility = !_calMode && _view.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateToggleAllBtn();
         NotifyShellPendingCount(counts.RootTotal - counts.RootDone);
+        if (ListToolbar?.ActualWidth > 0)
+            UpdateTodoToolbarResponsiveLayout();
     }
 
     void NotifyShellPendingCount(int pending) => UpdateTrayPendingCount(pending);

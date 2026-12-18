@@ -234,6 +234,11 @@ public partial class LaunchToolView : UserControl
     {
         if (sender is Window w) w.Closed -= HostWindow_Closed;
         _hookedWindow = null;
+        if (_themeHooked)
+        {
+            Theme.Changed -= OnThemeChanged;
+            _themeHooked = false;
+        }
         _renderCts?.Cancel();
         _renderCts?.Dispose();
         _renderCts = null;

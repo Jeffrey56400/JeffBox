@@ -15,9 +15,12 @@ public partial class MainWindow
 {
     // ---------- 日历视图（按月一次建表，选日只更新边框） ----------
 
+    public const double CalendarCompactHeightThreshold = 452.0;
+
     DateTime _calMonth = new(DateTime.Now.Year, DateTime.Now.Month, 1);
     DateTime? _calSelected;
     bool _calMode;
+    bool _calCompactMode;
     readonly Dictionary<DateTime, Border> _calCells = new();
     readonly Dictionary<DateTime, List<TodoViewModel>> _calMonthTasks = new();
 
@@ -135,8 +138,54 @@ public partial class MainWindow
             .ToList();
     }
 
+    void CalendarPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Height > 0)
+            UpdateCalendarResponsiveLayout(e.NewSize.Height, rebuildCellsIfChanged: true);
+    }
+
+    double GetEffectiveCalendarPanelHeight()
+    {
+        if (CalendarPanel != null && CalendarPanel.ActualHeight > 0)
+            return CalendarPanel.ActualHeight;
+        double winH = ActualHeight > 0
+            ? ActualHeight
+            : (double.IsFinite(Height) && Height > 0 ? Height : 720.0);
+        return Math.Max(180.0, winH - 210.0);
+    }
+
+    internal void UpdateCalendarResponsiveLayout(double? availableHeight = null, bool rebuildCellsIfChanged = true)
+    {
+        if (CalendarPanel == null || CalDetailCard == null)
+            return;
+
+        double h = availableHeight is > 0 ? availableHeight.Value : GetEffectiveCalendarPanelHeight();
+        bool compact = h < CalendarCompactHeightThreshold;
+        if (compact)
+        {
+            CalDetailCard.MaxHeight = h < 400.0
+                ? Math.Clamp(Math.Floor(h * 0.33), 84.0, 110.0)
+                : 135.0;
+            CalDetailCard.Margin = new Thickness(0, 6, 0, 0);
+            CalDetailCard.Padding = new Thickness(10, 7, 10, 7);
+        }
+        else
+        {
+            CalDetailCard.MaxHeight = 170.0;
+            CalDetailCard.Margin = new Thickness(0, 10, 0, 0);
+            CalDetailCard.Padding = new Thickness(12, 10, 12, 10);
+        }
+
+        bool modeChanged = compact != _calCompactMode;
+        _calCompactMode = compact;
+        if (modeChanged && rebuildCellsIfChanged && _calMode && _calCells.Count > 0)
+            BuildCalendar();
+    }
+
     void BuildCalendar()
     {
+        UpdateCalendarResponsiveLayout(rebuildCellsIfChanged: false);
+
         // 标题
         CalTitle.Text = Loc.Lang == "en"
             ? _calMonth.ToString("yyyy MMMM", CultureInfo.InvariantCulture)
@@ -228,12 +277,13 @@ public partial class MainWindow
         bool selected = _calSelected == date;
         bool hasTasks = tasks.Count > 0;
         bool overdue = date < today && tasks.Any(t => !t.IsDone);
+        bool compact = _calCompactMode;
 
         var cell = new Border
         {
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(5, 3, 5, 4),
-            Margin = new Thickness(1.5),
+            CornerRadius = new CornerRadius(compact ? 6 : 7),
+            Padding = compact ? new Thickness(4, 1, 4, 1) : new Thickness(5, 3, 5, 4),
+            Margin = new Thickness(compact ? 1.0 : 1.5),
             ClipToBounds = true,
             SnapsToDevicePixels = true,
             BorderThickness = new Thickness(selected ? 1.5 : hasTasks ? 1 : 0.75),
@@ -255,45 +305,77 @@ public partial class MainWindow
         var num = new TextBlock
         {
             Text = date.Day.ToString(CultureInfo.InvariantCulture),
-            FontSize = 12,
+            FontSize = compact ? 11 : 12,
             FontWeight = isToday || hasTasks ? FontWeights.SemiBold : FontWeights.Normal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            Margin = new Thickness(0, 0, 2, 2),
+            Margin = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 2, 2),
         };
         num.SetResourceReference(TextBlock.ForegroundProperty,
             isToday ? "Accent" : overdue ? "Danger" : hasTasks ? "TextMain" : "TextSub");
         Grid.SetRow(num, 0);
         grid.Children.Add(num);
 
-        var list = new StackPanel();
-        int shown = 0;
-        foreach (var t in tasks)
+        if (compact)
         {
-            if (shown >= 2)
+            if (hasTasks)
             {
-                var moreTb = new TextBlock
+                var dots = new StackPanel
                 {
-                    Text = "+" + (tasks.Count - 2).ToString(CultureInfo.InvariantCulture),
-                    FontSize = 10,
-                    Margin = new Thickness(2, 1, 0, 0),
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(1, 0, 0, 0),
                 };
-                moreTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
-                list.Children.Add(moreTb);
-                break;
+                int maxDots = Math.Min(3, tasks.Count);
+                for (int i = 0; i < maxDots; i++)
+                {
+                    var t = tasks[i];
+                    var dot = new System.Windows.Shapes.Ellipse
+                    {
+                        Width = 4.5,
+                        Height = 4.5,
+                        Margin = new Thickness(0, 0, 2.5, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    string dotKey = t.IsDone ? "TextSub" : (date < today ? "Danger" : "Accent");
+                    dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+                    dots.Children.Add(dot);
+                }
+                Grid.SetRow(dots, 1);
+                grid.Children.Add(dots);
             }
-            var itemTb = new TextBlock
-            {
-                Text = (t.IsDone ? "✓ " : "• ") + t.Text,
-                FontSize = 10,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(2, 0, 0, 0),
-            };
-            itemTb.SetResourceReference(TextBlock.ForegroundProperty, t.IsDone ? "TextSub" : "TextBody");
-            list.Children.Add(itemTb);
-            shown++;
         }
-        Grid.SetRow(list, 1);
-        grid.Children.Add(list);
+        else
+        {
+            var list = new StackPanel();
+            int shown = 0;
+            foreach (var t in tasks)
+            {
+                if (shown >= 2)
+                {
+                    var moreTb = new TextBlock
+                    {
+                        Text = "+" + (tasks.Count - 2).ToString(CultureInfo.InvariantCulture),
+                        FontSize = 10,
+                        Margin = new Thickness(2, 1, 0, 0),
+                    };
+                    moreTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+                    list.Children.Add(moreTb);
+                    break;
+                }
+                var itemTb = new TextBlock
+                {
+                    Text = (t.IsDone ? "✓ " : "• ") + t.Text,
+                    FontSize = 10,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(2, 0, 0, 0),
+                };
+                itemTb.SetResourceReference(TextBlock.ForegroundProperty, t.IsDone ? "TextSub" : "TextBody");
+                list.Children.Add(itemTb);
+                shown++;
+            }
+            Grid.SetRow(list, 1);
+            grid.Children.Add(list);
+        }
         cell.Child = grid;
 
         cell.MouseLeftButtonUp += (_, _) => SelectCalendarDay(date);

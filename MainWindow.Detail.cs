@@ -56,7 +56,7 @@ public partial class MainWindow
         }
         if (DetailOverlay.Visibility == Visibility.Visible)
         {
-            if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && _pendingUndo is { Count: > 0 })
+            if (e.Key == Key.Z && e.KeyboardDevice.Modifiers == ModifierKeys.Control && _pendingUndo is { Count: > 0 })
             {
                 if (Keyboard.FocusedElement is TextBox tb && tb.CanUndo)
                     return false;
@@ -71,6 +71,14 @@ public partial class MainWindow
                     if (!deferToControl)
                         e.Handled = true;
                     return !deferToControl;
+                }
+                if (IsDetailSplitMode &&
+                    !IsDescendantOrOwnedPopup(Keyboard.FocusedElement as DependencyObject, DetailOverlay) &&
+                    ((ReferenceEquals(Keyboard.FocusedElement, SearchBox) && SearchBox.Text.Length > 0) ||
+                     HasOpenTodoDropdownOrNewDetails() ||
+                     (_calMode && _calQuickAddGrid?.Visibility == Visibility.Visible && ReferenceEquals(Keyboard.FocusedElement, _calQuickAddBox))))
+                {
+                    return false;
                 }
                 CloseDetail();
                 e.Handled = true;
@@ -204,6 +212,7 @@ public partial class MainWindow
 
         if (DetailOverlay.Visibility != Visibility.Visible)
         {
+            KeyboardNavigation.SetTabNavigation(DetailOverlay, KeyboardNavigationMode.Cycle);
             TodoView.Margin = new Thickness(0);
             OverlayMask.BeginAnimation(UIElement.OpacityProperty, null);
             OverlayMask.Opacity = 0;
@@ -213,6 +222,7 @@ public partial class MainWindow
         }
 
         bool split = _tab == ToolTab.Todo && GetEffectiveWindowWidth() >= DetailSplitThresholdWidth;
+        KeyboardNavigation.SetTabNavigation(DetailOverlay, split ? KeyboardNavigationMode.Continue : KeyboardNavigationMode.Cycle);
         if (split)
         {
             TodoView.Margin = new Thickness(0, 0, DetailDrawerWidth, 0);
