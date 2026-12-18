@@ -455,6 +455,33 @@ public class FluentShellTodoTests
                 Invoke(win, "OpenDetail", parentTask);
                 WpfStaHost.Pump();
 
+                // Verify zero label overlap & zero right-edge clipping inside 368px OverlayCard in both zh and en
+                var detailsLabelTb = Assert.IsType<TextBlock>(win.FindName("DetailsLabelTb"));
+                var insertImageBtn = Assert.IsType<Button>(win.FindName("InsertImageBtn"));
+                var previewBtn = Assert.IsType<Button>(win.FindName("PreviewBtn"));
+                var noDeadlineBtn = Assert.IsType<Button>(win.FindName("NoDeadlineBtn"));
+                var minCombo = Assert.IsType<ComboBox>(win.FindName("MinCombo"));
+
+                foreach (var lang in new[] { "zh", "en" })
+                {
+                    Invoke(win, "SwitchLanguage", lang);
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+
+                    double labelRight = detailsLabelTb.TranslatePoint(new Point(detailsLabelTb.ActualWidth, 0), overlayCard).X;
+                    double insertLeft = insertImageBtn.TranslatePoint(new Point(0, 0), overlayCard).X;
+                    double previewRight = previewBtn.TranslatePoint(new Point(previewBtn.ActualWidth, 0), overlayCard).X;
+                    double noDueRight = noDeadlineBtn.TranslatePoint(new Point(noDeadlineBtn.ActualWidth, 0), overlayCard).X;
+                    double minComboRight = minCombo.TranslatePoint(new Point(minCombo.ActualWidth, 0), overlayCard).X;
+
+                    Assert.True(labelRight <= insertLeft + 0.5, $"DetailsLabelTb ({labelRight:F1}) overlapped InsertImageBtn ({insertLeft:F1}) in {lang}");
+                    Assert.True(previewRight <= overlayCard.ActualWidth, $"PreviewBtn ({previewRight:F1}) clipped right edge ({overlayCard.ActualWidth:F1}) in {lang}");
+                    Assert.True(noDueRight <= overlayCard.ActualWidth, $"NoDeadlineBtn ({noDueRight:F1}) clipped right edge ({overlayCard.ActualWidth:F1}) in {lang}");
+                    Assert.True(minComboRight <= overlayCard.ActualWidth, $"MinCombo ({minComboRight:F1}) clipped right edge ({overlayCard.ActualWidth:F1}) in {lang}");
+                }
+                Invoke(win, "SwitchLanguage", "zh");
+                WpfStaHost.Pump();
+
                 Assert.Equal(Visibility.Visible, detailOverlay.Visibility);
                 Assert.False(win.IsDetailSplitMode);
                 Assert.Equal(new Thickness(0), todoView.Margin);

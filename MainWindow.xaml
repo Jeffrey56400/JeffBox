@@ -1792,14 +1792,20 @@
                                 MaxHeight="320" SnapsToDevicePixels="True">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
-                                    <Grid>
-                                        <TextBlock x:Name="NewDetailsLabelTb" Style="{StaticResource DetailLabel}"
-                                                   Margin="2,0,0,6" VerticalAlignment="Center" />
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="NewDetailsLabelTb" Grid.Column="0" Style="{StaticResource DetailLabel}"
+                                                   Margin="2,0,8,0" VerticalAlignment="Center"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <Button x:Name="NewInsertImageBtn" Style="{StaticResource ChipBtn}"
-                                                    Content="插入图片" Click="NewInsertImageBtn_Click" Margin="0,0,6,0" />
+                                                    Padding="8,4" Content="插入图片" Click="NewInsertImageBtn_Click" Margin="0,0,5,0" />
                                             <Button x:Name="NewPreviewBtn" Style="{StaticResource ChipBtn}"
-                                                    Content="预览" Click="NewPreviewBtn_Click" />
+                                                    Padding="8,4" Content="预览" Click="NewPreviewBtn_Click" />
                                         </StackPanel>
                                     </Grid>
                                     <Grid>
@@ -1831,24 +1837,32 @@
                                         </Border>
                                     </Grid>
 
-                                    <TextBlock x:Name="NewDueLabelTb" Style="{StaticResource DetailLabel}" />
+                                    <Grid Margin="0,14,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="NewDueLabelTb" Grid.Column="0" Style="{StaticResource DetailLabel}"
+                                                   Margin="2,0,8,0" VerticalAlignment="Center"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                        <Button x:Name="NewNoDueBtn" Grid.Column="1" Style="{StaticResource GhostBtn}"
+                                                Padding="8,3" FontSize="11.5"
+                                                VerticalAlignment="Center" Click="NewNoDueBtn_Click" />
+                                    </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="6" />
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="6" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <views:DateField x:Name="NewDatePicker" Grid.Column="0" />
                                         <ComboBox x:Name="NewHourCombo" Grid.Column="2"
                                                   Style="{StaticResource FlatCombo}" Width="64" />
                                         <ComboBox x:Name="NewMinCombo" Grid.Column="4"
                                                   Style="{StaticResource FlatCombo}" Width="64" />
-                                        <Button x:Name="NewNoDueBtn" Grid.Column="6" Style="{StaticResource GhostBtn}"
-                                                VerticalAlignment="Center" Click="NewNoDueBtn_Click" />
                                     </Grid>
 
                                     <Grid Margin="2,12,0,0">
@@ -2258,18 +2272,23 @@
                                      Margin="0,2,0,0"
                                      Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
 
-                            <!-- 详细内容：标签 + 工具栏 -->
-                            <Grid>
-                                <TextBlock x:Name="DetailsLabelTb" Style="{StaticResource DetailLabel}"
-                                           Margin="2,14,0,6" VerticalAlignment="Center" />
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                            VerticalAlignment="Center" Margin="0,8,0,0">
+                            <!-- 详细内容：标签 + 工具栏（双列防重叠截断） -->
+                            <Grid Margin="0,12,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DetailsLabelTb" Grid.Column="0" Style="{StaticResource DetailLabel}"
+                                           Margin="2,0,8,0" VerticalAlignment="Center"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button x:Name="InsertImageBtn" Style="{StaticResource ChipBtn}"
-                                            Content="插入图片" Click="InsertImageBtn_Click" Margin="0,0,6,0" />
+                                            Padding="8,4" Content="插入图片" Click="InsertImageBtn_Click" Margin="0,0,5,0" />
                                     <Button x:Name="ImportMdBtn" Style="{StaticResource ChipBtn}"
-                                            Content="导入 MD" Click="ImportMdBtn_Click" Margin="0,0,6,0" />
+                                            Padding="8,4" Content="导入 MD" Click="ImportMdBtn_Click" Margin="0,0,5,0" />
                                     <Button x:Name="PreviewBtn" Style="{StaticResource ChipBtn}"
-                                            Content="预览" Click="PreviewBtn_Click" />
+                                            Padding="8,4" Content="预览" Click="PreviewBtn_Click" />
                                 </StackPanel>
                             </Grid>
 
@@ -2288,7 +2307,19 @@
                                 </Border>
                             </Grid>
 
-                            <TextBlock x:Name="DueLabelTb" Style="{StaticResource DetailLabel}" Text="截止时间" />
+                            <Grid Margin="0,14,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DueLabelTb" Grid.Column="0" Style="{StaticResource DetailLabel}"
+                                           Margin="2,0,8,0" Text="截止时间" VerticalAlignment="Center"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                <Button x:Name="NoDeadlineBtn" Grid.Column="1" Style="{StaticResource GhostBtn}"
+                                        Content="无期限" Padding="8,3" FontSize="11.5"
+                                        VerticalAlignment="Center"
+                                        Click="ClearDueBtn_Click" />
+                            </Grid>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -2297,18 +2328,14 @@
                                     <ColumnDefinition Width="6" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <views:DateField x:Name="DueDatePicker" Grid.Column="0" />
                                 <ComboBox x:Name="HourCombo" Grid.Column="2"
-                                          Style="{StaticResource FlatCombo}" Width="62"
+                                          Style="{StaticResource FlatCombo}" Width="64"
                                           SelectionChanged="TimeCombo_SelectionChanged" />
                                 <ComboBox x:Name="MinCombo" Grid.Column="4"
-                                          Style="{StaticResource FlatCombo}" Width="62"
+                                          Style="{StaticResource FlatCombo}" Width="64"
                                           SelectionChanged="TimeCombo_SelectionChanged" />
-                                <Button x:Name="NoDeadlineBtn" Grid.Column="6" Style="{StaticResource GhostBtn}"
-                                        Content="无期限" VerticalAlignment="Center"
-                                        Click="ClearDueBtn_Click" />
                             </Grid>
 
                             <TextBlock x:Name="RemindLabelTb" Style="{StaticResource DetailLabel}" Text="提醒" />
