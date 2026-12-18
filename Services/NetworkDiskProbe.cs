@@ -41,8 +41,10 @@ internal sealed class NetworkDiskProbe : IDisposable
     private const uint PdhFmtDouble = 0x00000200u;
     private const uint PdhCstatusValidData = 0x00000000u;
     private const uint PdhCstatusNewData = 0x00000001u;
-    private const uint PdhCalcNegativeDenominator = 0x800007D6u;
-    private const uint PdhCalcNegativeValue = 0x800007D8u;
+    internal const uint PdhNoData = 0x800007D5u;
+    internal const uint PdhCalcNegativeDenominator = 0x800007D6u;
+    internal const uint PdhCalcNegativeTimebase = 0x800007D7u;
+    internal const uint PdhCalcNegativeValue = 0x800007D8u;
     private const uint MaxPlausibleInterfaceEntries = 65_536u;
 
     internal const int PdhFailureBackoffThreshold = 3;
@@ -462,7 +464,7 @@ internal sealed class NetworkDiskProbe : IDisposable
             if (status == 0 && (val.CStatus == PdhCstatusValidData || val.CStatus == PdhCstatusNewData))
                 return new PdhDiskSampleResult(true, WarmupOnly: false, IdlePercent: val.DoubleValue);
 
-            if (status == PdhCalcNegativeDenominator || status == PdhCalcNegativeValue)
+            if (IsPdhTransientStatus(status, val.CStatus))
                 return new PdhDiskSampleResult(false, false, 0.0, TransientZeroDelta: true);
 
             ClosePdh();
@@ -474,6 +476,15 @@ internal sealed class NetworkDiskProbe : IDisposable
             return new PdhDiskSampleResult(false, false, 0.0);
         }
     }
+
+    internal static bool IsPdhTransientCode(uint code) =>
+        code is PdhNoData
+            or PdhCalcNegativeDenominator
+            or PdhCalcNegativeTimebase
+            or PdhCalcNegativeValue;
+
+    internal static bool IsPdhTransientStatus(uint status, uint cStatus) =>
+        IsPdhTransientCode(status) || IsPdhTransientCode(cStatus);
 
     private (double? DiskUsagePercent, string? DiskSource) SampleDriveSpaceFallback()
     {

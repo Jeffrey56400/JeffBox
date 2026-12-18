@@ -32,10 +32,11 @@ public partial class MainWindow
     {
         try
         {
-            // 先刷回未失焦详情绑定、1.5s 防抖期笔记草稿及 300ms 防抖待办/启动器数据，避免备份缺最新一笔
+            // 先刷回未失焦详情绑定、1.5s 防抖期笔记草稿、250ms 防抖硬件监控设置及 300ms 防抖待办/启动器数据，避免备份缺最新一笔
             if (_detailVm != null)
                 CommitDetailEdits();
             _mdView?.FlushDraft();
+            FlushPendingHwSettingsSave();
             TodoStorage.Flush();
             LauncherStorage.Flush();
             DataBackup.Export(zipPath);
@@ -77,6 +78,7 @@ public partial class MainWindow
             if (_detailVm != null)
                 CommitDetailEdits();
             _mdView?.FlushDraft();
+            FlushPendingHwSettingsSave();
             TodoStorage.Flush();
             LauncherStorage.Flush();
 

@@ -1,10 +1,14 @@
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using TodoApp;
 using TodoApp.Services;
 using TodoApp.Views;
@@ -1243,6 +1247,186 @@ public class HwMonitorSettingsAndHotkeyTests
             }
 
             Assert.False(win.IsHwMonitorDragUnlocked);
+        });
+    }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    static Button? FindButtonByContent(DependencyObject root, string expectedContent)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Button btn && string.Equals(btn.Content?.ToString(), expectedContent, StringComparison.Ordinal))
+                return btn;
+            var found = FindButtonByContent(child, expectedContent);
+            if (found != null)
+                return found;
+        }
+        return null;
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorDragUnlock_RelocksOnResetAfterCorruptionAndExternalWmClose()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var unlockBtn = Assert.IsType<Button>(win.FindName("SetHwDragUnlockBtn"));
+                var hintText = Assert.IsType<TextBlock>(win.FindName("SetHwDragHintText"));
+
+                // 1) 解锁态收到外部 WM_CLOSE 关闭悬浮窗 -> 自动重锁、恢复按钮样式并停止后台采集服务
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var overlayHwnd = new WindowInteropHelper(overlay).Handle;
+                Assert.NotEqual(IntPtr.Zero, overlayHwnd);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                Assert.NotNull(win.HwMonitorService);
+
+                const uint WM_CLOSE = 0x0010;
+                SendMessage(overlayHwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                WpfStaHost.Pump();
+
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Null(win.HwMonitorWindow);
+                Assert.Null(win.HwMonitorService);
+                Assert.Equal(Visibility.Collapsed, hintText.Visibility);
+                Assert.Same(win.TryFindResource("ChipBtn"), unlockBtn.Style);
+
+                // 2) 解锁态下触发 settings.json 损坏重置（ResetAfterCorruption）-> 自动重锁并停用悬浮窗
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                Assert.NotNull(win.HwMonitorWindow);
+
+                File.WriteAllText(sb.PathInData("settings.json"), "{ invalid-json");
+                _ = AppSettings.Load();
+                Assert.True(AppSettings.LastLoadFailed);
+
+                var promptTask = win.HandleSettingsCorruptionPromptAsync();
+                WpfStaHost.Pump();
+                var resetBtn = FindButtonByContent(win, Loc.Get("Shell.SettingsCorruptReset"));
+                Assert.NotNull(resetBtn);
+                resetBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                for (int i = 0; i < 40 && !promptTask.IsCompleted; i++)
+                {
+                    WpfStaHost.Pump();
+                    if (!promptTask.IsCompleted) Thread.Sleep(10);
+                }
+                Assert.True(promptTask.IsCompletedSuccessfully, "HandleSettingsCorruptionPromptAsync did not complete");
+                Assert.False(AppSettings.LastLoadFailed);
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.False(AppSettings.Current.HwMonitorEnabled);
+                Assert.Null(win.HwMonitorWindow);
+                Assert.Null(win.HwMonitorService);
+                Assert.Equal(Visibility.Collapsed, hintText.Visibility);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_BackupExportAndImport_FlushesPendingDebouncedHwSettings()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorFontSize": 12,
+          "HwMonitorOpacity": 0.72,
+          "FirstRunGuideShown": true
+        }
+        """);
+        TodoStorage.Save([]);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var fontSlider = Assert.IsType<Slider>(win.FindName("SetHwFontSizeSlider"));
+                var opacitySlider = Assert.IsType<Slider>(win.FindName("SetHwOpacitySlider"));
+
+                // 1) ExportBackup 刷盘 250ms 防抖期内的字号与透明度修改
+                fontSlider.Value = 17;
+                opacitySlider.Value = 35;
+                Assert.True(win.HasPendingHwSettingsSave);
+                Assert.Equal(12.0, AppSettings.Load().HwMonitorFontSize, precision: 3);
+
+                var exportZip = Path.Combine(sb.TempDir, "hw-flush-export.zip");
+                win.ExportBackup(exportZip);
+
+                Assert.False(win.HasPendingHwSettingsSave);
+                using (var zip = ZipFile.OpenRead(exportZip))
+                {
+                    var entry = zip.GetEntry("settings.json");
+                    Assert.NotNull(entry);
+                    using var reader = new StreamReader(entry!.Open());
+                    var packed = JsonSerializer.Deserialize(reader.ReadToEnd(), AppSettingsJsonContext.Default.AppSettings)!;
+                    Assert.Equal(17.0, packed.HwMonitorFontSize, precision: 3);
+                    Assert.Equal(0.35, packed.HwMonitorOpacity, precision: 3);
+                }
+
+                // 2) ImportBackupFromPathAsync 在 ExportToTemp() 前刷盘防抖硬件设置，确保导入前安全副本含最新修改
+                fontSlider.Value = 21;
+                opacitySlider.Value = 80;
+                Assert.True(win.HasPendingHwSettingsSave);
+
+                var importTask = win.ImportBackupFromPathAsync(exportZip, skipConfirm: true, shutdownApp: false);
+                for (int i = 0; i < 60 && !importTask.IsCompleted; i++)
+                {
+                    WpfStaHost.Pump();
+                    if (!importTask.IsCompleted) Thread.Sleep(10);
+                }
+                Assert.True(importTask.IsCompletedSuccessfully);
+                Assert.True(importTask.Result);
+                Assert.False(win.HasPendingHwSettingsSave);
+
+                var preimports = Directory.GetFiles(sb.TempDir, "JeffBox-preimport-*.zip");
+                Assert.NotEmpty(preimports);
+                using (var preZip = ZipFile.OpenRead(preimports.OrderByDescending(File.GetLastWriteTimeUtc).First()))
+                {
+                    var entry = preZip.GetEntry("settings.json");
+                    Assert.NotNull(entry);
+                    using var reader = new StreamReader(entry!.Open());
+                    var preSettings = JsonSerializer.Deserialize(reader.ReadToEnd(), AppSettingsJsonContext.Default.AppSettings)!;
+                    Assert.Equal(21.0, preSettings.HwMonitorFontSize, precision: 3);
+                    Assert.Equal(0.80, preSettings.HwMonitorOpacity, precision: 3);
+                }
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
         });
     }
 }

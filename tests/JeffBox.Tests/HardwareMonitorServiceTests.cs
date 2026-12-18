@@ -329,7 +329,7 @@ public class HardwareMonitorServiceTests
         service.Updated += _ => Interlocked.Increment(ref updateCount);
 
         using var startGate = new ManualResetEventSlim(false);
-        var tasks = new Task[5];
+        var tasks = new Task[6];
         tasks[0] = Task.Run(() =>
         {
             startGate.Wait();
@@ -373,11 +373,33 @@ public class HardwareMonitorServiceTests
         tasks[4] = Task.Run(() =>
         {
             startGate.Wait();
+            var masks = new[]
+            {
+                HwMetricMask.None,
+                HwMetricMask.Cpu,
+                HwMetricMask.Gpu,
+                HwMetricMask.Vram,
+                HwMetricMask.Net,
+                HwMetricMask.Disk,
+                HwMetricMask.Cpu | HwMetricMask.Net | HwMetricMask.Disk,
+                HwMetricMask.All,
+            };
+            for (int i = 0; i < 64; i++)
+            {
+                service.SetEnabledMetrics(masks[i % masks.Length]);
+                _ = service.EnabledMetrics;
+                Thread.Yield();
+            }
+        });
+        tasks[5] = Task.Run(() =>
+        {
+            startGate.Wait();
             Thread.Sleep(40);
             service.Dispose();
             service.Dispose();
             service.Start(1000);
             service.SetInterval(1500);
+            service.SetEnabledMetrics(HwMetricMask.Cpu);
             service.Stop();
             _ = service.SampleNow();
         });
@@ -932,6 +954,26 @@ public class HardwareMonitorServiceTests
         Assert.Equal(8.5, recovered.DiskUsagePercent);
         Assert.Equal("PDH", recovered.DiskSource);
         Assert.Equal(pdhCallsAtBackoff + 1, pdhCalls);
+    }
+
+    [Theory]
+    [InlineData(NetworkDiskProbe.PdhNoData, 0u, true)]
+    [InlineData(NetworkDiskProbe.PdhCalcNegativeDenominator, 0u, true)]
+    [InlineData(NetworkDiskProbe.PdhCalcNegativeTimebase, 0u, true)]
+    [InlineData(NetworkDiskProbe.PdhCalcNegativeValue, 0u, true)]
+    [InlineData(0xC0000BC6u, NetworkDiskProbe.PdhNoData, true)]
+    [InlineData(0xC0000BC6u, NetworkDiskProbe.PdhCalcNegativeDenominator, true)]
+    [InlineData(0xC0000BC6u, NetworkDiskProbe.PdhCalcNegativeTimebase, true)]
+    [InlineData(0xC0000BC6u, NetworkDiskProbe.PdhCalcNegativeValue, true)]
+    [InlineData(0xC0000BC6u, 0xC0000BB8u, false)]
+    [InlineData(0xC0000BB9u, 0u, false)]
+    [InlineData(0u, 0u, false)]
+    public void NetworkDiskProbe_IsPdhTransientStatus_RecognizesAllTransientCodesInStatusAndCStatus(
+        uint status,
+        uint cStatus,
+        bool expected)
+    {
+        Assert.Equal(expected, NetworkDiskProbe.IsPdhTransientStatus(status, cStatus));
     }
 
     [Fact]

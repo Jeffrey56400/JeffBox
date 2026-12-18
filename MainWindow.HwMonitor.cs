@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using TodoApp.Services;
 
@@ -35,6 +36,8 @@ public partial class MainWindow
     internal Action<double>? HwMonitorFontSizeHook;
     /// <summary>测试/集成扩展点：指标显隐变更同步到悬浮窗时的通知回调</summary>
     internal Action? HwMonitorVisibilityHook;
+    /// <summary>测试/集成扩展点：退出临时解锁拖动后将前台焦点从悬浮窗归还给主窗口的通知回调</summary>
+    internal Action? HwMonitorFocusRestoredHook;
 
     public bool IsHwMonitorDragUnlocked => _hwMonitorDragUnlocked;
     internal Views.HardwareMonitorWindow? HwMonitorWindow => _hwMonitorWindow;
@@ -97,7 +100,7 @@ public partial class MainWindow
     internal void SetHwMonitorEnabled(bool enabled)
     {
         if (!enabled && _hwMonitorDragUnlocked)
-            SetHwMonitorDragUnlock(false);
+            SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
 
         if (_settings.HwMonitorEnabled == enabled)
         {
@@ -113,7 +116,10 @@ public partial class MainWindow
     }
 
     /// <summary>切换悬浮窗临时解锁拖动定位模式；解锁时若监控尚未开启则自动启用悬浮窗。</summary>
-    public void SetHwMonitorDragUnlock(bool unlocked)
+    public void SetHwMonitorDragUnlock(bool unlocked) =>
+        SetHwMonitorDragUnlock(unlocked, restoreFocusIfOverlayActive: !unlocked);
+
+    internal void SetHwMonitorDragUnlock(bool unlocked, bool restoreFocusIfOverlayActive)
     {
         if (unlocked && _hwMonitorShutDown)
             return;
@@ -127,6 +133,16 @@ public partial class MainWindow
             SyncHwMonitorFromSettings();
         }
 
+        bool wasUnlocked = _hwMonitorDragUnlocked || _hwMonitorWindow is { IsDragUnlocked: true };
+        bool wasOverlayActive = false;
+        if (!unlocked && restoreFocusIfOverlayActive && wasUnlocked && _hwMonitorWindow is { } activeOverlay)
+        {
+            IntPtr ovHwnd = activeOverlay.WindowHandle;
+            wasOverlayActive = activeOverlay.IsActive ||
+                (ovHwnd != IntPtr.Zero &&
+                 (Native.GetForegroundWindow() == ovHwnd || Native.GetActiveWindow() == ovHwnd));
+        }
+
         bool changed = _hwMonitorDragUnlocked != unlocked;
         _hwMonitorDragUnlocked = unlocked;
         UpdateHwMonitorDragUnlockUi();
@@ -134,6 +150,29 @@ public partial class MainWindow
             ApplyHwMonitorDragUnlockToWindow(unlocked);
         else if (!unlocked && _hwMonitorWindow is { IsDragUnlocked: true } w)
             w.SetDragUnlockMode(false);
+
+        if (!unlocked && restoreFocusIfOverlayActive && wasOverlayActive)
+            RestoreFocusFromHwMonitorOverlay();
+    }
+
+    void RestoreFocusFromHwMonitorOverlay()
+    {
+        if (_hwMonitorShutDown || _shutdown.IsClosingCommitted || Dispatcher.HasShutdownStarted)
+            return;
+        if (!IsVisible || WindowState == WindowState.Minimized)
+            return;
+
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        Activate();
+        if (_hwnd != IntPtr.Zero)
+        {
+            Native.SetForegroundWindow(_hwnd);
+            if (Native.GetActiveWindow() != _hwnd)
+                Native.SetActiveWindow(_hwnd);
+        }
+        HwMonitorFocusRestoredHook?.Invoke();
     }
 
     void UpdateHwMonitorDragUnlockUi()
@@ -198,6 +237,7 @@ public partial class MainWindow
             _settings.HwMonitorShowNet,
             _settings.HwMonitorShowDisk);
         SyncHwMonitorEnabledMetrics();
+        RefreshHwMonitorSensorStatusText();
         HwMonitorVisibilityHook?.Invoke();
     }
 
@@ -258,7 +298,7 @@ public partial class MainWindow
         if (!_settings.HwMonitorEnabled)
         {
             if (_hwMonitorDragUnlocked)
-                SetHwMonitorDragUnlock(false);
+                SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
             StopAndDisposeHwMonitorRuntime(clearSensorStatus: true);
             HwMonitorSyncHook?.Invoke();
             return;
@@ -353,7 +393,7 @@ public partial class MainWindow
         _hwMonitorWindow = null;
 
         if (_hwMonitorDragUnlocked)
-            SetHwMonitorDragUnlock(false);
+            SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
 
         if (!_hwMonitorShutDown)
         {
@@ -394,7 +434,7 @@ public partial class MainWindow
             snapshot.DiskUsagePercent);
 
         _hwSensorStatusCustomOverride = false;
-        _hwSensorStatusText = FormatHwMonitorSensorStatus(snapshot);
+        _hwSensorStatusText = FormatHwMonitorSensorStatus(snapshot, BuildHwMonitorMetricMask(_settings));
         RefreshHwMonitorSensorStatusText();
     }
 
@@ -598,7 +638,7 @@ public partial class MainWindow
     void ShutdownHwMonitor()
     {
         if (_hwMonitorShutDown) return;
-        SetHwMonitorDragUnlock(false);
+        SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
         _hwMonitorShutDown = true;
 
         _hwSettingsSaveTimer?.Stop();
@@ -608,20 +648,37 @@ public partial class MainWindow
         HwMonitorShutdownHook?.Invoke();
     }
 
-    /// <summary>格式化设置页传感器诊断状态文本（随语言切换实时本地化）。</summary>
-    internal static string FormatHwMonitorSensorStatus(HardwareSnapshot snapshot)
+    /// <summary>格式化设置页传感器诊断状态文本（随语言切换与启用指标实时本地化；已隐藏指标自动省略）。</summary>
+    internal static string FormatHwMonitorSensorStatus(
+        HardwareSnapshot snapshot,
+        HwMetricMask enabledMetrics = HwMetricMask.All)
     {
         bool zh = Loc.Lang == "zh";
-        string cpuPart = !string.IsNullOrWhiteSpace(snapshot.CpuTempSource)
-            ? (zh ? $"CPU 温度: {snapshot.CpuTempSource}" : $"CPU Temp: {snapshot.CpuTempSource}")
-            : (zh ? "CPU 温度: 不可用（需系统驱动或 HWiNFO）" : "CPU Temp: N/A (driver or HWiNFO needed)");
-        string gpuPart = !string.IsNullOrWhiteSpace(snapshot.GpuSource)
-            ? $"GPU: {snapshot.GpuSource}"
-            : (zh ? "GPU: 不可用" : "GPU: N/A");
-        string summary = $"{cpuPart} / {gpuPart}";
-        if (!string.IsNullOrWhiteSpace(snapshot.DiskSource))
-            summary += zh ? $" / 磁盘: {snapshot.DiskSource}" : $" / Disk: {snapshot.DiskSource}";
-        return Loc.F("Shell.HwMonitorSensorStatusFmt", summary);
+        var parts = new List<string>(3);
+
+        if ((enabledMetrics & HwMetricMask.Cpu) != 0)
+        {
+            parts.Add(!string.IsNullOrWhiteSpace(snapshot.CpuTempSource)
+                ? (zh ? $"CPU 温度: {snapshot.CpuTempSource}" : $"CPU Temp: {snapshot.CpuTempSource}")
+                : (zh ? "CPU 温度: 不可用（需系统驱动或 HWiNFO）" : "CPU Temp: N/A (driver or HWiNFO needed)"));
+        }
+
+        if ((enabledMetrics & (HwMetricMask.Gpu | HwMetricMask.Vram)) != 0)
+        {
+            parts.Add(!string.IsNullOrWhiteSpace(snapshot.GpuSource)
+                ? $"GPU: {snapshot.GpuSource}"
+                : (zh ? "GPU: 不可用" : "GPU: N/A"));
+        }
+
+        if ((enabledMetrics & HwMetricMask.Disk) != 0 && !string.IsNullOrWhiteSpace(snapshot.DiskSource))
+        {
+            parts.Add(zh ? $"磁盘: {snapshot.DiskSource}" : $"Disk: {snapshot.DiskSource}");
+        }
+
+        if (parts.Count == 0)
+            return string.Empty;
+
+        return Loc.F("Shell.HwMonitorSensorStatusFmt", string.Join(" / ", parts));
     }
 
     /// <summary>更新设置页中的传感器诊断/提示文本（传 null 或空串时回退至默认鼠标穿透提示）。</summary>
@@ -645,12 +702,14 @@ public partial class MainWindow
     {
         if (SetHwSensorStatusText == null) return;
         if (!_hwSensorStatusCustomOverride && _lastHwSnapshot.HasValue)
-            _hwSensorStatusText = FormatHwMonitorSensorStatus(_lastHwSnapshot.Value);
+            _hwSensorStatusText = FormatHwMonitorSensorStatus(_lastHwSnapshot.Value, BuildHwMonitorMetricMask(_settings));
 
         SetHwSensorStatusText.Text = string.IsNullOrWhiteSpace(_hwSensorStatusText)
             ? Loc.Get("Shell.HwMonitorDefaultHint")
             : _hwSensorStatusText;
+        bool showGpuInfo = _settings.HwMonitorShowGpu || _settings.HwMonitorShowVram;
         SetHwSensorStatusText.ToolTip = !_hwSensorStatusCustomOverride &&
+            showGpuInfo &&
             _lastHwSnapshot is { GpuName: { Length: > 0 } gpuName }
             ? gpuName
             : null;

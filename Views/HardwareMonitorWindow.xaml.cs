@@ -26,7 +26,7 @@ public partial class HardwareMonitorWindow : Window
     const double DefaultBackgroundOpacity = 0.72;
     const double FloatingContrastOpacityThreshold = 0.25;
     const double DragUnlockMinBackdropOpacity = 0.30;
-    const double DragUnlockGrabBackdropOpacity = 0.38;
+    const double DragUnlockGrabBackdropOpacity = 0.58;
 
     const double DefaultMetricFontSize = 12.0;
     const double MinMetricFontSize = 9.0;
@@ -131,6 +131,7 @@ public partial class HardwareMonitorWindow : Window
     public bool ShowNet => _showNet;
     public bool ShowDisk => _showDisk;
     public bool IsDragUnlocked => _dragUnlocked;
+    internal IntPtr WindowHandle => _hwnd;
 
     /// <summary>拖动松手后提交的新定位：(monitorDeviceName, customOffsetX, customOffsetY)。</summary>
     public event Action<string, int, int>? DragPositionCommitted;
@@ -426,6 +427,9 @@ public partial class HardwareMonitorWindow : Window
 
         _dragUnlocked = unlocked;
 
+        if (!unlocked && IsKeyboardFocusWithin)
+            Keyboard.ClearFocus();
+
         IsHitTestVisible = unlocked;
         Focusable = unlocked;
         RootGrid.IsHitTestVisible = unlocked;
@@ -618,6 +622,11 @@ public partial class HardwareMonitorWindow : Window
         }
 
         if (_isClosed || _hwnd == IntPtr.Zero) return;
+        if (!_dragUnlocked)
+        {
+            ApplyPlacement(reEnumerateMonitors: false);
+            return;
+        }
         if (!IsKeyboardFocusWithin)
             Focus();
         if (!Native.GetWindowRect(_hwnd, out var afterRect)) return;

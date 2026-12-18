@@ -298,7 +298,7 @@ public partial class MainWindow : Window
 
             case CloseAction.HideToTray:
                 e.Cancel = true;
-                SetHwMonitorDragUnlock(false);
+                SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
                 if (!_suppressSaveOnClose)
                     SaveWindowBounds();
                 HideToTray(showTip: true);
@@ -760,7 +760,7 @@ public partial class MainWindow : Window
             (e.Property == IsVisibleProperty && e.NewValue is false))
         {
             if (_hwMonitorDragUnlocked)
-                SetHwMonitorDragUnlock(false);
+                SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
         }
     }
 
@@ -768,7 +768,7 @@ public partial class MainWindow : Window
     {
         base.OnStateChanged(e);
         if (WindowState == WindowState.Minimized && _hwMonitorDragUnlocked)
-            SetHwMonitorDragUnlock(false);
+            SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
         if (MaxBtnIcon != null)
             MaxBtnIcon.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         FixMaximizedMargin();

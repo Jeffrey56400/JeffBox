@@ -16,7 +16,9 @@ using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using RadioButton = System.Windows.Controls.RadioButton;
+using Rectangle = System.Windows.Shapes.Rectangle;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace JeffBox.Tests;
@@ -400,6 +402,23 @@ public class HwMonitorIntegrationTests
             Assert.Equal("Sensors: CPU Temp: ThermalZone / GPU: NVML", MainWindow.FormatHwMonitorSensorStatus(full));
             Assert.Contains("CPU Temp: N/A", MainWindow.FormatHwMonitorSensorStatus(fallback));
             Assert.Contains("GPU: N/A", MainWindow.FormatHwMonitorSensorStatus(fallback));
+
+            // 隐藏对应指标时自动省略未启用传感器，避免出现误导性「不可用 / N/A」
+            var fullWithDisk = new HardwareSnapshot(25, 55, 12, 48, 50, 16, 32, 10, 1.6, 16, "RTX 3080 Ti", "ThermalZone", "NVML", 1024, 512, 8.5, "PDH");
+            var hiddenAll = new HardwareSnapshot(null, null, null, null, 50, 16, 32, null, null, null, null, null, null, 1024, 512, 8.5, "PDH");
+
+            Loc.SetLang("zh");
+            Assert.Equal("传感器：GPU: NVML / 磁盘: PDH", MainWindow.FormatHwMonitorSensorStatus(fullWithDisk, HwMetricMask.Gpu | HwMetricMask.Disk));
+            Assert.Equal("传感器：CPU 温度: ThermalZone / 磁盘: PDH", MainWindow.FormatHwMonitorSensorStatus(fullWithDisk, HwMetricMask.Cpu | HwMetricMask.Disk));
+            Assert.Equal("传感器：GPU: NVML", MainWindow.FormatHwMonitorSensorStatus(fullWithDisk, HwMetricMask.Vram));
+            Assert.Equal("传感器：CPU 温度: ThermalZone / GPU: NVML", MainWindow.FormatHwMonitorSensorStatus(fullWithDisk, HwMetricMask.Cpu | HwMetricMask.Gpu));
+            Assert.Equal("传感器：磁盘: PDH", MainWindow.FormatHwMonitorSensorStatus(hiddenAll, HwMetricMask.Disk));
+            Assert.Equal(string.Empty, MainWindow.FormatHwMonitorSensorStatus(hiddenAll, HwMetricMask.Ram | HwMetricMask.Net));
+
+            Loc.SetLang("en");
+            Assert.Equal("Sensors: GPU: NVML / Disk: PDH", MainWindow.FormatHwMonitorSensorStatus(fullWithDisk, HwMetricMask.Gpu | HwMetricMask.Disk));
+            Assert.Equal("Sensors: Disk: PDH", MainWindow.FormatHwMonitorSensorStatus(hiddenAll, HwMetricMask.Disk));
+            Assert.Equal(string.Empty, MainWindow.FormatHwMonitorSensorStatus(hiddenAll, HwMetricMask.Ram | HwMetricMask.Net));
         }
         finally
         {
@@ -830,6 +849,9 @@ public class HwMonitorIntegrationTests
                 cbNet.IsChecked = false;
                 WpfStaHost.Pump();
 
+                // 排空创建窗口时 t=0 首帧可能仍持有 _sampleGate（旧 mask == All）的在途采样，消除慢机竞态
+                _ = service.SampleNow();
+
                 Assert.Equal(0, syncCalls);
                 Assert.Equal(4, visCalls);
                 Assert.Equal(HwMetricMask.Cpu | HwMetricMask.Disk, service.EnabledMetrics);
@@ -874,9 +896,15 @@ public class HwMonitorIntegrationTests
                 Assert.Null(snap.NetUpBytesPerSec);
                 Assert.NotEqual("--%", Assert.IsType<TextBlock>(overlay.FindName("HValDiskUsage")).Text);
 
-                // 再关闭 CPU，仅剩 DISK：全部 5 条分隔线隐藏
+                // 诊断文案仅展示启用传感器（GPU 已隐藏，绝不显示「GPU: 不可用」；隐藏 CPU 后即时刷新且不显示「CPU 温度: 不可用」）
+                var statusTb = Assert.IsType<TextBlock>(win.FindName("SetHwSensorStatusText"));
+                Assert.DoesNotContain("GPU:", statusTb.Text);
+                Assert.Null(statusTb.ToolTip);
+
+                // 再关闭 CPU，仅剩 DISK：全部 5 条分隔线隐藏，且传感器文案实时省略 CPU
                 cbCpu.IsChecked = false;
                 WpfStaHost.Pump();
+                Assert.DoesNotContain("CPU", statusTb.Text);
                 Assert.Equal(HwMetricMask.Disk, service.EnabledMetrics);
                 for (int i = 1; i <= 5; i++)
                     Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(overlay.FindName($"HDiv{i}")).Visibility);
@@ -1101,6 +1129,160 @@ public class HwMonitorIntegrationTests
             {
                 ForceCloseWindow(win);
             }
+        });
+    }
+
+    [Fact]
+    public void TemporaryDragUnlock_OverlaySideExitRestoresActivationAwayFromOverlay_AndNeverActivatesOnHideMinimizeOrShutdown()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorOpacity": 0.0,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+
+            int focusRestoredCount = 0;
+            win.HwMonitorFocusRestoredHook = () => focusRestoredCount++;
+
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var hideToTray = typeof(MainWindow).GetMethod("HideToTray", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var clickCountSetter = typeof(MouseButtonEventArgs).GetProperty("ClickCount", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetSetMethod(nonPublic: true)!;
+
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var overlay = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                var overlayHwnd = new WindowInteropHelper(overlay).Handle;
+                Assert.NotEqual(IntPtr.Zero, overlayHwnd);
+
+                static void ActivateOverlayForDrag(HardwareMonitorWindow target, IntPtr hwnd)
+                {
+                    target.Activate();
+                    if (!target.IsActive)
+                        Native.SetActiveWindow(hwnd);
+                    WpfStaHost.Pump();
+                }
+
+                // 1) 解锁并激活悬浮窗（模拟点击/拖拽悬浮窗使其成为前台窗口），按 Esc 从悬浮窗侧退出 ->
+                //    必须恢复穿透并把激活焦点从幽灵悬浮窗归还给主窗口
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive, "Unlocked overlay must be activatable for dragging");
+
+                var ovSrc = PresentationSource.FromVisual(overlay)!;
+                overlay.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, ovSrc, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                });
+                WpfStaHost.Pump();
+
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.False(overlay.IsDragUnlocked);
+                Assert.Equal(1, focusRestoredCount);
+                Assert.False(overlay.IsActive, "Relocked click-through overlay must NOT remain active foreground window");
+                Assert.True(win.IsActive, "MainWindow should regain activation after overlay-side unlock exit");
+                long exAfterEsc = (long)Native.GetWindowLongPtr(overlayHwnd, Native.GWL_EXSTYLE);
+                Assert.True((exAfterEsc & Native.WS_EX_TRANSPARENT) != 0);
+                Assert.True((exAfterEsc & Native.WS_EX_NOACTIVATE) != 0);
+
+                // 2) 双击悬浮窗退出（ClickCount >= 2）-> 同样归还焦点且恢复穿透
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive);
+
+                var dblClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                };
+                clickCountSetter.Invoke(dblClick, [2]);
+                overlay.RaiseEvent(dblClick);
+                WpfStaHost.Pump();
+
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Equal(2, focusRestoredCount);
+                Assert.False(overlay.IsActive);
+                Assert.True(win.IsActive);
+
+                // 3) 右键悬浮窗退出 -> 同样归还焦点且恢复穿透
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive);
+
+                overlay.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                {
+                    RoutedEvent = UIElement.MouseRightButtonUpEvent,
+                });
+                WpfStaHost.Pump();
+
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Equal(3, focusRestoredCount);
+                Assert.False(overlay.IsActive);
+                Assert.True(win.IsActive);
+
+                // 4) 主窗口自身已处于激活态（悬浮窗未激活）时退出解锁 -> 不触发多余重激活
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                Assert.False(overlay.IsActive);
+                win.SetHwMonitorDragUnlock(false);
+                WpfStaHost.Pump();
+                Assert.Equal(3, focusRestoredCount);
+
+                // 5) 负向断言：HideToTray 时严禁激活主窗口
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive);
+
+                hideToTray.Invoke(win, [false]);
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.False(win.IsVisible);
+                Assert.Equal(3, focusRestoredCount);
+
+                // 6) 负向断言：最小化主窗口时严禁激活主窗口
+                win.Show();
+                win.WindowState = WindowState.Normal;
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive);
+
+                win.WindowState = WindowState.Minimized;
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Equal(WindowState.Minimized, win.WindowState);
+                Assert.Equal(3, focusRestoredCount);
+
+                // 7) 负向断言：关闭/ShutdownHwMonitor 时严禁激活主窗口
+                win.WindowState = WindowState.Normal;
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                WpfStaHost.Pump();
+                ActivateOverlayForDrag(overlay, overlayHwnd);
+                Assert.True(overlay.IsActive);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+
+            Assert.Equal(3, focusRestoredCount);
         });
     }
 }

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -821,20 +822,52 @@ public class MonitorPlacementAndOverlayTests
                 Assert.True(hValNetDown.ActualWidth >= hValNetDown.DesiredSize.Width - 0.5, "NetDown clipped at 20pt");
                 Assert.True(hValCpu.ActualWidth >= hValCpu.DesiredSize.Width - 0.5, "CpuUsage clipped at 20pt");
 
-                // Shadow margin=10 always preserved at all font sizes
+                // Shadow margin=10 always preserved at all font sizes & SurfaceBorder uses BitmapCache for 1Hz perf
                 Assert.Equal(new Thickness(10), surfaceBorder.Margin);
                 Assert.Equal(new Thickness(10), contentBorder.Margin);
                 Assert.Equal(new Thickness(10), dragGuide.Margin);
+                Assert.IsType<BitmapCache>(surfaceBorder.CacheMode);
 
-                // Vertical layout at 9pt vs 20pt also grows cleanly without clipping
-                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: true, fontSize: 9.0);
+                // Measure at max 22pt (and verify over-max 30pt clamps to 22pt + placement stays clamped inside monitor WorkArea)
+                // Note: on 1024px virtual displays, 6-metric 20pt/22pt horizontal bar hits SM_CXMAXTRACK (1044px),
+                // so verify height + MinWidth monotonic growth AND right-edge clamping with a narrower subset as well as vertical 22pt.
+                win.SetFontSize(30.0);
+                WpfStaHost.Pump();
+                Assert.Equal(22.0, win.MetricFontSize);
+                Assert.Equal(22.0, hValCpu.FontSize);
+                Assert.Equal(20.5, hLblCpu.FontSize);
+                Assert.True(hValNetDown.MinWidth > minWNet20, $"Expected 22pt Net MinWidth ({hValNetDown.MinWidth}) > 20pt ({minWNet20})");
+                Assert.True(win.ActualHeight > h20, $"Expected 22pt height ({win.ActualHeight}) > 20pt height ({h20})");
+                Assert.True(hValNetDown.ActualWidth >= hValNetDown.DesiredSize.Width - 0.5, "NetDown clipped at 22pt");
+                Assert.True(hValCpu.ActualWidth >= hValCpu.DesiredSize.Width - 0.5, "CpuUsage clipped at 22pt");
+
+                var liveMonitors = MonitorPlacement.EnumerateMonitors();
+                var primaryMon = MonitorPlacement.SelectTarget(liveMonitors, "");
+                int workRight = primaryMon.WorkArea.Left + primaryMon.WorkArea.Width;
+                int workBottom = primaryMon.WorkArea.Top + primaryMon.WorkArea.Height;
+
+                // TopRight with 3 metrics at 22pt fits inside even a 1024px display and must clamp cleanly against WorkArea right/top edges
+                win.SetVisibleMetrics(true, true, true, false, false, false);
+                WpfStaHost.Pump();
+                Assert.True(Native.GetWindowRect(hwnd, out var rect22H));
+                Assert.True(rect22H.left >= primaryMon.WorkArea.Left, $"22pt horizontal left {rect22H.left} < WorkArea.Left {primaryMon.WorkArea.Left}");
+                Assert.True(rect22H.top >= primaryMon.WorkArea.Top, $"22pt horizontal top {rect22H.top} < WorkArea.Top {primaryMon.WorkArea.Top}");
+                Assert.True(rect22H.right <= workRight + 2, $"22pt horizontal right {rect22H.right} overflows WorkArea.Right {workRight}");
+
+                // Vertical layout all 6 metrics at 9pt vs 22pt grows cleanly without clipping and stays within WorkArea bottom
+                win.ApplyConfig("", HwMonitorAnchor.BottomRight, 16, 16, 0.72, verticalLayout: true, fontSize: 9.0);
                 WpfStaHost.Pump();
                 double vh9 = win.ActualHeight;
-                win.SetFontSize(20.0);
+                win.SetFontSize(22.0);
                 WpfStaHost.Pump();
-                double vh20 = win.ActualHeight;
-                Assert.True(vh20 > vh9, $"Expected vertical height growth: {vh20} > {vh9}");
-                Assert.True(vValCpu.ActualWidth >= vValCpu.DesiredSize.Width - 0.5, "Vertical CpuUsage clipped at 20pt");
+                double vh22 = win.ActualHeight;
+                Assert.True(vh22 > vh9, $"Expected vertical height growth: {vh22} > {vh9}");
+                Assert.True(vValCpu.ActualWidth >= vValCpu.DesiredSize.Width - 0.5, "Vertical CpuUsage clipped at 22pt");
+                Assert.True(Native.GetWindowRect(hwnd, out var rect22V));
+                Assert.True(rect22V.left >= primaryMon.WorkArea.Left);
+                Assert.True(rect22V.top >= primaryMon.WorkArea.Top);
+                Assert.True(rect22V.right <= workRight + 2, $"22pt vertical right {rect22V.right} overflows WorkArea.Right {workRight}");
+                Assert.True(rect22V.bottom <= workBottom + 2, $"22pt vertical bottom {rect22V.bottom} overflows WorkArea.Bottom {workBottom}");
 
                 // Out-of-range font sizes clamp cleanly to [9, 22], NaN/0 default to 12
                 Assert.Equal(9.0, HardwareMonitorWindow.NormalizeFontSize(4.0));
@@ -888,7 +921,7 @@ public class MonitorPlacementAndOverlayTests
                 Assert.Equal(Cursors.SizeAll, win.Cursor);
                 Assert.Equal(Visibility.Visible, dragGuide.Visibility);
                 Assert.Equal(0.0, win.BackgroundOpacity); // Configured opacity preserved
-                Assert.Equal((byte)Math.Round(0.38 * 255.0), ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Equal((byte)Math.Round(0.58 * 255.0), ((SolidColorBrush)surfaceBorder.Background).Color.A);
 
                 long unlockedEx = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
                 Assert.True((unlockedEx & Native.WS_EX_TRANSPARENT) == 0, "WS_EX_TRANSPARENT must be cleared while unlocked");
@@ -934,7 +967,7 @@ public class MonitorPlacementAndOverlayTests
                 Assert.Equal(360, win.OffsetX);
                 Assert.Equal(250, win.OffsetY);
 
-                // Esc key & Right-click while unlocked raise DragUnlockExitRequested
+                // Esc key, Right-click & Double-click (ClickCount >= 2) while unlocked raise DragUnlockExitRequested
                 int exitRequestedCount = 0;
                 win.DragUnlockExitRequested += () => exitRequestedCount++;
                 var src = PresentationSource.FromVisual(win)!;
@@ -950,7 +983,34 @@ public class MonitorPlacementAndOverlayTests
                 });
                 Assert.Equal(2, exitRequestedCount);
 
-                // 3. Re-lock drag mode: click-through & exact 0% transparent halo restored 100%
+                var clickCountSetter = typeof(MouseButtonEventArgs)
+                    .GetProperty("ClickCount", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
+                    .GetSetMethod(nonPublic: true)!;
+                var dblClickArgs = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                };
+                clickCountSetter.Invoke(dblClickArgs, [2]);
+                win.RaiseEvent(dblClickArgs);
+                Assert.Equal(3, exitRequestedCount);
+
+                // Theme.Changed while 0% unlocked updates grab backdrop to new theme & stays unlocked
+                var horizPanel = (StackPanel)win.FindName("HorizontalPanel");
+                var vertPanel = (Grid)win.FindName("VerticalPanel");
+                var contentBorder = (Border)win.FindName("ContentBorder");
+
+                Theme.Apply(Theme.Light);
+                WpfStaHost.Pump();
+                var lightCard = Theme.Color("Card");
+                var unlockedLightBg = ((SolidColorBrush)surfaceBorder.Background).Color;
+                Assert.Equal((byte)Math.Round(0.58 * 255.0), unlockedLightBg.A);
+                Assert.Equal(lightCard.R, unlockedLightBg.R);
+                Assert.Equal(lightCard.G, unlockedLightBg.G);
+                Assert.Equal(lightCard.B, unlockedLightBg.B);
+                Assert.Equal(Visibility.Visible, dragGuide.Visibility);
+                Assert.Null(contentHost.Effect);
+
+                // 3. Re-lock drag mode: click-through & exact 0% transparent 3-pass Light floating halo restored 100%
                 win.SetDragUnlockMode(false);
                 WpfStaHost.Pump();
 
@@ -961,7 +1021,18 @@ public class MonitorPlacementAndOverlayTests
                 Assert.Equal(Visibility.Collapsed, dragGuide.Visibility);
                 Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
                 Assert.Null(surfaceBorder.Effect);
-                Assert.IsType<DropShadowEffect>(contentHost.Effect);
+                Assert.Equal(Color.FromRgb(255, 255, 255), Assert.IsType<DropShadowEffect>(horizPanel.Effect).Color);
+                Assert.Equal(Color.FromRgb(255, 255, 255), Assert.IsType<DropShadowEffect>(vertPanel.Effect).Color);
+                Assert.Equal(Color.FromRgb(255, 255, 255), Assert.IsType<DropShadowEffect>(contentHost.Effect).Color);
+                Assert.Equal(Color.FromRgb(255, 255, 255), Assert.IsType<DropShadowEffect>(contentBorder.Effect).Color);
+
+                // Unlock -> switch back to Dark -> re-lock restores 3-pass Dark floating halo
+                win.SetDragUnlockMode(true);
+                Theme.Apply(Theme.Dark);
+                win.SetDragUnlockMode(false);
+                WpfStaHost.Pump();
+                Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Equal(Color.FromRgb(0, 0, 0), Assert.IsType<DropShadowEffect>(contentHost.Effect).Color);
 
                 long relockedEx = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
                 Assert.True((relockedEx & Native.WS_EX_TRANSPARENT) != 0, "WS_EX_TRANSPARENT must be restored on lock");

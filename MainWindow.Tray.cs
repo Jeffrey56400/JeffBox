@@ -383,7 +383,7 @@ public partial class MainWindow
     void HideToTray(bool showTip)
     {
         if (_hwMonitorDragUnlocked)
-            SetHwMonitorDragUnlock(false);
+            SetHwMonitorDragUnlock(false, restoreFocusIfOverlayActive: false);
         Hide();
         if (showTip && !_trayTipShown && _tray != null)
         {
