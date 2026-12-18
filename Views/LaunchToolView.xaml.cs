@@ -33,6 +33,9 @@ public partial class LaunchToolView : UserControl
     /// <summary>快捷方式启动成功后触发；参数 keepOpen 为 true 表示按住了 Ctrl 临时保留窗口</summary>
     public event Action<bool>? Launched;
 
+    public const string ViewModeGrid = "grid";
+    public const string ViewModeList = "list";
+
     /// <summary>测试注入点：拦截进程启动（含 runas 提权与 explorer /select），为 null 时执行真实 Process.Start</summary>
     internal static Action<ProcessStartInfo>? StartProcessForTests;
 
@@ -42,6 +45,29 @@ public partial class LaunchToolView : UserControl
         public required LaunchCategory Category { get; init; }
         public string Name => Item.Name;
         public string Path => Item.Path;
+
+        public string TargetSummary =>
+            string.IsNullOrWhiteSpace(Item.Arguments)
+                ? Item.Path
+                : $"{Item.Path} {Item.Arguments.Trim()}";
+
+        int _shortcutIndex;
+        public int ShortcutIndex
+        {
+            get => _shortcutIndex;
+            internal set
+            {
+                if (_shortcutIndex == value) return;
+                _shortcutIndex = value;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShortcutIndex)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasShortcutBadge)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShortcutBadge)));
+            }
+        }
+
+        public bool HasShortcutBadge => _shortcutIndex is >= 1 and <= 9;
+
+        public string ShortcutBadge => HasShortcutBadge ? $"Alt+{_shortcutIndex}" : "";
 
         ImageSource? _icon;
         public ImageSource? Icon
@@ -105,6 +131,28 @@ public partial class LaunchToolView : UserControl
         set => SetValue(TileIconBackingBrushProperty, value);
     }
 
+    public static readonly DependencyProperty ViewModeProperty =
+        DependencyProperty.Register(nameof(ViewMode), typeof(string), typeof(LaunchToolView),
+            new PropertyMetadata(ViewModeGrid));
+
+    public string ViewMode
+    {
+        get => (string)GetValue(ViewModeProperty);
+        private set => SetValue(ViewModeProperty, value);
+    }
+
+    public bool IsListView => string.Equals(ViewMode, ViewModeList, StringComparison.Ordinal);
+
+    public static readonly DependencyProperty IsDragTargetProperty =
+        DependencyProperty.RegisterAttached("IsDragTarget", typeof(bool), typeof(LaunchToolView),
+            new PropertyMetadata(false));
+
+    public static bool GetIsDragTarget(DependencyObject obj) =>
+        (bool)obj.GetValue(IsDragTargetProperty);
+
+    public static void SetIsDragTarget(DependencyObject obj, bool value) =>
+        obj.SetValue(IsDragTargetProperty, value);
+
     readonly ObservableCollection<CatVm> _cats = new();
     readonly ObservableCollection<TileVm> _tiles = new();
     readonly Dictionary<LaunchItem, (string Name, string Initials)> _pinyinCache = new();
@@ -115,6 +163,7 @@ public partial class LaunchToolView : UserControl
     TileVm? _ctxTile;                 // 右键的磁贴
     bool _suppressCatEvent;
     bool _suppressSearch;
+    bool _suppressBadgeSync;
     bool _corruptWarned;
     bool _savingEdit;
     bool _modalOpBusy;
@@ -138,6 +187,7 @@ public partial class LaunchToolView : UserControl
         LauncherStorage.EnsureExitHook();
         IconExtract.EnsureExitHook();
         SyncThemeProps();
+        _tiles.CollectionChanged += (_, _) => RefreshShortcutBadges();
         Tiles.ItemsSource = _tiles;
         Cats.ItemsSource = _cats;
         Loaded += LaunchToolView_Loaded;
@@ -208,6 +258,9 @@ public partial class LaunchToolView : UserControl
 
     public void OnShown()
     {
+        var savedMode = AppSettings.NormalizeLauncherViewMode(AppSettings.Current.LauncherViewMode);
+        if (!string.Equals(savedMode, ViewMode, StringComparison.Ordinal))
+            ApplyViewMode(savedMode, save: false);
         WarnIfCorruptOnce();
         ScheduleFocusSearch();
     }
@@ -289,8 +342,56 @@ public partial class LaunchToolView : UserControl
         _curCat = _data.Categories[Math.Max(0, Cats.SelectedIndex)];
         if (LauncherStorage.LastLoadFailed)
             CorruptBanner.Visibility = Visibility.Visible;
+        ApplyViewMode(AppSettings.Current.LauncherViewMode, save: false);
         RenderTiles();
         UpdateSortBtn();
+    }
+
+    void ViewGridBtn_Click(object sender, RoutedEventArgs e) => SetViewMode(ViewModeGrid);
+
+    void ViewListBtn_Click(object sender, RoutedEventArgs e) => SetViewMode(ViewModeList);
+
+    public void SetViewMode(string mode, bool save = true) => ApplyViewMode(mode, save);
+
+    void ApplyViewMode(string? rawMode, bool save)
+    {
+        var normalized = AppSettings.NormalizeLauncherViewMode(rawMode);
+        var prevSelected = Tiles.SelectedItem as TileVm;
+        var wasTileFocused = Tiles.IsKeyboardFocusWithin;
+
+        ViewMode = normalized;
+        var isList = normalized == ViewModeList;
+        Tiles.ItemsPanel = (ItemsPanelTemplate)Resources[isList ? "ListItemsPanel" : "GridItemsPanel"];
+        Tiles.ItemContainerStyle = (Style)Resources[isList ? "ListTileItemStyle" : "GridTileItemStyle"];
+
+        ViewGridBtn.Tag = isList ? null : "Active";
+        ViewListBtn.Tag = isList ? "Active" : null;
+
+        if (prevSelected != null && _tiles.Contains(prevSelected))
+            Tiles.SelectedItem = prevSelected;
+
+        if (save)
+        {
+            AppSettings.Current.LauncherViewMode = normalized;
+            AppSettings.Current.Save();
+        }
+
+        if (IsLoaded)
+        {
+            Tiles.UpdateLayout();
+            if (wasTileFocused && Tiles.SelectedIndex >= 0 &&
+                Tiles.ItemContainerGenerator.ContainerFromIndex(Tiles.SelectedIndex) is ListBoxItem lbi)
+            {
+                lbi.Focus();
+            }
+        }
+    }
+
+    void RefreshShortcutBadges()
+    {
+        if (_suppressBadgeSync) return;
+        for (int i = 0; i < _tiles.Count; i++)
+            _tiles[i].ShortcutIndex = i < 9 ? i + 1 : 0;
     }
 
     internal void SaveData()
@@ -317,44 +418,53 @@ public partial class LaunchToolView : UserControl
         _renderCts?.Dispose();
         var cts = _renderCts = new CancellationTokenSource();
 
-        _tiles.Clear();
         var query = SearchBox.Text.Trim();
         var searching = query.Length > 0;
         var pendingIcons = new List<TileVm>();
 
-        if (searching)
+        _suppressBadgeSync = true;
+        try
         {
-            var hits = new List<(LaunchItem Item, LaunchCategory Cat, int Score)>();
-            foreach (var cat in _data.Categories)
+            _tiles.Clear();
+            if (searching)
             {
-                foreach (var it in cat.Items)
+                var hits = new List<(LaunchItem Item, LaunchCategory Cat, int Score)>();
+                foreach (var cat in _data.Categories)
                 {
-                    var score = Pinyin.ScoreItem(query, it.Name, GetCachedInitials(it), it.Path, it.Arguments);
-                    if (score.HasValue)
-                        hits.Add((it, cat, score.Value));
+                    foreach (var it in cat.Items)
+                    {
+                        var score = Pinyin.ScoreItem(query, it.Name, GetCachedInitials(it), it.Path, it.Arguments);
+                        if (score.HasValue)
+                            hits.Add((it, cat, score.Value));
+                    }
+                }
+                var orderedHits = hits
+                    .OrderByDescending(h => h.Score)
+                    .ThenByDescending(h => h.Item.LaunchCount);
+                foreach (var h in orderedHits)
+                {
+                    var vm = CreateTileVm(h.Item, h.Cat, pendingIcons);
+                    _tiles.Add(vm);
                 }
             }
-            var orderedHits = hits
-                .OrderByDescending(h => h.Score)
-                .ThenByDescending(h => h.Item.LaunchCount);
-            foreach (var h in orderedHits)
+            else
             {
-                var vm = CreateTileVm(h.Item, h.Cat, pendingIcons);
-                _tiles.Add(vm);
+                // 最常用排序：次数降序（稳定），并列时保持手动顺序；手动模式按列表原序
+                var ordered = _data.SortByCount
+                    ? _curCat.Items.OrderByDescending(it => it.LaunchCount)
+                    : _curCat.Items.AsEnumerable();
+                foreach (var it in ordered)
+                {
+                    var vm = CreateTileVm(it, _curCat, pendingIcons);
+                    _tiles.Add(vm);
+                }
             }
         }
-        else
+        finally
         {
-            // 最常用排序：次数降序（稳定），并列时保持手动顺序；手动模式按列表原序
-            var ordered = _data.SortByCount
-                ? _curCat.Items.OrderByDescending(it => it.LaunchCount)
-                : _curCat.Items.AsEnumerable();
-            foreach (var it in ordered)
-            {
-                var vm = CreateTileVm(it, _curCat, pendingIcons);
-                _tiles.Add(vm);
-            }
+            _suppressBadgeSync = false;
         }
+        RefreshShortcutBadges();
 
         UpdateSearchChrome();
         if (searching && _tiles.Count > 0)
@@ -791,12 +901,7 @@ public partial class LaunchToolView : UserControl
                 ClearTabHighlight();
                 _dropTab = lbi;
                 if (_dropTab != null)
-                {
-                    if (_dropTab.Template.FindName("Bd", _dropTab) is Border bd)
-                        bd.Background = Theme.Brush("Accent");
-                    if (_dropTab.Template.FindName("Txt", _dropTab) is TextBlock txt)
-                        txt.Foreground = Theme.Brush("OnAccent");
-                }
+                    SetIsDragTarget(_dropTab, true);
             }
         }
         else e.Effects = DragDropEffects.None;
@@ -816,12 +921,7 @@ public partial class LaunchToolView : UserControl
     void ClearTabHighlight()
     {
         if (_dropTab != null)
-        {
-            if (_dropTab.Template.FindName("Bd", _dropTab) is Border bd)
-                bd.SetValue(Border.BackgroundProperty, DependencyProperty.UnsetValue);
-            if (_dropTab.Template.FindName("Txt", _dropTab) is TextBlock txt)
-                txt.SetValue(TextBlock.ForegroundProperty, DependencyProperty.UnsetValue);
-        }
+            SetIsDragTarget(_dropTab, false);
         _dropTab = null;
     }
 
@@ -1476,6 +1576,20 @@ public partial class LaunchToolView : UserControl
     int TileInsertIndexFromPoint(Point p)
     {
         var lastBottom = 0.0;
+        if (IsListView)
+        {
+            for (var i = 0; i < _tiles.Count; i++)
+            {
+                if (Tiles.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem lbi) continue;
+                var r = new Rect(lbi.TranslatePoint(new Point(), Tiles), lbi.RenderSize);
+                var rowBottomWithGap = r.Bottom + lbi.Margin.Bottom;
+                lastBottom = Math.Max(lastBottom, r.Bottom);
+                if (p.X >= r.Left && p.X <= r.Right && p.Y >= r.Top && p.Y <= rowBottomWithGap)
+                    return p.Y <= r.Top + r.Height / 2 ? i : i + 1;
+            }
+            return p.Y > lastBottom ? _tiles.Count : -1;
+        }
+
         for (var i = 0; i < _tiles.Count; i++)
         {
             if (Tiles.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem lbi) continue;
@@ -1485,6 +1599,91 @@ public partial class LaunchToolView : UserControl
         }
         // 空白区域：低于最后一行才允许追加到末尾
         return p.Y > lastBottom ? _tiles.Count : -1;
+    }
+
+    internal int GetGridColumnCount()
+    {
+        if (IsListView || _tiles.Count <= 1) return 1;
+        Tiles.UpdateLayout();
+        if (Tiles.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem first && first.ActualWidth > 0)
+        {
+            var firstTop = first.TranslatePoint(new Point(), Tiles).Y;
+            var tol = Math.Max(4.0, first.ActualHeight * 0.4);
+            int cols = 1;
+            for (int i = 1; i < _tiles.Count; i++)
+            {
+                if (Tiles.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem item)
+                    break;
+                var top = item.TranslatePoint(new Point(), Tiles).Y;
+                if (Math.Abs(top - firstTop) <= tol)
+                    cols++;
+                else
+                    break;
+            }
+            return Math.Max(1, cols);
+        }
+        var avail = Tiles.ActualWidth > 0 ? Tiles.ActualWidth : ActualWidth;
+        return avail > 0 ? Math.Max(1, (int)(avail / 114.0)) : 1;
+    }
+
+    int ComputeArrowTargetIndex(Key key)
+    {
+        int cur = Tiles.SelectedIndex;
+        if (cur < 0 && Keyboard.FocusedElement is ListBoxItem focusedLbi)
+            cur = Tiles.ItemContainerGenerator.IndexFromContainer(focusedLbi);
+
+        if (cur < 0)
+            return key is Key.Up or Key.Left ? _tiles.Count - 1 : 0;
+
+        if (IsListView)
+        {
+            return key is Key.Down or Key.Right
+                ? Math.Min(cur + 1, _tiles.Count - 1)
+                : Math.Max(cur - 1, 0);
+        }
+
+        return key switch
+        {
+            Key.Right => Math.Min(cur + 1, _tiles.Count - 1),
+            Key.Left => Math.Max(cur - 1, 0),
+            Key.Down => ComputeGridDownIndex(cur),
+            Key.Up => ComputeGridUpIndex(cur),
+            _ => cur,
+        };
+    }
+
+    int ComputeGridDownIndex(int cur)
+    {
+        int cols = GetGridColumnCount();
+        if (cols <= 1) return Math.Min(cur + 1, _tiles.Count - 1);
+        int curRow = cur / cols;
+        int lastRow = (_tiles.Count - 1) / cols;
+        return curRow < lastRow ? Math.Min(cur + cols, _tiles.Count - 1) : cur;
+    }
+
+    int ComputeGridUpIndex(int cur)
+    {
+        int cols = GetGridColumnCount();
+        if (cols <= 1) return Math.Max(cur - 1, 0);
+        return cur - cols >= 0 ? cur - cols : cur;
+    }
+
+    void Tiles_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (ThemeDialog.IsOpen || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right)) return;
+        if (_tiles.Count == 0) return;
+
+        int next = ComputeArrowTargetIndex(e.Key);
+        Tiles.SelectedIndex = next;
+        Tiles.ScrollIntoView(_tiles[next]);
+        if (Tiles.IsKeyboardFocusWithin)
+        {
+            Tiles.UpdateLayout();
+            if (Tiles.ItemContainerGenerator.ContainerFromIndex(next) is ListBoxItem targetItem)
+                targetItem.Focus();
+        }
+        e.Handled = true;
     }
 
     void Tiles_Drop(object sender, DragEventArgs e)

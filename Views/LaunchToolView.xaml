@@ -11,43 +11,251 @@
             <Setter Property="Control.Template">
                 <Setter.Value>
                     <ControlTemplate>
-                        <Rectangle Margin="-2" RadiusX="8" RadiusY="8"
-                                   Stroke="{DynamicResource Accent}" StrokeThickness="1.8"
-                                   SnapsToDevicePixels="True" />
+                        <Border Margin="-2" CornerRadius="7" BorderThickness="2"
+                                BorderBrush="{DynamicResource FocusRing}" SnapsToDevicePixels="True"
+                                IsHitTestVisible="False">
+                            <Border CornerRadius="5" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Card}" IsHitTestVisible="False" />
+                        </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
+
         <Style x:Key="TileFocusVisual">
             <Setter Property="Control.Template">
                 <Setter.Value>
                     <ControlTemplate>
-                        <Rectangle Margin="-2" RadiusX="13" RadiusY="13"
-                                   Stroke="{DynamicResource Accent}" StrokeThickness="2"
-                                   SnapsToDevicePixels="True" />
+                        <Border Margin="-2" CornerRadius="9" BorderThickness="2"
+                                BorderBrush="{DynamicResource FocusRing}" SnapsToDevicePixels="True"
+                                IsHitTestVisible="False">
+                            <Border CornerRadius="7" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Card}" IsHitTestVisible="False" />
+                        </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
+
         <Style x:Key="LaunchChip" TargetType="Button" BasedOn="{StaticResource ChipBtn}">
             <Setter Property="Focusable" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
         </Style>
+
         <Style x:Key="LaunchGhost" TargetType="Button" BasedOn="{StaticResource GhostBtn}">
             <Setter Property="Focusable" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
         </Style>
+
         <Style x:Key="LaunchPrimary" TargetType="Button" BasedOn="{StaticResource AddBtn}">
             <Setter Property="Focusable" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
         </Style>
+
+        <!-- Win11 Fluent 主操作按钮（带左侧字体图标 + 本地化文本） -->
+        <Style x:Key="LaunchPrimaryIconBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="GlyphTb"
+                                           FontFamily="{StaticResource IconFont}"
+                                           Text="{TemplateBinding Tag}"
+                                           FontSize="11.5"
+                                           Foreground="{TemplateBinding Foreground}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,5,0" />
+                                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="{x:Null}">
+                                <Setter TargetName="GlyphTb" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPress}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentDisabledBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentDisabledFg}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Win11 Fluent 命令栏动作按钮（图标 + 精简文本） -->
+        <Style x:Key="LaunchCommandBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="GlyphTb"
+                                           FontFamily="{StaticResource IconFont}"
+                                           Text="{TemplateBinding Tag}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource Accent}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,5,0" />
+                                <ContentPresenter VerticalAlignment="Center"
+                                                  TextElement.FontWeight="Medium" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="{x:Null}">
+                                <Setter TargetName="GlyphTb" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFill}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter TargetName="GlyphTb" Property="Foreground" Value="{DynamicResource TextFaint}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 删除命令栏动作按钮（常态克制，悬停图标呈现 Danger 提示） -->
+        <Style x:Key="LaunchDeleteCommandBtn" TargetType="Button" BasedOn="{StaticResource LaunchCommandBtn}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="GlyphTb"
+                                           FontFamily="{StaticResource IconFont}"
+                                           Text="{TemplateBinding Tag}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource TextSub}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,5,0" />
+                                <ContentPresenter VerticalAlignment="Center"
+                                                  TextElement.FontWeight="Medium" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter TargetName="GlyphTb" Property="Foreground" Value="{DynamicResource Danger}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFill}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Win11 Fluent 双态视图分段切换器按钮（Uid 承载图标，Tag == "Active" 指示激活态） -->
+        <Style x:Key="LaunchViewSegmentBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="Margin" Value="1,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="5" Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock x:Name="GlyphTb"
+                                               FontFamily="{StaticResource IconFont}"
+                                               Text="{TemplateBinding Uid}"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextSub}"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,4,0" />
+                                    <ContentPresenter VerticalAlignment="Center"
+                                                      TextElement.FontWeight="Medium" />
+                                </StackPanel>
+                                <Border x:Name="ActiveBar" Width="12" Height="2" CornerRadius="1"
+                                        Background="{DynamicResource Accent}"
+                                        HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                        Margin="0,0,0,-3" Visibility="Collapsed"
+                                        IsHitTestVisible="False" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="Tag" Value="{x:Null}" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+                                <Setter TargetName="GlyphTb" Property="Foreground" Value="{DynamicResource TextMain}" />
+                            </MultiTrigger>
+                            <Trigger Property="Tag" Value="Active">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+                                <Setter TargetName="GlyphTb" Property="Foreground" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="TextElement.FontWeight" Value="SemiBold" />
+                                <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Win11 Fluent 底边高光输入框（1px 边框 + 2px 底部 Accent 聚焦指示线） -->
         <Style x:Key="LaunchInput" TargetType="TextBox">
             <Setter Property="Background" Value="{DynamicResource Surface2}" />
-            <Setter Property="Foreground" Value="{DynamicResource TextBody}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
-            <Setter Property="BorderThickness" Value="1.2" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="Padding" Value="9,6" />
+            <Setter Property="Padding" Value="10,6" />
             <Setter Property="CaretBrush" Value="{DynamicResource Accent}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -55,26 +263,46 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="7" Padding="{TemplateBinding Padding}">
-                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                                CornerRadius="6" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="2" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Padding="{TemplateBinding Padding}">
+                                    <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                                </Border>
+                                <Border x:Name="IdleLine" Grid.Row="1" Height="1" VerticalAlignment="Bottom"
+                                        Background="{DynamicResource InputBottomIdle}" Margin="2,0,2,0" />
+                                <Border x:Name="FocusBar" Grid.Row="1" Height="2"
+                                        Background="Transparent" CornerRadius="0,0,5,5" Margin="1,0,1,0" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Card}" />
+                            </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Card}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                                <Setter TargetName="IdleLine" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="FocusBar" Property="Background" Value="{DynamicResource Accent}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
+
         <Style x:Key="LaunchFieldLabel" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontSize" Value="11.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
-            <Setter Property="Margin" Value="1,0,8,0" />
+            <Setter Property="Margin" Value="1,0,10,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="MinWidth" Value="48" />
+            <Setter Property="MinWidth" Value="52" />
         </Style>
+
         <Style TargetType="Separator">
             <Setter Property="Template">
                 <Setter.Value>
@@ -84,7 +312,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 分类页签 -->
+
         <!-- 页签栏专用：带横向滚动条的 ScrollViewer（App.xaml 全局隐式模板只含纵向滚动条，页签溢出后将不可达） -->
         <Style x:Key="CatScrollerStyle" TargetType="ScrollViewer">
             <Setter Property="Template">
@@ -97,7 +325,7 @@
                             </Grid.RowDefinitions>
                             <ScrollContentPresenter Grid.Row="0" CanContentScroll="{TemplateBinding CanContentScroll}" />
                             <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Orientation="Horizontal"
-                                       Height="6" Margin="0,4,0,0" Background="Transparent"
+                                       Height="5" Margin="0,4,0,0" Background="Transparent"
                                        Value="{TemplateBinding HorizontalOffset}"
                                        Maximum="{TemplateBinding ScrollableWidth}"
                                        ViewportSize="{TemplateBinding ViewportWidth}"
@@ -117,7 +345,7 @@
                                                         <Thumb.Template>
                                                             <ControlTemplate TargetType="Thumb">
                                                                 <Border x:Name="Thumb" Background="{DynamicResource ScrollThumb}"
-                                                                        CornerRadius="3" Margin="2,1" Opacity="0.55" />
+                                                                        CornerRadius="2.5" Margin="2,1" Opacity="0.55" />
                                                                 <ControlTemplate.Triggers>
                                                                     <Trigger Property="IsMouseOver" Value="True">
                                                                         <Setter TargetName="Thumb" Property="Opacity" Value="0.95" />
@@ -137,6 +365,8 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- Win11 Fluent 分类胶囊/底部指示条页签 -->
         <Style x:Key="CatTab" TargetType="ListBoxItem">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
@@ -146,24 +376,210 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent"
-                                BorderThickness="1.4" CornerRadius="9"
+                                BorderThickness="1" CornerRadius="7"
                                 Padding="12,5" Margin="0,0,6,0" SnapsToDevicePixels="True">
-                            <Border x:Name="DropHint" Background="Transparent" CornerRadius="7">
+                            <Grid>
                                 <TextBlock x:Name="Txt" Text="{Binding Name}" FontSize="12.5"
-                                           Foreground="{DynamicResource TextBody}"
-                                           FontWeight="Medium" />
-                            </Border>
+                                           Foreground="{DynamicResource TextSub}"
+                                           FontWeight="Medium"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border x:Name="ActiveBar" Width="16" Height="2.5" CornerRadius="1.25"
+                                        Background="{DynamicResource Accent}"
+                                        HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                        Margin="0,0,0,-4" Visibility="Collapsed"
+                                        IsHitTestVisible="False" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
-                                <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                                <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextMain}" />
+                                <Setter TargetName="Txt" Property="FontWeight" Value="SemiBold" />
+                                <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="views:LaunchToolView.IsDragTarget" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFill}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 双视图面板模板 -->
+        <ItemsPanelTemplate x:Key="GridItemsPanel">
+            <WrapPanel />
+        </ItemsPanelTemplate>
+
+        <ItemsPanelTemplate x:Key="ListItemsPanel">
+            <StackPanel Orientation="Vertical" />
+        </ItemsPanelTemplate>
+
+        <!-- 网格磁贴视图（106x100 Win11 Fluent 微描边卡片 + Alt+1..9 键帽微角标） -->
+        <Style x:Key="GridTileItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource TileFocusVisual}" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="ToolTip" Value="{Binding CountTip}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Tile" Width="106" Height="100"
+                                Background="{DynamicResource Card}" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="{DynamicResource CardBorderBrush}"
+                                Cursor="Hand" SnapsToDevicePixels="True">
+                            <Grid>
+                                <StackPanel VerticalAlignment="Center" Margin="0,8,0,0">
+                                    <Border x:Name="TileIconFrame" Width="36" Height="36" CornerRadius="8"
+                                            HorizontalAlignment="Center"
+                                            Background="{Binding TileIconBackingBrush, RelativeSource={RelativeSource AncestorType=views:LaunchToolView}}">
+                                        <Grid>
+                                            <TextBlock x:Name="TilePlaceholder" Text="&#xE7B8;"
+                                                       FontFamily="{DynamicResource IconFont}" FontSize="19"
+                                                       Foreground="{DynamicResource TextFaint}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Visibility="Collapsed" />
+                                            <Image x:Name="TileIcon" Source="{Binding Icon}" Width="28" Height="28"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="TileTitleText" Text="{Binding Name}" FontSize="12"
+                                               FontWeight="Medium" Foreground="{DynamicResource TextMain}"
+                                               HorizontalAlignment="Center" Margin="6,6,6,0"
+                                               TextWrapping="Wrap" TextAlignment="Center"
+                                               MaxHeight="32" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Border x:Name="HotkeyBadge"
+                                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                                        Margin="0,4,4,0" Padding="4,0.5" CornerRadius="4"
+                                        Background="{DynamicResource Pill}"
+                                        BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                        Visibility="Collapsed" IsHitTestVisible="False">
+                                    <TextBlock x:Name="HotkeyBadgeText" Text="{Binding ShortcutBadge}"
+                                               FontFamily="Consolas, Segoe UI" FontSize="9.5"
+                                               Foreground="{DynamicResource TextFaint}"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                                <Setter TargetName="TilePlaceholder" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="TileIconFrame" Property="Background" Value="Transparent" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding HasShortcutBadge}" Value="True">
+                                <Setter TargetName="HotkeyBadge" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SubtleFill}" />
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 紧凑列表视图（44px 高全宽圆角行 + 26x26 图标 + 主标题/目标路径摘要 + 右侧 Alt+1..9 键帽微角标） -->
+        <Style x:Key="ListTileItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource TileFocusVisual}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="0,0,0,5" />
+            <Setter Property="ToolTip" Value="{Binding CountTip}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Tile" Height="44"
+                                Background="{DynamicResource Card}" CornerRadius="7"
+                                BorderThickness="1" BorderBrush="{DynamicResource CardBorderBrush}"
+                                Padding="12,6" Cursor="Hand" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="TileIconFrame" Grid.Column="0" Width="26" Height="26" CornerRadius="6"
+                                        VerticalAlignment="Center"
+                                        Background="{Binding TileIconBackingBrush, RelativeSource={RelativeSource AncestorType=views:LaunchToolView}}">
+                                    <Grid>
+                                        <TextBlock x:Name="TilePlaceholder" Text="&#xE7B8;"
+                                                   FontFamily="{DynamicResource IconFont}" FontSize="14"
+                                                   Foreground="{DynamicResource TextFaint}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   Visibility="Collapsed" />
+                                        <Image x:Name="TileIcon" Source="{Binding Icon}" Width="20" Height="20"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Grid>
+                                </Border>
+                                <Grid Grid.Column="1" Margin="10,0,10,0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TileTitleText" Grid.Column="0" Text="{Binding Name}"
+                                               FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextMain}"
+                                               MaxWidth="210" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock x:Name="TileTargetText" Grid.Column="1" Text="{Binding TargetSummary}"
+                                               FontSize="11.5" Foreground="{DynamicResource TextSub}"
+                                               Margin="10,0,0,0" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                                <Border x:Name="HotkeyBadge" Grid.Column="2"
+                                        VerticalAlignment="Center" Padding="6,1.5" CornerRadius="4"
+                                        Background="{DynamicResource Pill}"
+                                        BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                        Visibility="Collapsed" IsHitTestVisible="False">
+                                    <TextBlock x:Name="HotkeyBadgeText" Text="{Binding ShortcutBadge}"
+                                               FontFamily="Consolas, Segoe UI" FontSize="10"
+                                               Foreground="{DynamicResource TextFaint}"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                                <Setter TargetName="TilePlaceholder" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="TileIconFrame" Property="Background" Value="Transparent" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding HasShortcutBadge}" Value="True">
+                                <Setter TargetName="HotkeyBadge" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SubtleFill}" />
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -182,113 +598,168 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 工具栏 -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-            <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                <Button x:Name="AddBtn" Style="{StaticResource LaunchChip}"
-                        Content="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
-                        AutomationProperties.Name="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
-                        Click="AddBtn_Click" Margin="0,0,10,0" />
-                <Button x:Name="SortBtn" Style="{StaticResource LaunchChip}"
-                        ToolTip="{Binding [LaunchSortTip], Source={x:Static svc:Loc.Instance}}"
-                        Margin="0,0,10,0" Click="SortBtn_Click" />
-                <Button x:Name="EditBtn" Style="{StaticResource LaunchGhost}"
-                        Content="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
-                        AutomationProperties.Name="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
-                        Click="EditBtn_Click" VerticalAlignment="Center" />
-                <Button x:Name="DeleteBtn" Style="{StaticResource LaunchGhost}"
-                        Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
-                        AutomationProperties.Name="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
-                        Click="DeleteBtn_Click" VerticalAlignment="Center" />
-            </StackPanel>
-            <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
-                       FontSize="11" Foreground="{DynamicResource TextFaint}"
-                       Text="{Binding [LaunchDragHint], Source={x:Static svc:Loc.Instance}}"
-                       TextTrimming="CharacterEllipsis" />
-        </DockPanel>
+        <!-- Row 0: 搜索主导顶栏（跨分类模糊 / 拼音首字母搜索，聚焦底部 2px Accent 高光条） -->
+        <Border x:Name="SearchBarBorder" Grid.Row="0" CornerRadius="8"
+                Background="{DynamicResource Card}"
+                BorderBrush="{DynamicResource CardBorderBrush}"
+                BorderThickness="1" Margin="0,0,0,8">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="2" />
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0" Margin="11,6,8,5">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="SearchIconTb" Grid.Column="0" Text="&#xE721;"
+                               FontFamily="{DynamicResource IconFont}" FontSize="13.5"
+                               VerticalAlignment="Center" Margin="0,0,9,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchBarBorder}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                        <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0"
+                                 Foreground="{DynamicResource TextMain}" FontSize="13" Padding="0,2"
+                                 CaretBrush="{DynamicResource Accent}" VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="{Binding [Launcher.SearchName], Source={x:Static svc:Loc.Instance}}"
+                                 TextChanged="SearchBox_TextChanged"
+                                 PreviewKeyDown="SearchBox_PreviewKeyDown" />
+                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center"
+                                   FontSize="12.5" Foreground="{DynamicResource TextFaint}"
+                                   Text="{Binding [Launcher.SearchPlaceholder], Source={x:Static svc:Loc.Instance}}"
+                                   TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <Border Grid.Column="2" CornerRadius="4" Padding="7,2" Margin="8,0,2,0"
+                            Background="{DynamicResource SubtleFill}" VerticalAlignment="Center"
+                            Visibility="{Binding Visibility, ElementName=SearchScopeTb}">
+                        <TextBlock x:Name="SearchScopeTb" Visibility="Collapsed"
+                                   FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <Button x:Name="SearchClearBtn" Grid.Column="3" Click="SearchClearBtn_Click"
+                            FontFamily="{DynamicResource IconFont}" Content="&#xE711;" FontSize="10"
+                            Padding="6,4" Margin="4,0,0,0" Cursor="Hand"
+                            ToolTip="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource LaunchGhost}">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </Grid>
+                <Border x:Name="SearchFocusBar" Grid.Row="1" Height="2"
+                        CornerRadius="0,0,7,7" Margin="1,0,1,0">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchBarBorder}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Accent}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                </Border>
+            </Grid>
+        </Border>
 
-        <!-- 数据损坏只读保护横幅 -->
-        <Border x:Name="CorruptBanner" Grid.Row="1" Visibility="Collapsed"
-                Background="{DynamicResource DangerBg}" CornerRadius="8"
-                Padding="10,6" Margin="0,0,0,8"
+        <!-- Row 1: Win11 Fluent 命令栏与 [网格 | 列表] 双视图分段切换器 -->
+        <Border x:Name="CommandBarBorder" Grid.Row="1"
+                Background="{DynamicResource Card}"
+                BorderBrush="{DynamicResource CardBorderBrush}"
+                BorderThickness="1" CornerRadius="8"
+                Padding="6,4" Margin="0,0,0,8">
+            <DockPanel LastChildFill="True">
+                <Border DockPanel.Dock="Right"
+                        Background="{DynamicResource Pill}"
+                        CornerRadius="6" Padding="2"
+                        Margin="6,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="ViewGridBtn" Style="{StaticResource LaunchViewSegmentBtn}"
+                                Uid="&#xF0E2;" Tag="Active"
+                                Content="{Binding [Launcher.ViewGrid], Source={x:Static svc:Loc.Instance}}"
+                                ToolTip="{Binding [Launcher.ViewGridTip], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Launcher.ViewGridTip], Source={x:Static svc:Loc.Instance}}"
+                                Click="ViewGridBtn_Click" />
+                        <Button x:Name="ViewListBtn" Style="{StaticResource LaunchViewSegmentBtn}"
+                                Uid="&#xE8FD;"
+                                Content="{Binding [Launcher.ViewList], Source={x:Static svc:Loc.Instance}}"
+                                ToolTip="{Binding [Launcher.ViewListTip], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Launcher.ViewListTip], Source={x:Static svc:Loc.Instance}}"
+                                Click="ViewListBtn_Click" />
+                    </StackPanel>
+                </Border>
+
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="AddBtn" Style="{StaticResource LaunchPrimaryIconBtn}"
+                            Tag="&#xE710;"
+                            Content="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
+                            Click="AddBtn_Click" Margin="0,0,6,0" />
+                    <Button x:Name="SortBtn" Style="{StaticResource LaunchCommandBtn}"
+                            Tag="&#xE8CB;"
+                            ToolTip="{Binding [LaunchSortTip], Source={x:Static svc:Loc.Instance}}"
+                            Click="SortBtn_Click" />
+                    <Border Width="1" Height="16" Background="{DynamicResource Line}"
+                            Margin="4,0" VerticalAlignment="Center" />
+                    <Button x:Name="EditBtn" Style="{StaticResource LaunchCommandBtn}"
+                            Tag="&#xE70F;"
+                            Content="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
+                            Click="EditBtn_Click" />
+                    <Button x:Name="DeleteBtn" Style="{StaticResource LaunchDeleteCommandBtn}"
+                            Tag="&#xE74D;"
+                            Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Delete], Source={x:Static svc:Loc.Instance}}"
+                            Click="DeleteBtn_Click" />
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Row 2: 数据损坏只读保护横幅 -->
+        <Border x:Name="CorruptBanner" Grid.Row="2" Visibility="Collapsed"
+                Background="{DynamicResource DangerBg}"
+                BorderBrush="{DynamicResource Danger}" BorderThickness="1"
+                CornerRadius="8" Padding="10,6" Margin="0,0,0,8"
                 AutomationProperties.Name="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}">
             <TextBlock x:Name="CorruptBannerText" FontSize="11.5" Foreground="{DynamicResource Danger}"
                        Text="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}"
                        TextWrapping="Wrap" />
         </Border>
 
-        <!-- 跨分类模糊/拼音搜索栏 -->
-        <Border Grid.Row="2" CornerRadius="10" Background="{DynamicResource Surface2}"
-                BorderThickness="1.2" Padding="10,5" Margin="0,0,0,8">
-            <Border.Style>
-                <Style TargetType="Border">
-                    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
-                    <Style.Triggers>
-                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                            <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
-                        </Trigger>
-                    </Style.Triggers>
-                </Style>
-            </Border.Style>
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="{DynamicResource IconFont}"
-                           FontSize="12.5" Foreground="{DynamicResource TextFaint}"
-                           VerticalAlignment="Center" Margin="0,0,8,0" />
-                <Grid Grid.Column="1" VerticalAlignment="Center">
-                    <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0"
-                             Foreground="{DynamicResource TextBody}" FontSize="12.5" Padding="0,2"
-                             CaretBrush="{DynamicResource Accent}" VerticalContentAlignment="Center"
-                             AutomationProperties.Name="{Binding [Launcher.SearchName], Source={x:Static svc:Loc.Instance}}"
-                             TextChanged="SearchBox_TextChanged"
-                             PreviewKeyDown="SearchBox_PreviewKeyDown" />
-                    <TextBlock IsHitTestVisible="False" VerticalAlignment="Center"
-                               FontSize="12" Foreground="{DynamicResource TextFaint}"
-                               Text="{Binding [Launcher.SearchPlaceholder], Source={x:Static svc:Loc.Instance}}"
-                               TextTrimming="CharacterEllipsis">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                </Grid>
-                <TextBlock x:Name="SearchScopeTb" Grid.Column="2" Visibility="Collapsed"
-                           FontSize="11" Foreground="{DynamicResource Accent}"
-                           VerticalAlignment="Center" Margin="8,0,4,0" />
-                <Button x:Name="SearchClearBtn" Grid.Column="3" Click="SearchClearBtn_Click"
-                        FontFamily="{DynamicResource IconFont}" Content="&#xE711;" FontSize="10"
-                        Padding="6,3" Margin="2,0,0,0" Cursor="Hand"
-                        ToolTip="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}"
-                        AutomationProperties.Name="{Binding [Launcher.ClearSearch], Source={x:Static svc:Loc.Instance}}">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource LaunchGhost}">
-                            <Setter Property="Visibility" Value="Visible" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
-            </Grid>
-        </Border>
-
-        <!-- 分类页签栏 -->
+        <!-- Row 3: Fluent 分类页签栏 -->
         <DockPanel Grid.Row="3" Margin="0,0,0,10">
             <Button x:Name="AddCatBtn" DockPanel.Dock="Right" Style="{StaticResource LaunchChip}"
-                    VerticalAlignment="Center" Padding="8,5" Margin="2,0,0,0"
+                    VerticalAlignment="Center" Padding="8,5" Margin="4,0,0,0"
                     ToolTip="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
                     AutomationProperties.Name="{Binding [LaunchNewCat], Source={x:Static svc:Loc.Instance}}"
                     FontFamily="{DynamicResource IconFont}" Content="&#xE710;" Click="AddCatBtn_Click" />
@@ -328,12 +799,13 @@
             </ScrollViewer>
         </DockPanel>
 
-        <!-- 编辑面板 -->
+        <!-- Row 4: Win11 Fluent 编辑面板 -->
         <Border x:Name="EditPanel" Grid.Row="4" Visibility="Collapsed"
-                Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}"
-                BorderThickness="1.4" CornerRadius="12" Padding="12,10" Margin="0,0,0,10">
+                Background="{DynamicResource Card}"
+                BorderBrush="{DynamicResource CardBorderBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
             <StackPanel>
-                <Grid Margin="0,0,0,7">
+                <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -344,7 +816,7 @@
                              AutomationProperties.Name="{Binding [LaunchName], Source={x:Static svc:Loc.Instance}}"
                              KeyDown="EditField_KeyDown" />
                 </Grid>
-                <Grid Margin="0,0,0,7">
+                <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -357,7 +829,7 @@
                         <TextBox x:Name="PathBox" Style="{StaticResource LaunchInput}"
                                  AutomationProperties.Name="{Binding [Launcher.TargetLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
-                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
+                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="10,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
                                    Text="{Binding [Launcher.TargetPlaceholder], Source={x:Static svc:Loc.Instance}}"
                                    TextTrimming="CharacterEllipsis">
@@ -378,11 +850,13 @@
                             AutomationProperties.Name="{Binding [LaunchPickApp], Source={x:Static svc:Loc.Instance}}"
                             Click="BrowseAppBtn_Click" />
                     <Button x:Name="BrowseFolderBtn" Grid.Column="3" Style="{StaticResource LaunchChip}"
-                            Margin="6,0,0,0" Content="📁" Click="BrowseFolderBtn_Click"
+                            Margin="6,0,0,0" Padding="9,6"
+                            FontFamily="{StaticResource IconFont}" Content="&#xE8B7;"
+                            Click="BrowseFolderBtn_Click"
                             ToolTip="{Binding [Launcher.PickFolder], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [Launcher.PickFolder], Source={x:Static svc:Loc.Instance}}" />
                 </Grid>
-                <Grid Margin="0,0,0,7">
+                <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -393,7 +867,7 @@
                         <TextBox x:Name="ArgsBox" Style="{StaticResource LaunchInput}"
                                  AutomationProperties.Name="{Binding [Launcher.ArgsLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
-                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
+                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="10,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
                                    Text="{Binding [Launcher.ArgsPlaceholder], Source={x:Static svc:Loc.Instance}}"
                                    TextTrimming="CharacterEllipsis">
@@ -410,7 +884,7 @@
                         </TextBlock>
                     </Grid>
                 </Grid>
-                <Grid Margin="0,0,0,9">
+                <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -422,7 +896,7 @@
                         <TextBox x:Name="WorkDirBox" Style="{StaticResource LaunchInput}"
                                  AutomationProperties.Name="{Binding [Launcher.WorkDirLabel], Source={x:Static svc:Loc.Instance}}"
                                  KeyDown="EditField_KeyDown" />
-                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0"
+                        <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" Margin="10,0"
                                    FontSize="11.5" Foreground="{DynamicResource TextFaint}"
                                    Text="{Binding [Launcher.WorkDirPlaceholder], Source={x:Static svc:Loc.Instance}}"
                                    TextTrimming="CharacterEllipsis">
@@ -439,7 +913,9 @@
                         </TextBlock>
                     </Grid>
                     <Button x:Name="BrowseWorkDirBtn" Grid.Column="2" Style="{StaticResource LaunchChip}"
-                            Margin="8,0,0,0" Content="📁" Click="BrowseWorkDirBtn_Click"
+                            Margin="8,0,0,0" Padding="9,6"
+                            FontFamily="{StaticResource IconFont}" Content="&#xE8B7;"
+                            Click="BrowseWorkDirBtn_Click"
                             ToolTip="{Binding [Launcher.PickWorkDir], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [Launcher.PickWorkDir], Source={x:Static svc:Loc.Instance}}" />
                 </Grid>
@@ -454,6 +930,7 @@
                     <TextBlock Grid.Column="0" Style="{StaticResource LaunchFieldLabel}"
                                Text="{Binding [LaunchIconLabel], Source={x:Static svc:Loc.Instance}}" />
                     <Border x:Name="IconPreviewFrame" Grid.Column="1" Width="36" Height="36" CornerRadius="8" Margin="2,0,0,0"
+                            BorderBrush="{DynamicResource Line}" BorderThickness="1"
                             VerticalAlignment="Center">
                         <Border.Style>
                             <Style TargetType="Border">
@@ -470,7 +947,7 @@
                             </Style>
                         </Border.Style>
                         <Grid>
-                            <Image x:Name="IconPreview" Width="28" Height="28" Visibility="Collapsed"
+                            <Image x:Name="IconPreview" Width="26" Height="26" Visibility="Collapsed"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <TextBlock x:Name="IconPlaceholder" Text="&#xE7B8;" FontFamily="{StaticResource IconFont}"
                                        FontSize="14" Foreground="{DynamicResource TextFaint}"
@@ -500,13 +977,18 @@
             </StackPanel>
         </Border>
 
-        <!-- 磁贴区 -->
+        <!-- Row 5: 磁贴网格 / 紧凑列表视图区 -->
         <Grid Grid.Row="5">
-            <ScrollViewer x:Name="TileScroller" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer x:Name="TileScroller"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
                 <ListBox x:Name="Tiles" Background="Transparent" BorderThickness="0"
                          IsTextSearchEnabled="False"
                          AutomationProperties.Name="{Binding [Launcher.TilesName], Source={x:Static svc:Loc.Instance}}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ItemsPanel="{StaticResource GridItemsPanel}"
+                         ItemContainerStyle="{StaticResource GridTileItemStyle}"
+                         PreviewKeyDown="Tiles_PreviewKeyDown"
                          KeyDown="Tiles_KeyDown"
                          SelectionChanged="Tiles_SelectionChanged"
                          ContextMenuOpening="Tiles_ContextMenuOpening"
@@ -541,85 +1023,23 @@
                                       Click="TileDelete_Click" />
                         </ContextMenu>
                     </ListBox.ContextMenu>
-                    <ListBox.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel />
-                        </ItemsPanelTemplate>
-                    </ListBox.ItemsPanel>
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="Focusable" Value="True" />
-                            <Setter Property="FocusVisualStyle" Value="{StaticResource TileFocusVisual}" />
-                            <Setter Property="Margin" Value="0,0,10,10" />
-                            <Setter Property="ToolTip" Value="{Binding CountTip}" />
-                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ListBoxItem">
-                                        <Border x:Name="Tile" Width="104" Height="96"
-                                                Background="{DynamicResource Card}" CornerRadius="12"
-                                                BorderThickness="1.4" BorderBrush="{DynamicResource Line}"
-                                                Cursor="Hand" SnapsToDevicePixels="True">
-                                            <StackPanel VerticalAlignment="Center">
-                                                <Border x:Name="TileIconFrame" Width="40" Height="40" CornerRadius="10"
-                                                        HorizontalAlignment="Center"
-                                                        Background="{Binding TileIconBackingBrush, RelativeSource={RelativeSource AncestorType=views:LaunchToolView}}">
-                                                    <Grid>
-                                                        <TextBlock x:Name="TilePlaceholder" Text="&#xE7B8;"
-                                                                   FontFamily="{DynamicResource IconFont}" FontSize="20"
-                                                                   Foreground="{DynamicResource TextFaint}"
-                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                                   Visibility="Collapsed" />
-                                                        <Image x:Name="TileIcon" Source="{Binding Icon}" Width="32" Height="32"
-                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                               RenderOptions.BitmapScalingMode="HighQuality" />
-                                                    </Grid>
-                                                </Border>
-                                                <TextBlock Text="{Binding Name}" FontSize="11.5"
-                                                           Foreground="{DynamicResource TextBody}"
-                                                           HorizontalAlignment="Center" Margin="6,5,6,0"
-                                                           TextWrapping="Wrap" TextAlignment="Center"
-                                                           MaxHeight="32" TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
-                                                <Setter TargetName="TilePlaceholder" Property="Visibility" Value="Visible" />
-                                                <Setter TargetName="TileIconFrame" Property="Background" Value="Transparent" />
-                                            </DataTrigger>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                            </Trigger>
-                                            <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource ChipBg}" />
-                                            </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                                <Setter TargetName="Tile" Property="BorderThickness" Value="2" />
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
                 </ListBox>
             </ScrollViewer>
 
             <StackPanel x:Name="EmptyState" Visibility="Collapsed"
-                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Border Width="72" Height="72" CornerRadius="36"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        IsHitTestVisible="False">
+                <Border Width="68" Height="68" CornerRadius="16"
                         Background="{DynamicResource Card}"
-                        BorderBrush="{DynamicResource Line}" BorderThickness="1.2">
-                    <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE71D;" FontSize="30"
+                        BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1">
+                    <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE71D;" FontSize="28"
                                Foreground="{DynamicResource Accent}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <TextBlock x:Name="EmptyStateText"
                            Text="{Binding [LaunchEmpty], Source={x:Static svc:Loc.Instance}}"
                            FontSize="12.5" Foreground="{DynamicResource TextSub}"
-                           TextAlignment="Center" Margin="0,16,0,0" TextWrapping="Wrap" />
+                           TextAlignment="Center" Margin="0,14,0,0" TextWrapping="Wrap" />
             </StackPanel>
         </Grid>
     </Grid>
