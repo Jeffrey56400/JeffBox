@@ -20,6 +20,7 @@ public partial class MainWindow
 
     TrayIcon? _tray;
     MenuItem? _trayToggleItem;
+    MenuItem? _trayHwMonitorItem;
     MenuItem? _hotkeyRoot;
     DependencyPropertyDescriptor? _titleDesc;
     DispatcherTimer? _trayClickTimer;
@@ -148,6 +149,14 @@ public partial class MainWindow
         var tabLaunch = new MenuItem { Header = Loc.Get("NavLaunch") };
         tabLaunch.Click += (_, _) => { CloseOverlaysBeforeToolSwitch(); SwitchTool(ToolTab.Launch); ShowFromTray(); };
 
+        _trayHwMonitorItem = new MenuItem
+        {
+            Header = Loc.Get("Shell.TrayHwMonitor"),
+            IsCheckable = true,
+            IsChecked = _settings.HwMonitorEnabled,
+        };
+        _trayHwMonitorItem.Click += (_, _) => ToggleHwMonitor();
+
         var settingsItem = new MenuItem { Header = Loc.Get("SettingsTip") };
         settingsItem.Click += (_, _) => { ShowFromTray(); ShowSettings(); };
 
@@ -198,6 +207,8 @@ public partial class MainWindow
             tabTodo.IsChecked = _tab == ToolTab.Todo;
             tabMd.IsChecked = _tab == ToolTab.Md;
             tabLaunch.IsChecked = _tab == ToolTab.Launch;
+            if (_trayHwMonitorItem != null)
+                _trayHwMonitorItem.IsChecked = _settings.HwMonitorEnabled;
         };
         menu.Items.Add(open);
         menu.Items.Add(new Separator());
@@ -205,6 +216,7 @@ public partial class MainWindow
         menu.Items.Add(tabMd);
         menu.Items.Add(tabLaunch);
         menu.Items.Add(new Separator());
+        menu.Items.Add(_trayHwMonitorItem);
         menu.Items.Add(settingsItem);
         menu.Items.Add(_trayToggleItem);
         menu.Items.Add(_hotkeyRoot);

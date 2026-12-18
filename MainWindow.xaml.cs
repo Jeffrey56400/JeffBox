@@ -159,6 +159,7 @@ public partial class MainWindow : Window
         }
         InitHotkeyBoxes();
         ApplyAllHotkeys();
+        InitHwMonitor();
         UpdateCloseTooltip();
         UpdatePinButtonState();
 
@@ -265,6 +266,10 @@ public partial class MainWindow : Window
         SyncCloseBehavior();
         SyncLaunchHide();
         SyncMdAssoc();
+        RefreshHwMonitorScreenList();
+        SyncHwMonitorSettingsUi();
+        SyncHwMonitorTrayCheck();
+        SyncHwMonitorFromSettings();
         if (!_settings.FirstRunGuideShown)
             ShowFirstRunGuide();
     }
@@ -383,6 +388,7 @@ public partial class MainWindow : Window
             _settings.Save();
         }
         StopTodoTimers();
+        ShutdownHwMonitor();
         DisposeTray();
         UnregisterAllHotkeys();
         base.OnClosed(e);
@@ -915,6 +921,8 @@ public partial class MainWindow : Window
         if (IsVisible && WindowState != WindowState.Minimized && !IsCurrentWindowVisibleOnAnyMonitor())
             ApplyOpenPositionCore("screen");
         FixMaximizedMargin();
+        RefreshHwMonitorScreenList();
+        RepositionHwMonitor();
     }
 
     /// <summary>
