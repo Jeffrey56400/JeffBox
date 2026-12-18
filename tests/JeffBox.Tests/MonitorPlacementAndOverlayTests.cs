@@ -1,12 +1,16 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using TodoApp;
 using TodoApp.Services;
 using TodoApp.Views;
 using Color = System.Windows.Media.Color;
+using Cursors = System.Windows.Input.Cursors;
+using Rectangle = System.Windows.Shapes.Rectangle;
 
 namespace JeffBox.Tests;
 
@@ -438,6 +442,541 @@ public class MonitorPlacementAndOverlayTests
                 Assert.Equal((byte)Math.Round(0.85 * 255.0), ((SolidColorBrush)surfaceBorder.Background).Color.A);
                 Assert.Null(contentHost.Effect);
                 Assert.IsType<DropShadowEffect>(surfaceBorder.Effect);
+            }
+            finally
+            {
+                Theme.Apply(prevTheme);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void ComputeCustomOffsetFromWindowRect_MultiMonitorMixedDpi_RoundTripsAndSelectsCorrectMonitor()
+    {
+        var monitors = CreateDualMonitorSetup();
+
+        // 1. Center inside primary monitor (125% DPI)
+        var winOnPrimary = new PixelRect(320, 210, 480, 48);
+        var (pTarget, pOx, pOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, winOnPrimary);
+        Assert.Equal(@"\\.\DISPLAY1", pTarget.DeviceName);
+        Assert.Equal(320, pOx);
+        Assert.Equal(210, pOy);
+        var roundPrimary = MonitorPlacement.ComputePlacement(
+            monitors, pTarget.DeviceName, HwMonitorAnchor.Custom, pOx, pOy, winOnPrimary.Width, winOnPrimary.Height);
+        Assert.Equal(winOnPrimary.Left, roundPrimary.X);
+        Assert.Equal(winOnPrimary.Top, roundPrimary.Y);
+
+        // 2. Center inside secondary negative-coordinate monitor (150% DPI, WorkArea: -2560, 100, 2560, 1400)
+        var winOnSecondary = new PixelRect(-2100, 420, 600, 56);
+        var (sTarget, sOx, sOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, winOnSecondary);
+        Assert.Equal(@"\\.\DISPLAY2", sTarget.DeviceName);
+        Assert.Equal(460, sOx); // -2100 - (-2560)
+        Assert.Equal(320, sOy); // 420 - 100
+        var roundSecondary = MonitorPlacement.ComputePlacement(
+            monitors, sTarget.DeviceName, HwMonitorAnchor.Custom, sOx, sOy, winOnSecondary.Width, winOnSecondary.Height);
+        Assert.Equal(winOnSecondary.Left, roundSecondary.X);
+        Assert.Equal(winOnSecondary.Top, roundSecondary.Y);
+
+        // 3. Center on secondary taskbar (outside WorkArea y=1500..1540, inside Bounds) -> selects DISPLAY2 & clamps Y inside WorkArea
+        var onTaskbar = new PixelRect(-1200, 1495, 400, 40);
+        var (tbTarget, tbOx, tbOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, onTaskbar);
+        Assert.Equal(@"\\.\DISPLAY2", tbTarget.DeviceName);
+        Assert.Equal(1360, tbOx);
+        Assert.Equal(1400 - 40, tbOy); // clamped inside WorkArea height
+    }
+
+    [Fact]
+    public void ComputeCustomOffsetFromWindowRect_OutOfBoundsIntersectionNearestAndExtremeClamping()
+    {
+        var monitors = CreateDualMonitorSetup();
+
+        // 1. Center outside all monitors (0, 1500), overlaps DISPLAY2 by 200x40 and DISPLAY1 by 0 -> picks DISPLAY2 & clamps
+        var partialOverlap = new PixelRect(-200, 1480, 400, 40);
+        var (ovTarget, ovOx, ovOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, partialOverlap);
+        Assert.Equal(@"\\.\DISPLAY2", ovTarget.DeviceName);
+        Assert.Equal(2560 - 400, ovOx);
+        Assert.Equal(1400 - 40, ovOy);
+
+        // 2. Completely outside to the far left of DISPLAY2 -> picks nearest (DISPLAY2) & clamps to (0, 0)
+        var farLeft = new PixelRect(-4500, -300, 400, 40);
+        var (flTarget, flOx, flOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, farLeft);
+        Assert.Equal(@"\\.\DISPLAY2", flTarget.DeviceName);
+        Assert.Equal(0, flOx);
+        Assert.Equal(0, flOy);
+
+        // 3. Completely outside to the far right of DISPLAY1 -> picks nearest (DISPLAY1) & clamps to (maxOx, maxOy)
+        var farRight = new PixelRect(5000, 3000, 400, 40);
+        var (frTarget, frOx, frOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(monitors, farRight);
+        Assert.Equal(@"\\.\DISPLAY1", frTarget.DeviceName);
+        Assert.Equal(1920 - 400, frOx);
+        Assert.Equal(1040 - 40, frOy);
+
+        // 4. Ultrawide > 4000px monitor clamps OffsetX to [-4000, 4000]
+        var ultrawide = new[]
+        {
+            new MonitorDisplayInfo(@"\\.\DISPLAY1", 1, true, new PixelRect(0, 0, 5120, 1440), new PixelRect(0, 0, 5120, 1440), 96, 96),
+        };
+        var (uwTarget, uwOx, uwOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(ultrawide, new PixelRect(4600, 100, 400, 40));
+        Assert.Equal(@"\\.\DISPLAY1", uwTarget.DeviceName);
+        Assert.Equal(4000, uwOx);
+        Assert.Equal(100, uwOy);
+
+        // 5. Tiny monitor smaller than overlay -> clamps cleanly to (0, 0)
+        var tiny = new[]
+        {
+            new MonitorDisplayInfo(@"\\.\DISPLAY1", 1, true, new PixelRect(10, 20, 120, 20), new PixelRect(10, 20, 120, 20), 96, 96),
+        };
+        var (tinyTarget, tinyOx, tinyOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(tiny, new PixelRect(50, 50, 400, 80));
+        Assert.Equal(@"\\.\DISPLAY1", tinyTarget.DeviceName);
+        Assert.Equal(0, tinyOx);
+        Assert.Equal(0, tinyOy);
+
+        // 6. Empty monitor list -> safe fallback without throwing
+        var (emptyTarget, emptyOx, emptyOy) = MonitorPlacement.ComputeCustomOffsetFromWindowRect(Array.Empty<MonitorDisplayInfo>(), new PixelRect(100, 100, 300, 40));
+        Assert.Equal(string.Empty, emptyTarget.DeviceName);
+        Assert.Equal(0, emptyOx);
+        Assert.Equal(0, emptyOy);
+    }
+
+    [Theory]
+    [InlineData(null, "--")]
+    [InlineData(double.NaN, "--")]
+    [InlineData(double.PositiveInfinity, "--")]
+    [InlineData(double.NegativeInfinity, "--")]
+    [InlineData(-42.0, "0B")]
+    [InlineData(0.0, "0B")]
+    [InlineData(1.0, "1B")]
+    [InlineData(512.0, "512B")]
+    [InlineData(1023.4, "1023B")]
+    [InlineData(1023.6, "1K")]
+    [InlineData(1024.0, "1K")]
+    [InlineData(1536.0, "1.5K")]
+    [InlineData(9.9 * 1024.0, "9.9K")]
+    [InlineData(10.0 * 1024.0, "10K")]
+    [InlineData(850.0 * 1024.0, "850K")]
+    [InlineData(1023.6 * 1024.0, "1.0M")]
+    [InlineData(1024.0 * 1024.0, "1.0M")]
+    [InlineData(12.4 * 1024.0 * 1024.0, "12.4M")]
+    [InlineData(1023.96 * 1024.0 * 1024.0, "1.00G")]
+    [InlineData(1024.0 * 1024.0 * 1024.0, "1.00G")]
+    [InlineData(1.25 * 1024.0 * 1024.0 * 1024.0, "1.25G")]
+    public void FormatNetSpeed_FormatsNullZeroBytesKbMbGbAndRoundingBoundaries(double? bytesPerSec, string expected)
+    {
+        Assert.Equal(expected, HardwareMonitorWindow.FormatNetSpeed(bytesPerSec));
+    }
+
+    [Fact]
+    public void ComputeVisibleMetricLayout_All64Subsets_NeverProduceLeadingTrailingOrDoubleDividers()
+    {
+        for (int mask = 0; mask < 64; mask++)
+        {
+            bool cpu = (mask & 1) != 0;
+            bool gpu = (mask & 2) != 0;
+            bool ram = (mask & 4) != 0;
+            bool vram = (mask & 8) != 0;
+            bool net = (mask & 16) != 0;
+            bool disk = (mask & 32) != 0;
+
+            var (groups, dividers) = HardwareMonitorWindow.ComputeVisibleMetricLayout(cpu, gpu, ram, vram, net, disk);
+            Assert.Equal(6, groups.Length);
+            Assert.Equal(5, dividers.Length);
+
+            if (mask == 0)
+            {
+                // All-false guard forces CPU visible with zero dividers
+                Assert.True(groups[0]);
+                Assert.All(groups.Skip(1), g => Assert.False(g));
+                Assert.All(dividers, d => Assert.False(d));
+                continue;
+            }
+
+            // Build visible token sequence ("G" for group, "|" for divider)
+            var tokens = new List<char>(11);
+            for (int i = 0; i < 6; i++)
+            {
+                if (groups[i]) tokens.Add('G');
+                if (i < 5 && dividers[i]) tokens.Add('|');
+            }
+
+            Assert.NotEmpty(tokens);
+            Assert.Equal('G', tokens[0]);  // Never a leading separator
+            Assert.Equal('G', tokens[^1]); // Never a trailing separator
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                // Strictly alternating G | G | G (never double | | and never adjacent G G without |)
+                Assert.NotEqual(tokens[i - 1], tokens[i]);
+            }
+
+            int visibleGroups = groups.Count(g => g);
+            int visibleDividers = dividers.Count(d => d);
+            Assert.Equal(visibleGroups - 1, visibleDividers);
+        }
+    }
+
+    [Fact]
+    public void HardwareMonitorWindow_SmartSeparators_NetAndDiskMetrics_AndThresholds()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var prevTheme = Theme.Current;
+            Theme.Apply(Theme.Dark);
+            var win = new HardwareMonitorWindow();
+            try
+            {
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: false);
+                win.Show();
+                WpfStaHost.Pump();
+
+                var hwnd = new WindowInteropHelper(win).Handle;
+                var hGroups = new[]
+                {
+                    (FrameworkElement)win.FindName("HGroupCpu"),
+                    (FrameworkElement)win.FindName("HGroupGpu"),
+                    (FrameworkElement)win.FindName("HGroupRam"),
+                    (FrameworkElement)win.FindName("HGroupVram"),
+                    (FrameworkElement)win.FindName("HGroupNet"),
+                    (FrameworkElement)win.FindName("HGroupDisk"),
+                };
+                var hDivs = new[]
+                {
+                    (Border)win.FindName("HDiv1"),
+                    (Border)win.FindName("HDiv2"),
+                    (Border)win.FindName("HDiv3"),
+                    (Border)win.FindName("HDiv4"),
+                    (Border)win.FindName("HDiv5"),
+                };
+
+                // 1. All 6 visible -> all 5 dividers visible
+                Assert.All(hGroups, g => Assert.Equal(Visibility.Visible, g.Visibility));
+                Assert.All(hDivs, d => Assert.Equal(Visibility.Visible, d.Visibility));
+
+                // 2. Only CPU + Disk -> only HDiv1 visible
+                win.SetVisibleMetrics(true, false, false, false, false, true);
+                WpfStaHost.Pump();
+                Assert.Equal(hwnd, new WindowInteropHelper(win).Handle);
+                Assert.Equal(Visibility.Visible, hGroups[0].Visibility);
+                Assert.Equal(Visibility.Collapsed, hGroups[1].Visibility);
+                Assert.Equal(Visibility.Collapsed, hGroups[2].Visibility);
+                Assert.Equal(Visibility.Collapsed, hGroups[3].Visibility);
+                Assert.Equal(Visibility.Collapsed, hGroups[4].Visibility);
+                Assert.Equal(Visibility.Visible, hGroups[5].Visibility);
+                Assert.Equal(Visibility.Visible, hDivs[0].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[1].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[2].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[3].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[4].Visibility);
+
+                // 3. Only NET -> 0 dividers
+                win.SetVisibleMetrics(false, false, false, false, true, false);
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Visible, hGroups[4].Visibility);
+                Assert.All(hDivs, d => Assert.Equal(Visibility.Collapsed, d.Visibility));
+
+                // 4. Only GPU + VRAM -> only HDiv2 visible
+                win.SetVisibleMetrics(false, true, false, true, false, false);
+                WpfStaHost.Pump();
+                Assert.Equal(Visibility.Collapsed, hDivs[0].Visibility);
+                Assert.Equal(Visibility.Visible, hDivs[1].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[2].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[3].Visibility);
+                Assert.Equal(Visibility.Collapsed, hDivs[4].Visibility);
+
+                // 5. All-false guard -> forces CPU visible, 0 dividers
+                win.SetVisibleMetrics(false, false, false, false, false, false);
+                WpfStaHost.Pump();
+                Assert.True(win.ShowCpu);
+                Assert.Equal(Visibility.Visible, hGroups[0].Visibility);
+                Assert.All(hGroups.Skip(1), g => Assert.Equal(Visibility.Collapsed, g.Visibility));
+                Assert.All(hDivs, d => Assert.Equal(Visibility.Collapsed, d.Visibility));
+
+                // 6. Vertical mode with only RAM + Disk collapses 3rd column MinWidth & clears bottom margin on last visible row
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: true,
+                    fontSize: 12.0, showCpu: false, showGpu: false, showRam: true, showVram: false, showNet: false, showDisk: true);
+                WpfStaHost.Pump();
+                var vColSecondary = (ColumnDefinition)win.FindName("VColSecondary");
+                Assert.Equal(0.0, vColSecondary.MinWidth);
+                var vLblRam = (TextBlock)win.FindName("VLblRam");
+                var vLblDisk = (TextBlock)win.FindName("VLblDisk");
+                Assert.True(vLblRam.Margin.Bottom > 0);
+                Assert.Equal(0.0, vLblDisk.Margin.Bottom);
+
+                // 7. Net & Disk values + Disk threshold coloring (warn >= 80%, crit >= 95%, null -> --%)
+                win.SetVisibleMetrics(true, true, true, true, true, true);
+                var hNetDown = (TextBlock)win.FindName("HValNetDown");
+                var hNetUp = (TextBlock)win.FindName("HValNetUp");
+                var hDisk = (TextBlock)win.FindName("HValDiskUsage");
+                var vNetDown = (TextBlock)win.FindName("VValNetDown");
+                var vNetUp = (TextBlock)win.FindName("VValNetUp");
+                var vDisk = (TextBlock)win.FindName("VValDiskUsage");
+
+                win.UpdateMetrics(10, 40, 20, 45, 30, 25,
+                    netDownBytesPerSec: 12.4 * 1024 * 1024,
+                    netUpBytesPerSec: 850 * 1024,
+                    diskUsage: 12.0);
+                Assert.Equal("↓12.4M", hNetDown.Text);
+                Assert.Equal("↑850K", hNetUp.Text);
+                Assert.Equal("12%", hDisk.Text);
+                Assert.Equal("↓12.4M", vNetDown.Text);
+                Assert.Equal("↑850K", vNetUp.Text);
+                Assert.Equal("12%", vDisk.Text);
+
+                var diskNormalColor = ((SolidColorBrush)hDisk.Foreground).Color;
+
+                // 79% is still normal for Disk (unlike CPU/RAM which warn at 75%)
+                win.UpdateMetrics(10, 40, 20, 45, 30, 25, 0, 0, diskUsage: 79.0);
+                Assert.Equal("↓0B", hNetDown.Text);
+                Assert.Equal("↑0B", hNetUp.Text);
+                Assert.Equal("79%", hDisk.Text);
+                Assert.Equal(diskNormalColor, ((SolidColorBrush)hDisk.Foreground).Color);
+
+                // 80% triggers Disk warn color
+                win.UpdateMetrics(10, 40, 20, 45, 30, 25, null, null, diskUsage: 80.0);
+                var diskWarnColor = ((SolidColorBrush)hDisk.Foreground).Color;
+                Assert.NotEqual(diskNormalColor, diskWarnColor);
+                Assert.Equal("↓--", hNetDown.Text);
+                Assert.Equal("↑--", hNetUp.Text);
+
+                // 95% triggers Disk crit color
+                win.UpdateMetrics(10, 40, 20, 45, 30, 25, null, null, diskUsage: 95.0);
+                var diskCritColor = ((SolidColorBrush)hDisk.Foreground).Color;
+                Assert.NotEqual(diskWarnColor, diskCritColor);
+
+                // null Disk -> "--%" with muted brush
+                win.UpdateMetrics(10, 40, 20, 45, 30, 25, null, null, diskUsage: null);
+                Assert.Equal("--%", hDisk.Text);
+                Assert.Equal("--%", vDisk.Text);
+                Assert.Same(hNetDown, win.FindName("HValNetDown"));
+                Assert.Same(vDisk, win.FindName("VValDiskUsage"));
+            }
+            finally
+            {
+                Theme.Apply(prevTheme);
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void HardwareMonitorWindow_SetFontSize_ScalesTypographyProportionallyWithoutClipping()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var win = new HardwareMonitorWindow();
+            try
+            {
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: false, fontSize: 12.0);
+                win.UpdateMetrics(100, 100, 100, 100, 100, 100, 999.9 * 1024 * 1024, 999.9 * 1024 * 1024, 100);
+                win.Show();
+                WpfStaHost.Pump();
+
+                var hwnd = new WindowInteropHelper(win).Handle;
+                var surfaceBorder = (Border)win.FindName("SurfaceBorder");
+                var contentBorder = (Border)win.FindName("ContentBorder");
+                var dragGuide = (Rectangle)win.FindName("DragGuideBorder");
+                var hLblCpu = (TextBlock)win.FindName("HLblCpu");
+                var hValCpu = (TextBlock)win.FindName("HValCpuUsage");
+                var hValNetDown = (TextBlock)win.FindName("HValNetDown");
+                var vLblCpu = (TextBlock)win.FindName("VLblCpu");
+                var vValCpu = (TextBlock)win.FindName("VValCpuUsage");
+
+                // Measure at 9pt
+                win.SetFontSize(9.0);
+                WpfStaHost.Pump();
+                Assert.Equal(hwnd, new WindowInteropHelper(win).Handle);
+                Assert.Equal(9.0, win.MetricFontSize);
+                Assert.Equal(9.0, hValCpu.FontSize);
+                Assert.Equal(8.5, hLblCpu.FontSize);
+                Assert.Equal(9.0, vValCpu.FontSize);
+                Assert.Equal(8.5, vLblCpu.FontSize);
+                double w9 = win.ActualWidth;
+                double h9 = win.ActualHeight;
+                double minWNet9 = hValNetDown.MinWidth;
+
+                // Measure at 12pt
+                win.SetFontSize(12.0);
+                WpfStaHost.Pump();
+                Assert.Equal(12.0, win.MetricFontSize);
+                Assert.Equal(12.0, hValCpu.FontSize);
+                Assert.Equal(10.5, hLblCpu.FontSize);
+                double w12 = win.ActualWidth;
+                double h12 = win.ActualHeight;
+                double minWNet12 = hValNetDown.MinWidth;
+
+                // Measure at 20pt
+                win.SetFontSize(20.0);
+                WpfStaHost.Pump();
+                Assert.Equal(20.0, win.MetricFontSize);
+                Assert.Equal(20.0, hValCpu.FontSize);
+                Assert.Equal(18.5, hLblCpu.FontSize);
+                double w20 = win.ActualWidth;
+                double h20 = win.ActualHeight;
+                double minWNet20 = hValNetDown.MinWidth;
+
+                Assert.True(w9 < w12 && w12 < w20, $"Expected monotonic width growth: {w9} < {w12} < {w20}");
+                Assert.True(h9 < h12 && h12 < h20, $"Expected monotonic height growth: {h9} < {h12} < {h20}");
+                Assert.True(minWNet9 < minWNet12 && minWNet12 < minWNet20);
+                Assert.True(hValNetDown.ActualWidth >= hValNetDown.DesiredSize.Width - 0.5, "NetDown clipped at 20pt");
+                Assert.True(hValCpu.ActualWidth >= hValCpu.DesiredSize.Width - 0.5, "CpuUsage clipped at 20pt");
+
+                // Shadow margin=10 always preserved at all font sizes
+                Assert.Equal(new Thickness(10), surfaceBorder.Margin);
+                Assert.Equal(new Thickness(10), contentBorder.Margin);
+                Assert.Equal(new Thickness(10), dragGuide.Margin);
+
+                // Vertical layout at 9pt vs 20pt also grows cleanly without clipping
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.72, verticalLayout: true, fontSize: 9.0);
+                WpfStaHost.Pump();
+                double vh9 = win.ActualHeight;
+                win.SetFontSize(20.0);
+                WpfStaHost.Pump();
+                double vh20 = win.ActualHeight;
+                Assert.True(vh20 > vh9, $"Expected vertical height growth: {vh20} > {vh9}");
+                Assert.True(vValCpu.ActualWidth >= vValCpu.DesiredSize.Width - 0.5, "Vertical CpuUsage clipped at 20pt");
+
+                // Out-of-range font sizes clamp cleanly to [9, 22], NaN/0 default to 12
+                Assert.Equal(9.0, HardwareMonitorWindow.NormalizeFontSize(4.0));
+                Assert.Equal(22.0, HardwareMonitorWindow.NormalizeFontSize(40.0));
+                Assert.Equal(12.0, HardwareMonitorWindow.NormalizeFontSize(double.NaN));
+                Assert.Equal(12.0, HardwareMonitorWindow.NormalizeFontSize(0.0));
+            }
+            finally
+            {
+                win.Close();
+                WpfStaHost.Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void HardwareMonitorWindow_SetDragUnlockMode_TogglesWin32ClickThroughVisualGuideCommitAndExit()
+    {
+        WpfStaHost.Run(() =>
+        {
+            var prevTheme = Theme.Current;
+            Theme.Apply(Theme.Dark);
+            var win = new HardwareMonitorWindow();
+            try
+            {
+                // Start at 0% pure-transparent opacity to verify temporary grab backdrop & exact restore
+                win.ApplyConfig("", HwMonitorAnchor.TopRight, 16, 16, 0.0, verticalLayout: false);
+                win.Show();
+                WpfStaHost.Pump();
+
+                var hwnd = new WindowInteropHelper(win).Handle;
+                Assert.NotEqual(IntPtr.Zero, hwnd);
+                var surfaceBorder = (Border)win.FindName("SurfaceBorder");
+                var contentHost = (Grid)win.FindName("ContentHost");
+                var dragGuide = (Rectangle)win.FindName("DragGuideBorder");
+
+                // 1. Initially locked: click-through enabled, pure transparent halo active
+                Assert.False(win.IsDragUnlocked);
+                Assert.False(win.IsHitTestVisible);
+                Assert.Equal(Visibility.Collapsed, dragGuide.Visibility);
+                Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.IsType<DropShadowEffect>(contentHost.Effect);
+
+                // 2. Unlock drag mode
+                win.SetDragUnlockMode(true);
+                WpfStaHost.Pump();
+
+                Assert.True(win.IsDragUnlocked);
+                Assert.True(win.IsHitTestVisible);
+                Assert.True(win.Focusable);
+                Assert.Equal(Cursors.SizeAll, win.Cursor);
+                Assert.Equal(Visibility.Visible, dragGuide.Visibility);
+                Assert.Equal(0.0, win.BackgroundOpacity); // Configured opacity preserved
+                Assert.Equal((byte)Math.Round(0.38 * 255.0), ((SolidColorBrush)surfaceBorder.Background).Color.A);
+
+                long unlockedEx = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                Assert.True((unlockedEx & Native.WS_EX_TRANSPARENT) == 0, "WS_EX_TRANSPARENT must be cleared while unlocked");
+                Assert.True((unlockedEx & Native.WS_EX_NOACTIVATE) == 0, "WS_EX_NOACTIVATE must be cleared while unlocked");
+                Assert.True((unlockedEx & Native.WS_EX_LAYERED) != 0);
+                Assert.True((unlockedEx & Native.WS_EX_TOOLWINDOW) != 0);
+                Assert.True((unlockedEx & Native.WS_EX_TOPMOST) != 0);
+
+                bool handled = false;
+                var hitRes = win.ProcessWindowMessage(Native.WM_NCHITTEST, ref handled);
+                Assert.False(handled);
+                Assert.NotEqual(new IntPtr(Native.HTTRANSPARENT), hitRes);
+
+                handled = false;
+                var actRes = win.ProcessWindowMessage(Native.WM_MOUSEACTIVATE, ref handled);
+                Assert.False(handled);
+                Assert.NotEqual(new IntPtr(Native.MA_NOACTIVATE), actRes);
+
+                // EnsureTopmost & UpdateMetrics while unlocked MUST preserve unlocked state (never silently re-add WS_EX_TRANSPARENT)
+                win.EnsureTopmost();
+                win.UpdateMetrics(45, 55, 30, 50, 60, 40, 1024, 2048, 15);
+                WpfStaHost.Pump();
+                long exAfterTicks = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                Assert.True((exAfterTicks & Native.WS_EX_TRANSPARENT) == 0, "EnsureTopmost/UpdateMetrics must not re-add WS_EX_TRANSPARENT while unlocked");
+                Assert.True((exAfterTicks & Native.WS_EX_TOPMOST) != 0);
+
+                // CommitDraggedWindowRect updates internal state & fires DragPositionCommitted
+                string? committedDev = null;
+                int committedX = -1, committedY = -1;
+                win.DragPositionCommitted += (dev, ox, oy) =>
+                {
+                    committedDev = dev;
+                    committedX = ox;
+                    committedY = oy;
+                };
+                var fakeMonitors = CreateDualMonitorSetup();
+                win.CommitDraggedWindowRect(new PixelRect(-2200, 350, 480, 48), fakeMonitors);
+                Assert.Equal(@"\\.\DISPLAY2", committedDev);
+                Assert.Equal(360, committedX);
+                Assert.Equal(250, committedY);
+                Assert.Equal(@"\\.\DISPLAY2", win.MonitorDevice);
+                Assert.Equal(HwMonitorAnchor.Custom, win.Anchor);
+                Assert.Equal(360, win.OffsetX);
+                Assert.Equal(250, win.OffsetY);
+
+                // Esc key & Right-click while unlocked raise DragUnlockExitRequested
+                int exitRequestedCount = 0;
+                win.DragUnlockExitRequested += () => exitRequestedCount++;
+                var src = PresentationSource.FromVisual(win)!;
+                win.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                });
+                Assert.Equal(1, exitRequestedCount);
+
+                win.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                {
+                    RoutedEvent = UIElement.MouseRightButtonUpEvent,
+                });
+                Assert.Equal(2, exitRequestedCount);
+
+                // 3. Re-lock drag mode: click-through & exact 0% transparent halo restored 100%
+                win.SetDragUnlockMode(false);
+                WpfStaHost.Pump();
+
+                Assert.False(win.IsDragUnlocked);
+                Assert.False(win.IsHitTestVisible);
+                Assert.False(win.Focusable);
+                Assert.Equal(Cursors.Arrow, win.Cursor);
+                Assert.Equal(Visibility.Collapsed, dragGuide.Visibility);
+                Assert.Equal(0, ((SolidColorBrush)surfaceBorder.Background).Color.A);
+                Assert.Null(surfaceBorder.Effect);
+                Assert.IsType<DropShadowEffect>(contentHost.Effect);
+
+                long relockedEx = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                Assert.True((relockedEx & Native.WS_EX_TRANSPARENT) != 0, "WS_EX_TRANSPARENT must be restored on lock");
+                Assert.True((relockedEx & Native.WS_EX_LAYERED) != 0);
+                Assert.True((relockedEx & Native.WS_EX_TOOLWINDOW) != 0);
+                Assert.True((relockedEx & Native.WS_EX_NOACTIVATE) != 0, "WS_EX_NOACTIVATE must be restored on lock");
+                Assert.True((relockedEx & Native.WS_EX_TOPMOST) != 0, "WS_EX_TOPMOST must be restored on lock");
+
+                handled = false;
+                Assert.Equal(new IntPtr(Native.HTTRANSPARENT), win.ProcessWindowMessage(Native.WM_NCHITTEST, ref handled));
+                Assert.True(handled);
+
+                handled = false;
+                Assert.Equal(new IntPtr(Native.MA_NOACTIVATE), win.ProcessWindowMessage(Native.WM_MOUSEACTIVATE, ref handled));
+                Assert.True(handled);
             }
             finally
             {
