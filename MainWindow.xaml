@@ -192,14 +192,16 @@
                         <Grid Width="30" Height="30" Background="Transparent">
                             <Ellipse x:Name="FocusRing" Width="26" Height="26"
                                      Stroke="{DynamicResource FocusRing}" StrokeThickness="1.5" Opacity="0" />
-                            <Ellipse x:Name="Ring" Width="19" Height="19"
-                                     Stroke="{DynamicResource TrackOff}" StrokeThickness="1.5" />
-                            <Ellipse x:Name="Fill" Width="19" Height="19"
-                                     Fill="{DynamicResource Accent}" Opacity="0" />
-                            <Path x:Name="Check" Data="M 6,10.2 L 9.4,13.6 L 14.8,6.8"
-                                  Stroke="{DynamicResource OnAccent}" StrokeThickness="2.2"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Opacity="0" />
+                            <Canvas Width="21" Height="21" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="Ring" Width="21" Height="21"
+                                         Stroke="{DynamicResource TrackOff}" StrokeThickness="1.5" />
+                                <Ellipse x:Name="Fill" Width="21" Height="21"
+                                         Fill="{DynamicResource Accent}" Opacity="0" />
+                                <Path x:Name="Check" Data="M 5.8,10.8 L 9.2,14.2 L 15.4,7.4"
+                                      Stroke="{DynamicResource OnAccent}" StrokeThickness="2.2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Opacity="0" />
+                            </Canvas>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -250,14 +252,16 @@
                         <Grid Width="24" Height="24" Background="Transparent">
                             <Ellipse x:Name="FocusRing" Width="20" Height="20"
                                      Stroke="{DynamicResource FocusRing}" StrokeThickness="1.4" Opacity="0" />
-                            <Ellipse x:Name="Ring" Width="14" Height="14"
-                                     Stroke="{DynamicResource TrackOff}" StrokeThickness="1.4" />
-                            <Ellipse x:Name="Fill" Width="14" Height="14"
-                                     Fill="{DynamicResource Accent}" Opacity="0" />
-                            <Path x:Name="Check" Data="M 4.3,7.4 L 6.7,9.8 L 10.6,5"
-                                  Stroke="{DynamicResource OnAccent}" StrokeThickness="1.8"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Opacity="0" />
+                            <Canvas Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="Ring" Width="14" Height="14"
+                                         Stroke="{DynamicResource TrackOff}" StrokeThickness="1.4" />
+                                <Ellipse x:Name="Fill" Width="14" Height="14"
+                                         Fill="{DynamicResource Accent}" Opacity="0" />
+                                <Path x:Name="Check" Data="M 3.8,7.2 L 6.1,9.5 L 10.3,4.8"
+                                      Stroke="{DynamicResource OnAccent}" StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Opacity="0" />
+                            </Canvas>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -1589,9 +1593,11 @@
             <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
                 <Border Width="24" Height="24" CornerRadius="7" Background="{DynamicResource Accent}"
                         SnapsToDevicePixels="True">
-                    <Path Data="M 5.8,12.2 L 9.8,16.2 L 18.2,7.8"
-                          Stroke="{DynamicResource OnAccent}" StrokeThickness="2.2"
-                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Path Data="M 5.8,12.2 L 9.8,16.2 L 18.2,7.8"
+                              Stroke="{DynamicResource OnAccent}" StrokeThickness="2.2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Canvas>
                 </Border>
                 <TextBlock x:Name="AppTitleTb" Text="JeffBox" FontSize="13" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextMain}"
