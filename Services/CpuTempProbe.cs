@@ -8,19 +8,25 @@ using System.Text;
 namespace TodoApp.Services;
 
 /// <summary>
-/// Multi-tier zero-NuGet CPU temperature probe (HWiNFO SM2 -> LHM/OHM WMI -> native PDH Thermal Zone -> ACPI WMI).
+/// Multi-tier zero-NuGet CPU temperature probe (HWiNFO SM2 -> LHM/OHM WMI -> Intel ESIF PDH -> native PDH Thermal Zone -> ACPI WMI).
 /// Throttles thermal-zone and ACPI queries to protect sensitive laptop embedded controllers.
 /// </summary>
 internal sealed class CpuTempProbe : IDisposable
 {
-    private const string HwInfoMapName = @"Global\HWiNFO_SENS_SM2";
+    private const string HwInfoGlobalMapName = @"Global\HWiNFO_SENS_SM2";
+    private const string HwInfoLocalMapName = @"Local\HWiNFO_SENS_SM2";
     private const uint HwInfoSignature = 0x53695748u; // 'HWiS'
     private const uint HwInfoSensorTypeTemp = 1u;
     private const int HwInfoHeaderSize = 44;
     private const int HwInfoMaxBufferBytes = 16 * 1024 * 1024;
 
+    private const string EsifTempCounterPath = @"\EsifDeviceInformation(*)\Temperature";
+    private const string EsifRaplCounterPath = @"\EsifDeviceInformation(*)\RAPL Power";
+
     private const long HwInfoRetryIntervalMs = 30_000;
     private const long WmiHwMonitorMinIntervalMs = 1_000;
+    private const long EsifMinIntervalMs = 1_000;
+    private const long EsifHistoryStaleMs = 10_000;
     private const long ThermalZoneMinIntervalMs = 2_500;
     private const long AcpiMinIntervalMs = 3_000;
     internal const int EmptySampleBackoffThreshold = 3;
@@ -45,7 +51,26 @@ internal sealed class CpuTempProbe : IDisposable
     private long _lastWmiHwMonitorReadMs = long.MinValue;
     private double? _cachedWmiHwMonitorTemp;
 
-    // Tier 3: Native PDH Thermal Zone Information
+    // Tier 3: Native Intel ESIF / Innovation Platform Framework PDH (\EsifDeviceInformation(*)\Temperature)
+    private bool _esifInitialized;
+    private bool _esifUnavailable;
+    private IntPtr _esifQuery;
+    private IntPtr _esifTempCounter;
+    private IntPtr _esifRaplCounter;
+    private IntPtr _esifBuffer;
+    private int _esifBufferBytes;
+    private long _lastEsifReadMs = long.MinValue;
+    private long _lastEsifValidSampleMs = long.MinValue;
+    private double? _cachedEsifTemp;
+    private int _esifConsecutiveEmpty;
+    private long _esifBackoffUntilMs = long.MinValue;
+    private double _esifM0;
+    private double _esifM1;
+    private double _esifM2;
+    private int _esifMedianCount;
+    private int _esifMedianNextIdx;
+
+    // Tier 4: Native PDH Thermal Zone Information
     private bool _pdhInitialized;
     private bool _pdhUnavailable;
     private bool _pdhUseHighPrecision;
@@ -59,7 +84,7 @@ internal sealed class CpuTempProbe : IDisposable
     private int _pdhConsecutiveEmpty;
     private long _pdhBackoffUntilMs = long.MinValue;
 
-    // Tier 4: MSAcpi_ThermalZoneTemperature (root\WMI, permanently disabled on access/error)
+    // Tier 5: MSAcpi_ThermalZoneTemperature (root\WMI, permanently disabled on access/error)
     private bool _acpiPermanentlyDisabled;
     private long _lastAcpiReadMs = long.MinValue;
     private double? _cachedAcpiTemp;
@@ -68,9 +93,17 @@ internal sealed class CpuTempProbe : IDisposable
 
     // 测试注入点（生产均为 null，零开销）
     internal Func<long>? ClockMsOverride { get; set; }
+    internal Func<double?>? EsifSampleOverride { get; set; }
     internal Func<double?>? PdhSampleOverride { get; set; }
     internal Func<(bool Success, double? TempCelsius)>? AcpiQueryOverride { get; set; }
     internal bool SkipHigherTiersForTest { get; set; }
+
+    public void ResetTransientState()
+    {
+        _esifMedianCount = 0;
+        _esifMedianNextIdx = 0;
+        _lastEsifValidSampleMs = long.MinValue;
+    }
 
     public (double? TempCelsius, string? Source) Sample()
     {
@@ -100,12 +133,20 @@ internal sealed class CpuTempProbe : IDisposable
                 return (wmiHwTemp, _wmiHwMonitorSource);
         }
 
-        // Tier 3: Native PDH \Thermal Zone Information(*) (throttled >= 2500ms, 60s backoff after 3 consecutive empty reads)
+        // Tier 3: Native Intel ESIF / IPF Processor Participant PDH (direct CPU silicon sensor, zero EC lag, 3-sample median filtered)
+        if (!SkipHigherTiersForTest || EsifSampleOverride != null)
+        {
+            var esifTemp = TryReadEsifCpuTemp(nowMs);
+            if (esifTemp.HasValue)
+                return (esifTemp, "ESIF");
+        }
+
+        // Tier 4: Native PDH \Thermal Zone Information(*) (throttled >= 2500ms, 60s backoff after 3 consecutive empty reads)
         var pdhTemp = TryReadPdhThermalZone(nowMs);
         if (pdhTemp.HasValue)
             return (pdhTemp, "ThermalZone");
 
-        // Tier 4: MSAcpi_ThermalZoneTemperature (throttled >= 3000ms, cached-off on failure, 60s backoff after 3 empty reads)
+        // Tier 5: MSAcpi_ThermalZoneTemperature (throttled >= 3000ms, cached-off on failure, 60s backoff after 3 empty reads)
         var acpiTemp = TryReadAcpiThermalZone(nowMs);
         if (acpiTemp.HasValue)
             return (acpiTemp, "ACPI");
@@ -118,6 +159,13 @@ internal sealed class CpuTempProbe : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        CloseEsifPdh();
+        if (_esifBuffer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_esifBuffer);
+            _esifBuffer = IntPtr.Zero;
+            _esifBufferBytes = 0;
+        }
         ClosePdh();
         if (_pdhBuffer != IntPtr.Zero)
         {
@@ -133,11 +181,14 @@ internal sealed class CpuTempProbe : IDisposable
         return lastMs == long.MinValue || (nowMs - lastMs) >= minIntervalMs;
     }
 
-    private double? TryReadHwInfo()
+    private double? TryReadHwInfo() =>
+        TryReadHwInfoFromMap(HwInfoGlobalMapName) ?? TryReadHwInfoFromMap(HwInfoLocalMapName);
+
+    private double? TryReadHwInfoFromMap(string mapName)
     {
         try
         {
-            using var mmf = MemoryMappedFile.OpenExisting(HwInfoMapName, MemoryMappedFileRights.Read);
+            using var mmf = MemoryMappedFile.OpenExisting(mapName, MemoryMappedFileRights.Read);
             using var view = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
             var capacity = view.Capacity;
             if (capacity < HwInfoHeaderSize)
@@ -234,6 +285,300 @@ internal sealed class CpuTempProbe : IDisposable
         }
 
         _cachedWmiHwMonitorTemp = bestTemp;
+        return bestTemp;
+    }
+
+    private double? TryReadEsifCpuTemp(long nowMs)
+    {
+        if (_esifUnavailable)
+            return null;
+
+        if (_esifBackoffUntilMs != long.MinValue && nowMs < _esifBackoffUntilMs)
+            return null;
+
+        if (!ShouldProbe(nowMs, _lastEsifReadMs, EsifMinIntervalMs))
+            return _cachedEsifTemp;
+
+        _lastEsifReadMs = nowMs;
+
+        double? rawTemp;
+        if (EsifSampleOverride != null)
+        {
+            rawTemp = HardwareMonitorService.NormalizePlausibleTemp(EsifSampleOverride());
+        }
+        else
+        {
+            if (!_esifInitialized)
+            {
+                _esifInitialized = true;
+                if (!TryOpenEsifPdhCounters())
+                {
+                    _esifUnavailable = true;
+                    return null;
+                }
+            }
+
+            rawTemp = CollectEsifCpuTemp();
+        }
+
+        double? smoothedTemp = null;
+        if (rawTemp.HasValue)
+        {
+            _esifConsecutiveEmpty = 0;
+            _esifBackoffUntilMs = long.MinValue;
+            smoothedTemp = PushEsifSample(rawTemp.Value, nowMs);
+        }
+        else
+        {
+            _esifConsecutiveEmpty++;
+            if (_esifConsecutiveEmpty >= EmptySampleBackoffThreshold)
+            {
+                _esifBackoffUntilMs = nowMs + EmptySampleBackoffMs;
+                ResetTransientState();
+            }
+        }
+
+        _cachedEsifTemp = smoothedTemp;
+        return smoothedTemp;
+    }
+
+    private double PushEsifSample(double sample, long nowMs)
+    {
+        if (_lastEsifValidSampleMs == long.MinValue || (nowMs - _lastEsifValidSampleMs) > EsifHistoryStaleMs)
+        {
+            _esifMedianCount = 0;
+            _esifMedianNextIdx = 0;
+        }
+        _lastEsifValidSampleMs = nowMs;
+
+        if (_esifMedianCount == 0)
+        {
+            _esifM0 = sample;
+            _esifMedianCount = 1;
+            _esifMedianNextIdx = 1;
+            return Math.Round(sample, 1);
+        }
+
+        if (_esifMedianCount == 1)
+        {
+            _esifM1 = sample;
+            _esifMedianCount = 2;
+            _esifMedianNextIdx = 2;
+            return Math.Round((_esifM0 + _esifM1) * 0.5, 1);
+        }
+
+        if (_esifMedianNextIdx == 0)
+            _esifM0 = sample;
+        else if (_esifMedianNextIdx == 1)
+            _esifM1 = sample;
+        else
+            _esifM2 = sample;
+
+        _esifMedianCount = 3;
+        _esifMedianNextIdx = (_esifMedianNextIdx + 1) % 3;
+        return Math.Round(Median3(_esifM0, _esifM1, _esifM2), 1);
+    }
+
+    internal static double Median3(double a, double b, double c)
+    {
+        if (a > b)
+            (a, b) = (b, a);
+        if (b > c)
+            (b, c) = (c, b);
+        if (a > b)
+            (a, b) = (b, a);
+        return b;
+    }
+
+    private bool TryOpenEsifPdhCounters()
+    {
+        CloseEsifPdh();
+        IntPtr query = IntPtr.Zero;
+        try
+        {
+            if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0 || query == IntPtr.Zero)
+                return false;
+
+            if (PdhAddEnglishCounterW(query, EsifTempCounterPath, IntPtr.Zero, out var tempCounter) != 0 || tempCounter == IntPtr.Zero)
+            {
+                PdhCloseQuery(query);
+                query = IntPtr.Zero;
+                return false;
+            }
+
+            // RAPL Power is optional metadata used to disambiguate the CPU Package domain from auxiliary participants.
+            if (PdhAddEnglishCounterW(query, EsifRaplCounterPath, IntPtr.Zero, out var raplCounter) != 0)
+                raplCounter = IntPtr.Zero;
+
+            _esifQuery = query;
+            query = IntPtr.Zero;
+            _esifTempCounter = tempCounter;
+            _esifRaplCounter = raplCounter;
+            return true;
+        }
+        catch
+        {
+            if (query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(query); } catch { }
+            }
+            CloseEsifPdh();
+            return false;
+        }
+    }
+
+    private double? CollectEsifCpuTemp()
+    {
+        if (_esifQuery == IntPtr.Zero || _esifTempCounter == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            if (PdhCollectQueryData(_esifQuery) != 0)
+                return null;
+
+            var temps = ReadEsifCounterArray(_esifTempCounter);
+            if (temps == null || temps.Count == 0)
+                return null;
+
+            List<(string InstanceName, double Value)>? rapls = null;
+            if (_esifRaplCounter != IntPtr.Zero)
+                rapls = ReadEsifCounterArray(_esifRaplCounter);
+
+            var merged = new List<(string InstanceName, double TempCelsius, double? RaplPower)>(temps.Count);
+            for (int i = 0; i < temps.Count; i++)
+            {
+                var (inst, tempVal) = temps[i];
+                double? raplVal = null;
+                if (rapls != null)
+                {
+                    if (i < rapls.Count && string.Equals(rapls[i].InstanceName, inst, StringComparison.OrdinalIgnoreCase))
+                    {
+                        raplVal = rapls[i].Value;
+                    }
+                    else
+                    {
+                        for (int j = 0; j < rapls.Count; j++)
+                        {
+                            if (string.Equals(rapls[j].InstanceName, inst, StringComparison.OrdinalIgnoreCase))
+                            {
+                                raplVal = rapls[j].Value;
+                                break;
+                            }
+                        }
+                    }
+                }
+                merged.Add((inst, tempVal, raplVal));
+            }
+
+            return SelectEsifCpuTemp(merged);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private List<(string InstanceName, double Value)>? ReadEsifCounterArray(IntPtr counter)
+    {
+        uint bufferSize = (uint)_esifBufferBytes;
+        uint itemCount = 0;
+        uint status = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufferSize, out itemCount, _esifBuffer);
+        if (status == PdhMoreData && bufferSize > 0)
+        {
+            if (bufferSize > 4 * 1024 * 1024)
+                return null;
+
+            var newBuf = Marshal.AllocHGlobal((int)bufferSize);
+            if (_esifBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(_esifBuffer);
+            _esifBuffer = newBuf;
+            _esifBufferBytes = (int)bufferSize;
+
+            status = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufferSize, out itemCount, _esifBuffer);
+        }
+
+        if (status != 0 || itemCount == 0 || _esifBuffer == IntPtr.Zero)
+            return null;
+
+        var itemSize = Marshal.SizeOf<PdhFmtCounterValueItemW>();
+        var list = new List<(string InstanceName, double Value)>((int)Math.Min(itemCount, 64));
+        for (int i = 0; i < itemCount; i++)
+        {
+            var item = Marshal.PtrToStructure<PdhFmtCounterValueItemW>(IntPtr.Add(_esifBuffer, i * itemSize));
+            if (item.FmtValue.CStatus != PdhCstatusValidData && item.FmtValue.CStatus != PdhCstatusNewData)
+                continue;
+
+            var raw = item.FmtValue.DoubleValue;
+            if (!double.IsFinite(raw))
+                continue;
+
+            var name = item.SzName != IntPtr.Zero ? Marshal.PtrToStringUni(item.SzName) ?? string.Empty : string.Empty;
+            list.Add((name, raw));
+        }
+
+        return list;
+    }
+
+    private void CloseEsifPdh()
+    {
+        if (_esifQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_esifQuery); } catch { }
+            _esifQuery = IntPtr.Zero;
+            _esifTempCounter = IntPtr.Zero;
+            _esifRaplCounter = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>
+    /// Selects the Intel CPU Package temperature from Windows PDH "\EsifDeviceInformation(*)\Temperature" instances.
+    /// Requires a CPU RAPL power domain or Intel PCI/CPU Processor Participant identifier, excluding auxiliary thermistors.
+    /// </summary>
+    internal static double? SelectEsifCpuTemp(IEnumerable<(string InstanceName, double TempCelsius, double? RaplPower)> samples)
+    {
+        int bestTier = -1;
+        double bestRapl = -1.0;
+        double? bestTemp = null;
+
+        foreach (var (instanceName, rawTemp, raplPower) in samples)
+        {
+            var c = HardwareMonitorService.NormalizePlausibleTemp(rawTemp);
+            if (!c.HasValue)
+                continue;
+
+            var name = instanceName ?? string.Empty;
+            if (ContainsAny(name, "WIFI", "WLAN", "BAT", "CHG", "SSD", "NVME", "DISK", "AMB", "SKIN", "SEN", "WWAN", "CAM", "DISP", "PCH", "VRM", "GPU"))
+                continue;
+
+            bool isCpuParticipant = ContainsAny(name, @"PCI\VEN_8086", "VEN_8086", "TCPU", "B0D4", "CPU", "PROC");
+            double rapl = (raplPower.HasValue && double.IsFinite(raplPower.Value) && raplPower.Value > 0.0)
+                ? raplPower.Value
+                : 0.0;
+            bool isPrimaryDomain = name.EndsWith("_0", StringComparison.Ordinal);
+
+            int tier;
+            if (rapl > 0.0 && isCpuParticipant)
+                tier = isPrimaryDomain ? 5 : 4;
+            else if (rapl > 0.0)
+                tier = 3;
+            else if (isCpuParticipant)
+                tier = isPrimaryDomain ? 2 : 1;
+            else
+                continue; // Unnamed non-RAPL ACPI\INT3403 board thermistor: do not misreport as CPU temperature.
+
+            bool better = tier > bestTier
+                || (tier == bestTier && rapl > bestRapl)
+                || (tier == bestTier && Math.Abs(rapl - bestRapl) < 0.001 && (!bestTemp.HasValue || c.Value > bestTemp.Value));
+
+            if (better)
+            {
+                bestTier = tier;
+                bestRapl = rapl;
+                bestTemp = c.Value;
+            }
+        }
+
         return bestTemp;
     }
 
@@ -475,14 +820,29 @@ internal sealed class CpuTempProbe : IDisposable
         }
     }
 
+    internal static bool IsAcpiCriticalTripDummy(double rawDeciKelvin, double? criticalTripDeciKelvin)
+    {
+        if (!double.IsFinite(rawDeciKelvin) || rawDeciKelvin <= 0.0)
+            return false;
+
+        if (!criticalTripDeciKelvin.HasValue || !double.IsFinite(criticalTripDeciKelvin.Value))
+            return false;
+
+        // Valid ACPI _CRT trip points are strictly above 0°C (2732 dK). A running OS cannot legitimately sit at >= _CRT.
+        return criticalTripDeciKelvin.Value > 2732.0 && rawDeciKelvin >= criticalTripDeciKelvin.Value - 0.5;
+    }
+
     internal static (bool Success, double? TempCelsius) TryQueryAcpiThermalZonesOnce()
     {
-        if (!WmiComHelper.TryQueryThermalZones(@"root\WMI", "SELECT InstanceName, CurrentTemperature FROM MSAcpi_ThermalZoneTemperature", out var rows))
+        if (!WmiComHelper.TryQueryThermalZones(@"root\WMI", "SELECT InstanceName, CurrentTemperature, CriticalTripPoint FROM MSAcpi_ThermalZoneTemperature", out var rows))
             return (false, null);
 
         var samples = new List<(string InstanceName, double Celsius)>(rows.Count);
-        foreach (var (name, rawDeciKelvin) in rows)
+        foreach (var (name, rawDeciKelvin, criticalTripDeciKelvin) in rows)
         {
+            if (IsAcpiCriticalTripDummy(rawDeciKelvin, criticalTripDeciKelvin))
+                continue;
+
             var c = HardwareMonitorService.DeciKelvinToCelsius(rawDeciKelvin);
             if (c.HasValue)
                 samples.Add((name, c.Value));
@@ -503,13 +863,15 @@ internal sealed class CpuTempProbe : IDisposable
                 continue;
 
             var name = instanceName ?? string.Empty;
+            // Check non-CPU exclusions BEFORE generic zone tokens so WMI paths like "ACPI\ThermalZone\BAT0_0" or "PCH0_0" are never promoted.
+            if (ContainsAny(name, "BAT", "CHG", "WIFI", "WLAN", "SSD", "NVME", "DISK", "AMB", "PCH", "VRM", "MOS", "GPU", "SKIN", "DIMM", "MEM"))
+                continue;
+
             int tier = 1;
             if (ContainsAny(name, "CPU", "PKG", "PROC", "CORE"))
                 tier = 3;
-            else if (ContainsAny(name, "TZ00", "TZ01", "THRM", "TZS0", "ACPI"))
+            else if (ContainsAny(name, "TZ00", "TZ01", "THRM", "TZS0"))
                 tier = 2;
-            else if (ContainsAny(name, "BAT", "CHG", "WIFI", "WLAN", "SSD", "NVME", "DISK", "AMB"))
-                tier = 0;
 
             if (tier > bestTier || (tier == bestTier && (!bestTemp.HasValue || c.Value > bestTemp.Value)))
             {
@@ -614,10 +976,16 @@ internal sealed class CpuTempProbe : IDisposable
             ContainsAny(sensorName, "GPU", "NVIDIA", "Radeon", "GeForce", "NVMe", "SSD", "SMART", "Drive", "Battery", "DIMM"))
             return 0;
 
-        if (ContainsAny(label, "CPU Package", "Tctl/Tdie", "Tdie", "CPU Die (average)", "Core Max"))
+        if (ContainsAny(label, "CPU Die (average)", "Core Average"))
+            return 105;
+
+        if (ContainsAny(label, "CPU Package", "Tctl/Tdie", "Tdie"))
             return 100;
 
-        if (ContainsAny(label, "CPU (Tctl)", "CPU Core", "CPU IA Cores", "Core Average", "Package"))
+        if (ContainsAny(label, "Core Max"))
+            return 90;
+
+        if (ContainsAny(label, "CPU (Tctl)", "CPU Core", "CPU IA Cores", "Package"))
             return 85;
 
         if (ContainsAny(label, "Core 0", "Core #0", "Core #1", "P-Core 0", "CPU"))
@@ -727,9 +1095,72 @@ internal sealed class CpuTempProbe : IDisposable
             return TryQueryPair(wmiNamespace, wql, "Name", "Value", out results);
         }
 
-        public static bool TryQueryThermalZones(string wmiNamespace, string wql, out List<(string Name, double Value)> results)
+        public static bool TryQueryThermalZones(string wmiNamespace, string wql, out List<(string Name, double Value, double? CriticalTrip)> results)
         {
-            return TryQueryPair(wmiNamespace, wql, "InstanceName", "CurrentTemperature", out results);
+            results = new List<(string Name, double Value, double? CriticalTrip)>();
+            IWbemLocator? locator = null;
+            IWbemServices? services = null;
+            IEnumWbemClassObject? enumerator = null;
+            try
+            {
+                if (!TryConnect(wmiNamespace, out locator, out services) || services == null)
+                    return false;
+
+                int hr = services.ExecQuery("WQL", wql, WbemFlagForwardOnly | WbemFlagReturnImmediately, IntPtr.Zero, out enumerator);
+                if (hr < 0 || enumerator == null)
+                    return false;
+
+                SetProxyBlanket<IEnumWbemClassObject>(enumerator);
+
+                while (true)
+                {
+                    hr = enumerator.Next(WbemTimeoutMs, 1, out var rawObj, out uint returned);
+                    if (hr < 0)
+                        return false;
+                    if (returned == 0 || rawObj == IntPtr.Zero)
+                        break;
+
+                    IWbemClassObject? obj = null;
+                    try
+                    {
+                        obj = (IWbemClassObject)Marshal.GetObjectForIUnknown(rawObj);
+                        if (obj.Get("InstanceName", 0, out var nameObj, out _, out _) >= 0 &&
+                            obj.Get("CurrentTemperature", 0, out var valObj, out _, out _) >= 0 &&
+                            TryParseWmiRow(nameObj, valObj, out var name, out var val))
+                        {
+                            double? crit = null;
+                            if (obj.Get("CriticalTripPoint", 0, out var critObj, out _, out _) >= 0 &&
+                                TryParseWmiRow(null, critObj, out _, out var critVal) &&
+                                critVal > 0.0)
+                            {
+                                crit = critVal;
+                            }
+                            results.Add((name, val, crit));
+                        }
+                    }
+                    catch
+                    {
+                        // Skip malformed or unconvertible WMI row without aborting enumeration or disabling ACPI.
+                    }
+                    finally
+                    {
+                        ReleaseCom(obj);
+                        Marshal.Release(rawObj);
+                    }
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                ReleaseCom(enumerator);
+                ReleaseCom(services);
+                ReleaseCom(locator);
+            }
         }
 
         private static bool TryQueryPair(string wmiNamespace, string wql, string nameProp, string valProp, out List<(string Name, double Value)> results)
