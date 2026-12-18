@@ -120,7 +120,7 @@ public static partial class MarkdownLite
     static readonly Thickness MarginFootnote = new(12, 1.5, 0, 1.5);
     static readonly Thickness MarginFootnoteLabel = new(0, -4, 4, 0);
     static readonly Thickness MarginTask = new(2, 2.5, 0, 2.5);
-    static readonly Thickness MarginTaskBox = new(0, 0, 8, 0);
+    static readonly Thickness MarginTaskBox = new(0, 4, 8, 0);
     static readonly Thickness MarginOrdered = new(2, 1.5, 0, 1.5);
     static readonly Thickness PaddingCodeHeader = new(12, 6, 12, 6);
     static readonly Thickness PaddingQuote = new(12, 8, 12, 8);
@@ -1184,7 +1184,10 @@ public static partial class MarkdownLite
 
     static FrameworkElement MakeFootnote(string label, string text, string? linkBaseDir = null)
     {
-        var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = MarginFootnote };
+        var grid = new Grid { Margin = MarginFootnote };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
         var fnLabel = new TextBlock
         {
             Text = label,
@@ -1193,9 +1196,14 @@ public static partial class MarkdownLite
             VerticalAlignment = VerticalAlignment.Top,
         };
         fnLabel.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
-        sp.Children.Add(fnLabel);
-        sp.Children.Add(MakeText(text, 11.5, FontWeights.Normal, "TextSub", linkBaseDir));
-        return sp;
+        Grid.SetColumn(fnLabel, 0);
+
+        var bodyTb = MakeText(text, 11.5, FontWeights.Normal, "TextSub", linkBaseDir);
+        Grid.SetColumn(bodyTb, 1);
+
+        grid.Children.Add(fnLabel);
+        grid.Children.Add(bodyTb);
+        return grid;
     }
 
     static FrameworkElement MakeMathBlock(string formula)
@@ -1261,7 +1269,7 @@ public static partial class MarkdownLite
             CornerRadius = Radius4,
             BorderThickness = TaskBoxBorderThickness,
             Margin = MarginTaskBox,
-            VerticalAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
         };
         box.SetResourceReference(Border.BorderBrushProperty, done ? "Accent" : "TrackOff");
         if (done)
@@ -1303,10 +1311,14 @@ public static partial class MarkdownLite
         if (done)
             label.TextDecorations = TextDecorations.Strikethrough;
         var margin = block.Depth > 0 ? new Thickness(2 + block.Depth * 16, 2, 0, 2) : MarginTask;
-        var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = margin };
-        sp.Children.Add(box);
-        sp.Children.Add(label);
-        return sp;
+        var grid = new Grid { Margin = margin };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(box, 0);
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(box);
+        grid.Children.Add(label);
+        return grid;
     }
 
     /// <summary>

@@ -499,4 +499,328 @@ public class FluentNotesTests
             }
         });
     }
+
+    static MainWindow CreateShownMainWindow(double width, double height)
+    {
+        var win = new MainWindow
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000,
+            Top = -20000,
+            Width = width,
+            Height = height,
+        };
+        System.Windows.Application.Current.MainWindow = win;
+        win.Show();
+        WpfStaHost.Pump();
+        return win;
+    }
+
+    static void CleanupMainWindow(MainWindow win)
+    {
+        while (ThemeDialog.TryHandleEscape()) { }
+        var mdField = typeof(MainWindow).GetField("_mdView", PrivateInstance);
+        if (mdField?.GetValue(win) is MdToolView md)
+        {
+            if (md.FindName("MoreCommandsPopup") is Popup p)
+                p.IsOpen = false;
+            InvokeNonPublic(md, "SetDirty", false);
+        }
+        typeof(MainWindow).GetField("_suppressSaveOnClose", PrivateInstance)!.SetValue(win, true);
+        typeof(MainWindow).GetField("_forceExit", PrivateInstance)!.SetValue(win, true);
+        typeof(MainWindow).GetField("_mdCloseConfirmed", PrivateInstance)!.SetValue(win, true);
+        win.StopTodoTimers();
+        if (win.IsLoaded)
+            win.Close();
+        TodoStorage.ResetForTests();
+        LauncherStorage.ResetForTests();
+        AppSettings.ResetCurrentForTests();
+        WpfStaHost.Pump();
+    }
+
+    static MdToolView SwitchMainWindowToNotes(MainWindow win)
+    {
+        var navMd = (RadioButton)win.FindName("NavMd")!;
+        navMd.IsChecked = true;
+        navMd.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        WpfStaHost.Pump();
+        return Assert.IsType<MdToolView>(typeof(MainWindow).GetField("_mdView", PrivateInstance)!.GetValue(win));
+    }
+
+    [Fact]
+    public void CommandBar_At480x540_WrapsWithoutClippingOrOverlap_InEnglishAndChinese()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+        var prevLang = Loc.Lang;
+        try
+        {
+            WpfStaHost.Run(() =>
+            {
+                var win = CreateShownMainWindow(480, 540);
+                try
+                {
+                    var view = SwitchMainWindowToNotes(win);
+                    var cmdBar = (Border)view.FindName("CommandBarBorder")!;
+                    var btnNames = new[]
+                    {
+                        "NewBtn", "OpenBtn", "SaveBtn", "OutlineToggleBtn", "MoreCommandsBtn",
+                        "EditModeBtn", "SplitBtn", "ModeBtn",
+                    };
+
+                    foreach (var lang in new[] { "en", "zh" })
+                    {
+                        Loc.SetLang(lang);
+                        view.UpdateLayout();
+                        WpfStaHost.Pump();
+
+                        var rects = new List<(string Name, Rect Bounds)>();
+                        foreach (var name in btnNames)
+                        {
+                            var btn = (Button)view.FindName(name)!;
+                            Assert.True(btn.ActualWidth > 0 && btn.ActualHeight > 0, $"{name} ({lang}) must have non-zero size");
+                            var bounds = btn.TransformToAncestor(cmdBar)
+                                .TransformBounds(new Rect(0, 0, btn.ActualWidth, btn.ActualHeight));
+
+                            Assert.True(bounds.Left >= -0.5, $"{name} ({lang}) clipped left: {bounds.Left}");
+                            Assert.True(bounds.Top >= -0.5, $"{name} ({lang}) clipped top: {bounds.Top}");
+                            Assert.True(bounds.Right <= cmdBar.ActualWidth + 0.5,
+                                $"{name} ({lang}) clipped right: {bounds.Right} > {cmdBar.ActualWidth}");
+                            Assert.True(bounds.Bottom <= cmdBar.ActualHeight + 0.5,
+                                $"{name} ({lang}) clipped bottom: {bounds.Bottom} > {cmdBar.ActualHeight}");
+                            rects.Add((name, bounds));
+                        }
+
+                        for (int i = 0; i < rects.Count; i++)
+                        {
+                            for (int j = i + 1; j < rects.Count; j++)
+                            {
+                                var inter = Rect.Intersect(rects[i].Bounds, rects[j].Bounds);
+                                double overlapArea = inter.IsEmpty ? 0 : inter.Width * inter.Height;
+                                Assert.True(overlapArea <= 0.5,
+                                    $"{rects[i].Name} and {rects[j].Name} ({lang}) overlap by {overlapArea:F1}px²");
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    CleanupMainWindow(win);
+                }
+            });
+        }
+        finally
+        {
+            Loc.Init(prevLang);
+        }
+    }
+
+    [Fact]
+    public void Sidebars_At480x540_AreMutuallyExclusive_PreserveEditorWidth_AndKeepCloseBtnInBounds()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+        var prevLang = Loc.Lang;
+        try
+        {
+            Loc.Init("en");
+            WpfStaHost.Run(() =>
+            {
+                var win = CreateShownMainWindow(480, 540);
+                try
+                {
+                    var view = SwitchMainWindowToNotes(win);
+                    var editor = (TextBox)view.FindName("Editor")!;
+                    var outlineBtn = (Button)view.FindName("OutlineToggleBtn")!;
+                    var outlinePanel = (Border)view.FindName("OutlinePanel")!;
+                    var folderPanel = (Border)view.FindName("FolderSearchPanel")!;
+                    var closeFolderBtn = (Button)view.FindName("CloseFolderSearchBtn")!;
+                    var pickFolderBtn = (Button)view.FindName("PickSearchFolderBtn")!;
+
+                    editor.Text = "# Heading 1\nBody\n## Heading 2\nBody\n### Heading 3";
+                    WpfStaHost.Pump();
+
+                    // 1) Open OutlinePanel at 480x540 (< 640px)
+                    outlineBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    WpfStaHost.Pump();
+                    Assert.Equal(Visibility.Visible, outlinePanel.Visibility);
+                    Assert.True(editor.ActualWidth >= 165, $"Expected Editor.ActualWidth >= 165 with Outline open, got {editor.ActualWidth}");
+
+                    // 2) Open FolderSearchPanel at 480x540 -> auto-hides OutlinePanel, responsive 216px width
+                    InvokeNonPublic(view, "ToggleFolderSearchPanel");
+                    view.UpdateLayout();
+                    WpfStaHost.Pump();
+                    Assert.Equal(Visibility.Collapsed, outlinePanel.Visibility);
+                    Assert.Equal(Visibility.Visible, folderPanel.Visibility);
+                    Assert.Equal(216.0, folderPanel.Width, 1);
+                    Assert.True(editor.ActualWidth >= 150, $"Expected Editor.ActualWidth >= 150 with FolderSearch open, got {editor.ActualWidth}");
+
+                    var closeInView = closeFolderBtn.TransformToAncestor(view)
+                        .TransformBounds(new Rect(0, 0, closeFolderBtn.ActualWidth, closeFolderBtn.ActualHeight));
+                    Assert.True(closeInView.Left >= 0 && closeInView.Right <= view.ActualWidth + 0.5,
+                        $"CloseFolderSearchBtn out of MdToolView bounds: [{closeInView.Left:F1}..{closeInView.Right:F1}] vs {view.ActualWidth:F1}");
+
+                    var pickInView = pickFolderBtn.TransformToAncestor(view)
+                        .TransformBounds(new Rect(0, 0, pickFolderBtn.ActualWidth, pickFolderBtn.ActualHeight));
+                    Assert.True(pickInView.Left >= 0 && pickInView.Right <= view.ActualWidth + 0.5,
+                        $"PickSearchFolderBtn out of MdToolView bounds: [{pickInView.Left:F1}..{pickInView.Right:F1}] vs {view.ActualWidth:F1}");
+
+                    // 3) Clicking OutlineToggleBtn while FolderSearchPanel is open at < 640 auto-closes FolderSearchPanel
+                    outlineBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    view.UpdateLayout();
+                    WpfStaHost.Pump();
+                    Assert.Equal(Visibility.Visible, outlinePanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, folderPanel.Visibility);
+                    Assert.True(editor.ActualWidth >= 165);
+
+                    // 4) Widen to 960 (>= 640) so both sidebars can be open simultaneously, then shrink < 640 -> Outline auto-collapses
+                    win.Width = 960;
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+                    InvokeNonPublic(view, "ToggleFolderSearchPanel");
+                    WpfStaHost.Pump();
+                    Assert.Equal(Visibility.Visible, outlinePanel.Visibility);
+                    Assert.Equal(Visibility.Visible, folderPanel.Visibility);
+                    Assert.Equal(262.0, folderPanel.Width, 1);
+
+                    win.Width = 480;
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+                    Assert.Equal(Visibility.Collapsed, outlinePanel.Visibility);
+                    Assert.Equal(Visibility.Visible, folderPanel.Visibility);
+                    Assert.Equal(216.0, folderPanel.Width, 1);
+                    Assert.True(editor.ActualWidth >= 150, $"Expected Editor.ActualWidth >= 150 after resize down, got {editor.ActualWidth}");
+                }
+                finally
+                {
+                    CleanupMainWindow(win);
+                }
+            });
+        }
+        finally
+        {
+            Loc.Init(prevLang);
+        }
+    }
+
+    [Fact]
+    public void Default680x720MainWindow_EnablesSplitBtn_AndMarkdownLiteTasksAndFootnotesWrapWithin220px()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"en","MinimizeToTray":false,"FirstRunGuideShown":true,"MdSplit":true}""");
+        var prevLang = Loc.Lang;
+        try
+        {
+            Loc.Init("en");
+            WpfStaHost.Run(() =>
+            {
+                var win = CreateShownMainWindow(680, 720);
+                try
+                {
+                    var view = SwitchMainWindowToNotes(win);
+                    var splitBtn = (Button)view.FindName("SplitBtn")!;
+                    var splitHandle = (GridSplitter)view.FindName("SplitHandle")!;
+                    var editor = (TextBox)view.FindName("Editor")!;
+                    var previewList = (ItemsControl)view.FindName("PreviewList")!;
+
+                    Assert.True(view.ActualWidth >= 600, $"Expected MdToolView.ActualWidth >= 600 at 680x720, got {view.ActualWidth}");
+                    Assert.True(splitBtn.IsEnabled, "SplitBtn must be enabled at default 680x720 MainWindow width");
+                    Assert.Equal(Visibility.Visible, splitHandle.Visibility);
+                    Assert.Equal(Visibility.Visible, editor.Visibility);
+                    Assert.Equal(Visibility.Visible, previewList.Visibility);
+                }
+                finally
+                {
+                    CleanupMainWindow(win);
+                }
+
+                // Verify MarkdownLite task items and footnotes wrap cleanly within a narrow 220px container
+                Theme.EnsureRegistered();
+                Theme.Apply(Theme.Light);
+                const string narrowMd =
+                    "- [x] Primary buttons and long task descriptions wrap cleanly inside narrow split preview panes without clipping\n" +
+                    "[^note]: Long footnote body text also wraps cleanly within a narrow 220px container instead of overflowing horizontally";
+                var parsed = MarkdownLite.Parse(narrowMd);
+                Assert.Equal(2, parsed.Blocks.Count);
+
+                var taskEl = MarkdownLite.CreateElement(parsed.Blocks[0], _ => null);
+                taskEl.Measure(new Size(220, double.PositiveInfinity));
+                Assert.True(taskEl.DesiredSize.Width <= 220.0,
+                    $"Expected task DesiredSize.Width <= 220, got {taskEl.DesiredSize.Width}");
+                Assert.True(taskEl.DesiredSize.Height > 36.0,
+                    $"Expected wrapped multi-line task DesiredSize.Height > 36, got {taskEl.DesiredSize.Height}");
+
+                var fnEl = MarkdownLite.CreateElement(parsed.Blocks[1], _ => null);
+                fnEl.Measure(new Size(220, double.PositiveInfinity));
+                Assert.True(fnEl.DesiredSize.Width <= 220.0,
+                    $"Expected footnote DesiredSize.Width <= 220, got {fnEl.DesiredSize.Width}");
+                Assert.True(fnEl.DesiredSize.Height > 32.0,
+                    $"Expected wrapped multi-line footnote DesiredSize.Height > 32, got {fnEl.DesiredSize.Height}");
+            });
+        }
+        finally
+        {
+            Loc.Init(prevLang);
+        }
+    }
+
+    [Fact]
+    public void MoreCommandsPopup_FocusesRecentBtnOnOpen_AndOutlineItemsUseCharacterEllipsis()
+    {
+        using var sb = new SandboxScope();
+        WpfStaHost.Run(() =>
+        {
+            using var host = new NotesHost(width: 960, height: 680);
+            var view = host.View;
+            var editor = (TextBox)view.FindName("Editor")!;
+            var moreBtn = (Button)view.FindName("MoreCommandsBtn")!;
+            var popup = (Popup)view.FindName("MoreCommandsPopup")!;
+            var recentBtn = (Button)view.FindName("RecentBtn")!;
+            var outlineList = (StackPanel)view.FindName("OutlineList")!;
+            var findBar = (Border)view.FindName("FindBar")!;
+            var summaryTb = (TextBlock)view.FindName("StatusSummaryTb")!;
+
+            // 1) Opening MoreCommandsPopup moves focus to RecentBtn so Up/Down/Tab cycle works immediately
+            moreBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WpfStaHost.Pump();
+            Assert.True(popup.IsOpen);
+            Assert.True(recentBtn.IsFocused, "RecentBtn must receive focus when MoreCommandsPopup opens");
+            Assert.Same(recentBtn, Keyboard.FocusedElement);
+
+            // Esc still closes MoreCommandsPopup cleanly
+            var escArgs = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(host.Win)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent,
+            };
+            view.RaiseEvent(escArgs);
+            WpfStaHost.Pump();
+            Assert.False(popup.IsOpen);
+
+            // 2) OutlineList items create TextBlock with CharacterEllipsis and full-title ToolTip
+            const string longHeading = "Section 1: CommandBar Layout And Responsive Ellipsis Verification Heading";
+            editor.Text = $"# {longHeading}\n## Subheading Two";
+            WpfStaHost.Pump();
+            Assert.Equal(2, outlineList.Children.Count);
+
+            var firstOutlineBtn = Assert.IsType<Button>(outlineList.Children[0]);
+            var outlineTb = Assert.IsType<TextBlock>(firstOutlineBtn.Content);
+            Assert.Equal(TextTrimming.CharacterEllipsis, outlineTb.TextTrimming);
+            Assert.Equal(longHeading, outlineTb.ToolTip);
+            Assert.Equal(longHeading, firstOutlineBtn.ToolTip);
+
+            // 3) Direct FindBar.Visibility toggle also collapses/restores StatusSummaryTb via XAML DataTrigger
+            Assert.Equal(Visibility.Visible, summaryTb.Visibility);
+            findBar.Visibility = Visibility.Visible;
+            WpfStaHost.Pump();
+            Assert.Equal(Visibility.Collapsed, summaryTb.Visibility);
+            findBar.Visibility = Visibility.Collapsed;
+            WpfStaHost.Pump();
+            Assert.Equal(Visibility.Visible, summaryTb.Visibility);
+        });
+    }
 }

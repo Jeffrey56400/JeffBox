@@ -31,7 +31,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="8,5" />
-            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="Margin" Value="0,1,2,1" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource MdBtnFocusVisual}" />
@@ -336,8 +336,8 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 左侧高频主操作组 + 更多收纳浮层 -->
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- 左侧高频主操作组 + 更多收纳浮层（窄宽自动换行，永不裁切右侧按钮） -->
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="NewBtn" Style="{StaticResource MdCommandBarBtn}" Tag="&#xE710;"
                             Content="{Binding [MdNew], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [MdNew], Source={x:Static svc:Loc.Instance}}"
@@ -359,7 +359,7 @@
                             Content="{Binding [MdOutlineTitle], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [MdOutlineTitle], Source={x:Static svc:Loc.Instance}}"
                             Click="OutlineToggleBtn_Click" />
-                    <Button x:Name="MoreCommandsBtn" Style="{StaticResource MdCommandBarBtn}" Tag="&#xE712;" Margin="0"
+                    <Button x:Name="MoreCommandsBtn" Style="{StaticResource MdCommandBarBtn}" Tag="&#xE712;" Margin="0,1,0,1"
                             Content="{Binding [More], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [Md.MoreCommands], Source={x:Static svc:Loc.Instance}}"
                             ToolTip="{Binding [Md.MoreCommands], Source={x:Static svc:Loc.Instance}}"
@@ -414,7 +414,7 @@
                             </StackPanel>
                         </Border>
                     </Popup>
-                </StackPanel>
+                </WrapPanel>
             </DockPanel>
         </Border>
 
@@ -442,7 +442,18 @@
                 <TextBlock x:Name="StatusSummaryTb" Grid.Column="1" FontSize="11"
                            Foreground="{DynamicResource TextFaint}"
                            VerticalAlignment="Center"
-                           Margin="12,0,2,0" />
+                           Margin="12,0,2,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Visible" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Visibility, ElementName=FindBar}" Value="Visible">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
 
                 <Border x:Name="FindBar" Grid.Column="1" Visibility="Collapsed" Margin="8,0,0,0"
                         Background="{DynamicResource Card}"
@@ -553,7 +564,8 @@
                                        Text="{Binding [MdOutlineTitle], Source={x:Static svc:Loc.Instance}}" />
                         </StackPanel>
                     </Border>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,4,2,6">
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" Margin="0,4,2,6">
                         <StackPanel x:Name="OutlineList" />
                     </ScrollViewer>
                 </Grid>
@@ -704,13 +716,13 @@
                                     ToolTip="{Binding [Md.Close], Source={x:Static svc:Loc.Instance}}"
                                     Click="CloseFolderSearchBtn_Click" />
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE721;" FontSize="11.5"
+                        <DockPanel VerticalAlignment="Center" LastChildFill="True">
+                            <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE721;" FontSize="11.5"
                                        Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,6,0" />
                             <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}"
-                                       VerticalAlignment="Center"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        Text="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}" />
-                        </StackPanel>
+                        </DockPanel>
                     </DockPanel>
 
                     <DockPanel Grid.Row="1" LastChildFill="True" Margin="0,0,0,6">

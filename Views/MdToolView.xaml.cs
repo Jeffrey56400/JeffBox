@@ -99,7 +99,11 @@ public partial class MdToolView : UserControl
 
     // 超过 2MB 自动切只读阅读
     const long ReadOnlyBytes = 2 * 1024 * 1024;
-    const double SplitMinWidth = 680;
+    const double SplitMinWidth = 600;
+    const double NarrowSidebarThreshold = 640;
+    const double CompactFolderSearchThreshold = 520;
+    const double FolderSearchCompactWidth = 216;
+    const double FolderSearchDefaultWidth = 262;
     public const double SinglePanePreviewMaxWidth = 820.0;
 
     public static readonly DependencyProperty PreviewColumnMaxWidthProperty = DependencyProperty.Register(
@@ -171,8 +175,17 @@ public partial class MdToolView : UserControl
 
         Loaded += MdToolView_Loaded;
         Unloaded += MdToolView_Unloaded;
-        SizeChanged += (_, _) => UpdateSplitState();
+        SizeChanged += (_, _) =>
+        {
+            UpdateResponsiveSidebars();
+            UpdateSplitState();
+        };
         IsVisibleChanged += (_, _) => SyncVisibilityState();
+        FolderSearchPanel.IsVisibleChanged += (_, _) =>
+        {
+            if (FolderSearchPanel.Visibility == Visibility.Visible)
+                UpdateResponsiveSidebars();
+        };
 
         var st = AppSettings.Current;
         _splitRatio = ClampSplitRatio(st.MdSplitRatio);
@@ -252,6 +265,7 @@ public partial class MdToolView : UserControl
             _hostWindow.StateChanged += HostWindow_StateChanged;
             _hostWindow.Closed += HostWindow_Closed;
         }
+        UpdateResponsiveSidebars();
         UpdateSplitState();
         RefreshLocale();
         SyncVisibilityState();
@@ -652,9 +666,6 @@ public partial class MdToolView : UserControl
             _cachedStatsSourceLen = text.Length;
         }
         StatusSummaryTb.Text = Loc.F("Md.StatusSummaryFmt", _cachedLineCount, _cachedCharCount);
-        StatusSummaryTb.Visibility = FindBar.Visibility == Visibility.Visible
-            ? Visibility.Collapsed
-            : Visibility.Visible;
     }
 
     // ---------- 更多操作浮层 ----------
@@ -680,6 +691,11 @@ public partial class MdToolView : UserControl
             return;
         }
         MoreCommandsPopup.IsOpen = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (MoreCommandsPopup.IsOpen)
+                RecentBtn?.Focus();
+        }), DispatcherPriority.Input);
     }
 
     void MoreCommandsPopup_Closed(object? sender, EventArgs e)
@@ -1496,10 +1512,41 @@ public partial class MdToolView : UserControl
         }
     }
 
+    double EffectiveViewWidth =>
+        ActualWidth > 0 ? ActualWidth : (double.IsFinite(Width) && Width > 0 ? Width : 0);
+
+    bool IsNarrowSidebarWidth =>
+        EffectiveViewWidth > 0 && EffectiveViewWidth < NarrowSidebarThreshold;
+
+    void UpdateFolderSearchPanelWidth()
+    {
+        double w = EffectiveViewWidth;
+        double targetWidth = w > 0 && w < CompactFolderSearchThreshold
+            ? FolderSearchCompactWidth
+            : FolderSearchDefaultWidth;
+        if (Math.Abs(FolderSearchPanel.Width - targetWidth) > 0.1)
+            FolderSearchPanel.Width = targetWidth;
+    }
+
+    void UpdateResponsiveSidebars()
+    {
+        UpdateFolderSearchPanelWidth();
+        if (IsNarrowSidebarWidth &&
+            FolderSearchPanel.Visibility == Visibility.Visible &&
+            OutlinePanel.Visibility == Visibility.Visible)
+        {
+            _outlineUserOpen = false;
+            UpdateOutlineControls();
+        }
+    }
+
     void OutlineToggleBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_outline.Count == 0) return;
-        _outlineUserOpen = OutlinePanel.Visibility != Visibility.Visible;
+        bool wantOpen = OutlinePanel.Visibility != Visibility.Visible;
+        if (wantOpen && IsNarrowSidebarWidth && FolderSearchPanel.Visibility == Visibility.Visible)
+            CloseFolderSearchPanelCore(restoreFocus: false);
+        _outlineUserOpen = wantOpen;
         UpdateOutlineControls();
     }
 
@@ -1510,6 +1557,8 @@ public partial class MdToolView : UserControl
         OutlineToggleBtn.ToolTip = Loc.Get(hasHeadings ? "Md.OutlineToggleTip" : "Md.OutlineEmptyTip");
 
         bool shouldShow = hasHeadings && (_outlineUserOpen ?? (_outline.Count >= 3 && (_previewMode || _splitActive)));
+        if (shouldShow && IsNarrowSidebarWidth && FolderSearchPanel.Visibility == Visibility.Visible)
+            shouldShow = false;
         OutlinePanel.Visibility = shouldShow ? Visibility.Visible : Visibility.Collapsed;
 
         if (shouldShow)
@@ -1639,9 +1688,17 @@ public partial class MdToolView : UserControl
             var idx = i;
             var (level, text, _) = _outline[i];
             var display = text.Length == 0 ? " " : text;
+            var tip = text.Length > 0 ? text : null;
+            var tb = new TextBlock
+            {
+                Text = display,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = tip,
+            };
             var btn = new Button
             {
-                Content = display,
+                Content = tb,
+                ToolTip = tip,
                 FontSize = level <= 1 ? 12 : 11,
                 FontWeight = level <= 1 ? FontWeights.SemiBold : FontWeights.Normal,
                 Margin = new Thickness(6 + (level - 1) * 10, 1, 6, 1),
@@ -1821,7 +1878,6 @@ public partial class MdToolView : UserControl
     void OpenFindBar()
     {
         FindBar.Visibility = Visibility.Visible;
-        StatusSummaryTb.Visibility = Visibility.Collapsed;
         FindBox.Focus();
         FindBox.SelectAll();
     }
@@ -1857,12 +1913,8 @@ public partial class MdToolView : UserControl
         _selection.ClearFindHighlight();
         _findNoMatch = false;
         if (FindBar.Visibility == Visibility.Collapsed)
-        {
-            StatusSummaryTb.Visibility = Visibility.Visible;
             return;
-        }
         FindBar.Visibility = Visibility.Collapsed;
-        StatusSummaryTb.Visibility = Visibility.Visible;
         FocusEditor();
     }
 
@@ -2209,11 +2261,14 @@ public partial class MdToolView : UserControl
 
     void CloseFolderSearchBtn_Click(object sender, RoutedEventArgs e) => CloseFolderSearchPanel();
 
-    void CloseFolderSearchPanel()
+    void CloseFolderSearchPanel() => CloseFolderSearchPanelCore(restoreFocus: true);
+
+    void CloseFolderSearchPanelCore(bool restoreFocus)
     {
         FolderSearchPanel.Visibility = Visibility.Collapsed;
         ReleaseSearchAndImageCaches(clearFolderIndex: true);
-        FocusEditor();
+        if (restoreFocus)
+            FocusEditor();
     }
 
     void ToggleFolderSearchPanel()
@@ -2225,6 +2280,12 @@ public partial class MdToolView : UserControl
             return;
         }
 
+        if (IsNarrowSidebarWidth && OutlinePanel.Visibility == Visibility.Visible)
+        {
+            _outlineUserOpen = false;
+            UpdateOutlineControls();
+        }
+        UpdateFolderSearchPanelWidth();
         FolderSearchPanel.Visibility = Visibility.Visible;
         if (string.IsNullOrEmpty(_folderIndex.CurrentFolder))
         {

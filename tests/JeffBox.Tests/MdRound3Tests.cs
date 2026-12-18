@@ -103,7 +103,7 @@ public class MdRound3Tests
                         Assert.NotEqual(listColor, blockColor);
                     }
 
-                    var taskRow = hosts.Select(h => h.Content).OfType<StackPanel>().First();
+                    var taskRow = hosts.Select(h => h.Content).OfType<Grid>().First();
                     var checkBorder = (Border)taskRow.Children[0];
                     var checkMark = (TextBlock)checkBorder.Child;
                     Assert.Equal(Theme.Color("OnAccent", mode), ((SolidColorBrush)checkMark.Foreground).Color);
