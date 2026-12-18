@@ -58,6 +58,11 @@ static class Native
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern uint GetDoubleClickTime();
 
+    public const int WM_DISPLAYCHANGE = 0x007E;
+    public const int WM_NCHITTEST = 0x0084;
+    public const int HTTRANSPARENT = -1;
+    public const int WM_MOUSEACTIVATE = 0x0021;
+    public const int MA_NOACTIVATE = 3;
     public const int WM_DPICHANGED = 0x02E0;
     public const int MDT_EFFECTIVE_DPI = 0;
     public const uint MONITORINFOF_PRIMARY = 1;
@@ -95,17 +100,20 @@ static class Native
         }
     }
 
-    public static uint GetMonitorDpiSafe(IntPtr hMonitor)
+    public static uint GetMonitorDpiSafe(IntPtr hMonitor) =>
+        GetMonitorDpiPairSafe(hMonitor).DpiX;
+
+    public static (uint DpiX, uint DpiY) GetMonitorDpiPairSafe(IntPtr hMonitor)
     {
-        if (hMonitor == IntPtr.Zero) return 96;
+        if (hMonitor == IntPtr.Zero) return (96, 96);
         try
         {
-            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0 && dpiX > 0)
-                return dpiX;
+            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out var dpiX, out var dpiY) == 0 && dpiX > 0)
+                return (dpiX, dpiY > 0 ? dpiY : dpiX);
         }
         catch (EntryPointNotFoundException) { }
         catch (DllNotFoundException) { }
-        return 96;
+        return (96, 96);
     }
 
     public static List<(RECT WorkArea, bool IsPrimary, uint Dpi)> EnumMonitorInfos()
@@ -159,8 +167,28 @@ static class Native
         public uint dwFlags;
     }
 
+    [System.Runtime.InteropServices.StructLayout(
+        System.Runtime.InteropServices.LayoutKind.Sequential,
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    public struct MONITORINFOEXW
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.ByValTStr,
+            SizeConst = 32)]
+        public string? szDevice;
+    }
+
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint MONITOR_DEFAULTTONEAREST = 2;
-    public const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
@@ -170,6 +198,9 @@ static class Native
 
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -181,7 +212,11 @@ static class Native
     // Z 序遮挡检测 & 前台唤醒兜底
     public const uint GW_HWNDPREV = 3;
     public const int GWL_EXSTYLE = -20;
+    public const long WS_EX_TOPMOST = 0x00000008L;
     public const long WS_EX_TRANSPARENT = 0x00000020L;
+    public const long WS_EX_TOOLWINDOW = 0x00000080L;
+    public const long WS_EX_LAYERED = 0x00080000L;
+    public const long WS_EX_NOACTIVATE = 0x08000000L;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     public const int DWMWA_CLOAKED = 14;
     public const int ASFW_ANY = -1;
@@ -206,6 +241,15 @@ static class Native
 
     public static nint GetWindowLongPtr(IntPtr hWnd, int nIndex) =>
         IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : GetWindowLong32(hWnd, nIndex);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    static extern nint SetWindowLongPtr64(IntPtr hWnd, int nIndex, nint dwNewLong);
+
+    public static nint SetWindowLongPtr(IntPtr hWnd, int nIndex, nint dwNewLong) =>
+        IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong) : SetWindowLong32(hWnd, nIndex, (int)dwNewLong);
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
