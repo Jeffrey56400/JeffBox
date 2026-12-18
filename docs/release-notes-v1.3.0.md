@@ -6,7 +6,7 @@
 
 ## 中文更新说明
 
-v1.3.0 是面向全工程视觉与交互体验的 **Windows 11 Fluent UI 彻底焕新版本**（同时完整兼容 **Windows 10**）：在不引入任何第三方 UI 库的前提下，全面重构窗口壳层材质、5 套 WCAG 校验强调色体系、Win11 双栏设置中心、待办去套娃子任务树与响应式右侧详情抽屉、笔记 Fluent 命令栏与阅读排版，以及启动器搜索顶栏与网格/紧凑列表双视图。全套自动化测试扩展至 **643 个全部通过**，Release 构建零警告。
+v1.3.0 是面向全工程视觉与交互体验的 **Windows 11 Fluent UI 彻底焕新版本**（同时完整兼容 **Windows 10**）：在不引入任何第三方 UI 库的前提下，全面重构窗口壳层材质、5 套 WCAG 校验强调色体系、Win11 双栏设置中心、待办去套娃子任务树与响应式右侧详情抽屉、笔记 Fluent 命令栏与阅读排版，以及启动器搜索顶栏与网格/紧凑列表双视图。全套自动化测试扩展至 **650 个全部通过**，Release 构建零警告。
 
 ### 🪟 Windows 11 Fluent 原生壳层与 Windows 10 无缝回退
 
@@ -48,7 +48,7 @@ v1.3.0 是面向全工程视觉与交互体验的 **Windows 11 Fluent UI 彻底�
 
 ## English Release Notes
 
-v1.3.0 delivers a full-project **Windows 11 Fluent UI Overhaul** with **seamless Windows 10 fallback** — built entirely on native .NET 9 + WPF + Win32 DWM with **zero third-party UI libraries**. Every surface has been redesigned: adaptive Mica / solid shell framing, 5 WCAG-verified accent color presets, a Win11 two-column Settings Center, a de-nested Todo subtask tree with a responsive split/overlay detail drawer, a Notes Fluent CommandBar with 3-state view switching and reader typography, and a search-first Launcher with `Alt+1..9` keycap badges and Grid/Compact List dual views. Verified by **643 passing automated tests** and zero Release build warnings.
+v1.3.0 delivers a full-project **Windows 11 Fluent UI Overhaul** with **seamless Windows 10 fallback** — built entirely on native .NET 9 + WPF + Win32 DWM with **zero third-party UI libraries**. Every surface has been redesigned: adaptive Mica / solid shell framing, 5 WCAG-verified accent color presets, a Win11 two-column Settings Center, a de-nested Todo subtask tree with a responsive split/overlay detail drawer, a Notes Fluent CommandBar with 3-state view switching and reader typography, and a search-first Launcher with `Alt+1..9` keycap badges and Grid/Compact List dual views. Verified by **650 passing automated tests** and zero Release build warnings.
 
 ### 🪟 Windows 11 Fluent Shell & Seamless Windows 10 Fallback
 
@@ -90,8 +90,8 @@ v1.3.0 delivers a full-project **Windows 11 Fluent UI Overhaul** with **seamless
 
 ### 📦 Download & Verification / 下载与校验
 
-- **`JeffBox.exe`** *(Recommended / 推荐)* — Framework-Dependent single-file exe (~3.19 MB, `3,347,594 B`, requires .NET Desktop Runtime 9.x x64).
-- **`JeffBox-SelfContained.exe`** — Compressed self-contained single-file exe (~62.99 MB, `66,047,446 B`, bundles .NET 9 runtime).
-- **`JeffBox-SelfContainedFast.exe`** — Uncompressed self-contained single-file exe (~140.33 MB, `147,150,506 B`, fastest self-contained launch, low private RAM).
+- **`JeffBox.exe`** *(Recommended / 推荐)* — Framework-Dependent single-file exe (~3.23 MB, `3,384,458 B`, requires .NET Desktop Runtime 9.x x64).
+- **`JeffBox-SelfContained.exe`** — Compressed self-contained single-file exe (~63.02 MB, `66,079,368 B`, bundles .NET 9 runtime).
+- **`JeffBox-SelfContainedFast.exe`** — Uncompressed self-contained single-file exe (~140.40 MB, `147,224,234 B`, fastest self-contained launch, low private RAM).
 - **`JeffBox-Setup-1.3.0.exe`** — Per-user Windows installer (`%LOCALAPPDATA%\Programs\JeffBox`, if included in release assets).
 - **`SHA256SUMS.txt`** — SHA-256 checksums for all release binaries.
