@@ -16,6 +16,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -44,11 +46,23 @@ jobs:
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP "jeffbox-release"
           & ./scripts/publish.ps1 -OutputDir $outDir
-          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
-          if ($null -ne $iscc) {
-              & $iscc.Source "/DSourceDir=$outDir" "/DOutputDir=$outDir" installer/JeffBox.iss
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccExe = if ($null -ne $isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $isccExe -and ${env:ProgramFiles(x86)}) {
+              $candidate = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+              if (Test-Path -LiteralPath $candidate) { $isccExe = $candidate }
+          }
+          if ($isccExe) {
+              Get-ChildItem -Path $outDir -Filter "JeffBox-Setup-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+              & $isccExe "/DSourceDir=$outDir" "/DOutputDir=$outDir" installer/JeffBox.iss
               if ($LASTEXITCODE -ne 0) {
                   throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+              }
+              $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              foreach ($installer in (Get-ChildItem -Path $outDir -Filter "JeffBox-Setup-*.exe" | Sort-Object Name)) {
+                  $hash = (Get-FileHash -Path $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                  [System.IO.File]::AppendAllText($sumsPath, "$hash  $($installer.Name)`n", $utf8NoBom)
               }
           }
 
@@ -58,3 +72,73 @@ jobs:
           name: jeffbox-win-x64
           path: ${{ runner.temp }}/jeffbox-release
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:RUNNER_TEMP "jeffbox-release"
+          $tag = $env:TAG_NAME
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+              throw "TAG_NAME is empty"
+          }
+
+          $assets = New-Object System.Collections.Generic.List[string]
+          foreach ($name in @("JeffBox.exe", "JeffBox-SelfContained.exe", "JeffBox-SelfContainedFast.exe")) {
+              $p = Join-Path $outDir $name
+              if (-not (Test-Path -LiteralPath $p)) {
+                  throw "Required release asset missing: $p"
+              }
+              $assets.Add($p)
+          }
+          foreach ($installer in (Get-ChildItem -Path $outDir -Filter "JeffBox-Setup-*.exe" -ErrorAction SilentlyContinue | Sort-Object Name)) {
+              $assets.Add($installer.FullName)
+          }
+          $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
+          if (-not (Test-Path -LiteralPath $sumsPath)) {
+              throw "Required checksum file missing: $sumsPath"
+          }
+          $assets.Add($sumsPath)
+
+          $notesFile = "docs/release-notes-$tag.md"
+          $hasNotesFile = Test-Path -LiteralPath $notesFile
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($exists) {
+              Write-Host "Release $tag already exists; updating assets and notes..."
+              $uploadArgs = @("release", "upload", $tag, "--repo", $env:GITHUB_REPOSITORY, "--clobber") + $assets.ToArray()
+              & gh @uploadArgs
+              if ($LASTEXITCODE -ne 0) {
+                  throw "gh release upload failed with exit code $LASTEXITCODE"
+              }
+              if ($hasNotesFile) {
+                  & gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $tag --notes-file $notesFile
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "gh release edit failed with exit code $LASTEXITCODE"
+                  }
+              }
+          }
+          else {
+              Write-Host "Creating GitHub Release $tag..."
+              $createArgs = @("release", "create", $tag, "--repo", $env:GITHUB_REPOSITORY, "--title", $tag)
+              if ($hasNotesFile) {
+                  $createArgs += @("--notes-file", $notesFile)
+              }
+              else {
+                  $createArgs += @("--generate-notes")
+              }
+              $createArgs += $assets.ToArray()
+              & gh @createArgs
+              if ($LASTEXITCODE -ne 0) {
+                  throw "gh release create failed with exit code $LASTEXITCODE"
+              }
+          }
