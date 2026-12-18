@@ -384,7 +384,39 @@ public class FluentShellTodoTests
             var win = CreateShownWindow(width: 680, height: 720);
             try
             {
-                // 1) CardStyle has no per-card DropShadowEffect and uses 8px radius + 1px stroke
+                // 1b) TodoCheck & MiniCheck checkmark path rendered bounds center aligns within <= 1.5px of Fill circle center
+                foreach (var styleKey in new[] { "TodoCheck", "MiniCheck" })
+                {
+                    var cbStyle = Assert.IsType<Style>(win.FindResource(styleKey));
+                    var probeCb = new System.Windows.Controls.CheckBox { Style = cbStyle, IsChecked = true };
+                    var probeHost = new Border { Child = probeCb };
+                    probeHost.Measure(new Size(100, 100));
+                    probeHost.Arrange(new Rect(0, 0, 100, 100));
+                    probeCb.ApplyTemplate();
+                    probeHost.UpdateLayout();
+
+                    var fillEllipse = Assert.IsType<System.Windows.Shapes.Ellipse>(probeCb.Template.FindName("Fill", probeCb));
+                    var checkPath = Assert.IsType<System.Windows.Shapes.Path>(probeCb.Template.FindName("Check", probeCb));
+
+                    var fillBounds = fillEllipse.TransformToAncestor(probeCb)
+                        .TransformBounds(VisualTreeHelper.GetDescendantBounds(fillEllipse));
+                    var checkBounds = checkPath.TransformToAncestor(probeCb)
+                        .TransformBounds(VisualTreeHelper.GetDescendantBounds(checkPath));
+
+                    Assert.False(fillBounds.IsEmpty);
+                    Assert.False(checkBounds.IsEmpty);
+                    Assert.True(fillBounds.Width >= 13 && checkBounds.Width >= 5);
+
+                    double fillCenterX = fillBounds.Left + fillBounds.Width * 0.5;
+                    double fillCenterY = fillBounds.Top + fillBounds.Height * 0.5;
+                    double checkCenterX = checkBounds.Left + checkBounds.Width * 0.5;
+                    double checkCenterY = checkBounds.Top + checkBounds.Height * 0.5;
+
+                    Assert.True(Math.Abs(checkCenterX - fillCenterX) <= 1.5,
+                        $"{styleKey} Check X center ({checkCenterX:F2}) drifted from Fill X center ({fillCenterX:F2})");
+                    Assert.True(Math.Abs(checkCenterY - fillCenterY) <= 1.5,
+                        $"{styleKey} Check Y center ({checkCenterY:F2}) drifted from Fill Y center ({fillCenterY:F2})");
+                }
                 var cardStyle = Assert.IsType<Style>(win.FindResource("CardStyle"));
                 Assert.DoesNotContain(cardStyle.Setters.OfType<Setter>(), s => s.Property == UIElement.EffectProperty);
 
