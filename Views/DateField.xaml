@@ -4,14 +4,15 @@
              FontFamily="Segoe UI, Microsoft YaHei UI"
              SnapsToDevicePixels="True" UseLayoutRounding="True">
     <UserControl.Resources>
-        <!-- 日格按钮：Tag 驱动状态（selected=选中蓝底白字，today=蓝色加粗），仅 30 个格子无需更复杂的机制 -->
+        <!-- 日格按钮：Tag 驱动状态（selected=选中强调色底，today=强调色边框加粗） -->
         <Style x:Key="DayBtn" TargetType="Button">
             <Setter Property="Foreground" Value="{DynamicResource TextBody}" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" CornerRadius="8" Margin="1" Background="Transparent">
+                        <Border x:Name="Bd" CornerRadius="6" Margin="1" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="1" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -19,11 +20,13 @@
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
                             </Trigger>
                             <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="today">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
                                 <Setter Property="Foreground" Value="{DynamicResource Accent}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="selected">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
                                 <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                             </DataTrigger>
@@ -36,46 +39,72 @@
     <Grid>
         <Button x:Name="Field" Click="Field_Click" PreviewKeyDown="Field_PreviewKeyDown"
                 FocusVisualStyle="{StaticResource AppFocusVisual}"
-                Cursor="Hand" Height="32" MinWidth="138">
+                Cursor="Hand" Height="32" MinWidth="142">
             <Button.Template>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" Background="{DynamicResource Card}"
-                            BorderBrush="{DynamicResource Line}" BorderThickness="1.4"
-                            CornerRadius="8">
-                        <ContentPresenter VerticalAlignment="Center" Margin="10,0,10,0" />
+                    <Border x:Name="Bd" Background="{DynamicResource Surface2}"
+                            BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                            CornerRadius="6" SnapsToDevicePixels="True">
+                        <Grid>
+                            <ContentPresenter VerticalAlignment="Center" Margin="10,0,10,1" />
+                            <Border x:Name="FocusBar" Height="1" CornerRadius="0.5"
+                                    Margin="2,0,2,0" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource InputBottomIdle}"
+                                    IsHitTestVisible="False" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            <Setter TargetName="FocusBar" Property="Height" Value="2" />
+                            <Setter TargetName="FocusBar" Property="Background" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                        <DataTrigger Binding="{Binding IsOpen, ElementName=CalPopup}" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            <Setter TargetName="FocusBar" Property="Height" Value="2" />
+                            <Setter TargetName="FocusBar" Property="Background" Value="{DynamicResource Accent}" />
+                        </DataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Button.Template>
-            <StackPanel Orientation="Horizontal">
-                <TextBlock Text="&#xE787;" FontFamily="{StaticResource IconFont}" FontSize="12"
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="&#xE787;" FontFamily="{StaticResource IconFont}" FontSize="12"
                            Foreground="{DynamicResource TextSub}" VerticalAlignment="Center" />
-                <TextBlock x:Name="ValueText" FontSize="12.5" Margin="8,0,0,0"
-                           Foreground="{DynamicResource TextBody}" VerticalAlignment="Center" />
-            </StackPanel>
+                <TextBlock Grid.Column="1" x:Name="ValueText" FontSize="12.5" Margin="8,0,8,0"
+                           Foreground="{DynamicResource TextBody}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="2" Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="9.5"
+                           Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+            </Grid>
         </Button>
         <Popup x:Name="CalPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                Placement="Bottom" Margin="0,4,0,0"
                PreviewKeyDown="CalPopup_PreviewKeyDown">
-            <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}"
-                    BorderThickness="1.2" CornerRadius="12" Padding="8" Margin="0,0,8,8"
+            <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,8,8"
+                    SnapsToDevicePixels="True"
                     KeyboardNavigation.TabNavigation="Cycle">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.20" Color="{DynamicResource ShadowColor}" />
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270"
+                                      Opacity="0.22" Color="{DynamicResource ShadowColor}" />
                 </Border.Effect>
                 <StackPanel MinWidth="252">
                     <StackPanel x:Name="QuickRow" Orientation="Horizontal" Margin="2,2,2,8" />
                     <Grid Margin="2,0,2,6">
-                        <Button x:Name="PrevBtn" Width="26" Height="26" HorizontalAlignment="Left"
+                        <Button x:Name="PrevBtn" Width="28" Height="28" HorizontalAlignment="Left"
                                 FocusVisualStyle="{StaticResource AppFocusVisual}"
                                 Cursor="Hand" Click="PrevBtn_Click">
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7">
+                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6">
                                         <TextBlock Text="&#xE76B;" FontFamily="{StaticResource IconFont}" FontSize="10"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextSub}" />
@@ -93,7 +122,7 @@
                                 Click="TitleBtn_Click">
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="10,4">
+                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="10,4">
                                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                     <ControlTemplate.Triggers>
@@ -106,12 +135,12 @@
                             <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextMain}" />
                         </Button>
-                        <Button x:Name="NextBtn" Width="26" Height="26" HorizontalAlignment="Right"
+                        <Button x:Name="NextBtn" Width="28" Height="28" HorizontalAlignment="Right"
                                 FocusVisualStyle="{StaticResource AppFocusVisual}"
                                 Cursor="Hand" Click="NextBtn_Click">
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="7">
+                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6">
                                         <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextSub}" />

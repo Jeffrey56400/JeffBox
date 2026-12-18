@@ -122,6 +122,8 @@ public partial class HotkeyBox : UserControl
     {
         var focused = Box.IsKeyboardFocused && IsVisible;
         Box.SetResourceReference(Border.BorderBrushProperty, focused ? "Accent" : "Line");
+        FocusStrip.Height = focused ? 2.0 : 1.0;
+        FocusStrip.SetResourceReference(Border.BackgroundProperty, focused ? "Accent" : "InputBottomIdle");
         if (focused)
         {
             _comboPending = false;
@@ -146,6 +148,8 @@ public partial class HotkeyBox : UserControl
         _comboPending = false;
         _responderTimer.Stop();
         Box.SetResourceReference(Border.BorderBrushProperty, "Line");
+        FocusStrip.Height = 1.0;
+        FocusStrip.SetResourceReference(Border.BackgroundProperty, "InputBottomIdle");
         SetHotkey(Hotkey, _lastRegistered);
     }
 

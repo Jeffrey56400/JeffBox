@@ -29,6 +29,12 @@ public class AppSettings
     /// <summary>主题：light / dark / system</summary>
     public string Theme { get; set; } = Services.Theme.Light;
 
+    /// <summary>强调色预设：blue / system / emerald / violet / amber</summary>
+    public string AccentColor { get; set; } = Services.Theme.AccentBlue;
+
+    /// <summary>启动器视图模式：grid / list</summary>
+    public string LauncherViewMode { get; set; } = "grid";
+
     /// <summary>窗口始终置顶（Pin / Always on Top）</summary>
     public bool AlwaysOnTop { get; set; }
 
@@ -278,6 +284,8 @@ public class AppSettings
                 : rawTheme.Equals(Services.Theme.System, StringComparison.OrdinalIgnoreCase)
                     ? Services.Theme.System
                     : Services.Theme.Light;
+        s.AccentColor = NormalizeAccentColor(s.AccentColor);
+        s.LauncherViewMode = NormalizeLauncherViewMode(s.LauncherViewMode);
         s.RecentMd ??= "";
         s.RecentFiles ??= new List<string>();
         s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);
@@ -312,6 +320,30 @@ public class AppSettings
         {
             s.HwMonitorShowCpu = true;
         }
+    }
+
+    public static string NormalizeAccentColor(string? value)
+    {
+        var raw = value?.Trim();
+        if (string.IsNullOrEmpty(raw))
+            return Services.Theme.AccentBlue;
+        if (raw.Equals(Services.Theme.AccentSystem, StringComparison.OrdinalIgnoreCase))
+            return Services.Theme.AccentSystem;
+        if (raw.Equals(Services.Theme.AccentEmerald, StringComparison.OrdinalIgnoreCase))
+            return Services.Theme.AccentEmerald;
+        if (raw.Equals(Services.Theme.AccentViolet, StringComparison.OrdinalIgnoreCase))
+            return Services.Theme.AccentViolet;
+        if (raw.Equals(Services.Theme.AccentAmber, StringComparison.OrdinalIgnoreCase))
+            return Services.Theme.AccentAmber;
+        return Services.Theme.AccentBlue;
+    }
+
+    public static string NormalizeLauncherViewMode(string? value)
+    {
+        var raw = value?.Trim();
+        return string.Equals(raw, "list", StringComparison.OrdinalIgnoreCase)
+            ? "list"
+            : "grid";
     }
 
     internal void Normalize() => Normalize(this);
