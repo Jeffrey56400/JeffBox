@@ -58,6 +58,7 @@ public partial class MainWindow : Window
         SwitchLaunchCommand = new RelayCommand(() => SwitchTool(ToolTab.Launch));
 
         InitializeComponent();
+        _hwMonitorUiReady = true;
         Views.ThemeDialog.EnsureOwnerVisible = ShowFromTray;
         if (System.Windows.Application.Current is { } app)
             app.SessionEnding += App_SessionEnding;
@@ -258,6 +259,7 @@ public partial class MainWindow : Window
         if (!reset) return;
 
         _settings = AppSettings.ResetAfterCorruption();
+        SetHwMonitorDragUnlock(false);
         Loc.SetLang(_settings.Language);
         Theme.Apply(_settings.Theme);
         SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
@@ -296,6 +298,7 @@ public partial class MainWindow : Window
 
             case CloseAction.HideToTray:
                 e.Cancel = true;
+                SetHwMonitorDragUnlock(false);
                 if (!_suppressSaveOnClose)
                     SaveWindowBounds();
                 HideToTray(showTip: true);
@@ -454,6 +457,18 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.Escape && IsEventFromOpenDropdownOrPopup(e.OriginalSource as DependencyObject))
             return;
+
+        if (e.Key == Key.Escape && _hwMonitorDragUnlocked)
+        {
+            var focused = Keyboard.FocusedElement as DependencyObject;
+            var src = e.OriginalSource as DependencyObject ?? focused;
+            if (!IsInsideHotkeyBoxCapture(src) && !IsInsideHotkeyBoxCapture(focused))
+            {
+                SetHwMonitorDragUnlock(false);
+                e.Handled = true;
+                return;
+            }
+        }
 
         if (SettingsOverlay.Visibility == Visibility.Visible)
         {
@@ -738,9 +753,22 @@ public partial class MainWindow : Window
             ? WindowState.Normal
             : WindowState.Maximized;
 
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if ((e.Property == VisibilityProperty && e.NewValue is Visibility vis && vis != Visibility.Visible) ||
+            (e.Property == IsVisibleProperty && e.NewValue is false))
+        {
+            if (_hwMonitorDragUnlocked)
+                SetHwMonitorDragUnlock(false);
+        }
+    }
+
     protected override void OnStateChanged(EventArgs e)
     {
         base.OnStateChanged(e);
+        if (WindowState == WindowState.Minimized && _hwMonitorDragUnlocked)
+            SetHwMonitorDragUnlock(false);
         if (MaxBtnIcon != null)
             MaxBtnIcon.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         FixMaximizedMargin();

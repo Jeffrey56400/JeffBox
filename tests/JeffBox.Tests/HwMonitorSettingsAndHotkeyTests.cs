@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using TodoApp;
@@ -59,6 +60,13 @@ public class HwMonitorSettingsAndHotkeyTests
         Assert.Equal(0.72, fresh.HwMonitorOpacity, precision: 4);
         Assert.Equal("horizontal", fresh.HwMonitorLayout);
         Assert.Equal(1500, fresh.HwMonitorIntervalMs);
+        Assert.Equal(12.0, fresh.HwMonitorFontSize, precision: 4);
+        Assert.True(fresh.HwMonitorShowCpu);
+        Assert.True(fresh.HwMonitorShowGpu);
+        Assert.True(fresh.HwMonitorShowRam);
+        Assert.True(fresh.HwMonitorShowVram);
+        Assert.True(fresh.HwMonitorShowNet);
+        Assert.True(fresh.HwMonitorShowDisk);
 
         var loaded = AppSettings.Load();
         Assert.False(loaded.HwMonitorEnabled);
@@ -70,6 +78,13 @@ public class HwMonitorSettingsAndHotkeyTests
         Assert.Equal(0.72, loaded.HwMonitorOpacity, precision: 4);
         Assert.Equal("horizontal", loaded.HwMonitorLayout);
         Assert.Equal(1500, loaded.HwMonitorIntervalMs);
+        Assert.Equal(12.0, loaded.HwMonitorFontSize, precision: 4);
+        Assert.True(loaded.HwMonitorShowCpu);
+        Assert.True(loaded.HwMonitorShowGpu);
+        Assert.True(loaded.HwMonitorShowRam);
+        Assert.True(loaded.HwMonitorShowVram);
+        Assert.True(loaded.HwMonitorShowNet);
+        Assert.True(loaded.HwMonitorShowDisk);
     }
 
     [Fact]
@@ -87,6 +102,13 @@ public class HwMonitorSettingsAndHotkeyTests
             HwMonitorOpacity = 0.0,
             HwMonitorLayout = "vertical",
             HwMonitorIntervalMs = 2000,
+            HwMonitorFontSize = 18.0,
+            HwMonitorShowCpu = false,
+            HwMonitorShowGpu = true,
+            HwMonitorShowRam = false,
+            HwMonitorShowVram = true,
+            HwMonitorShowNet = false,
+            HwMonitorShowDisk = true,
         };
         s.Save();
 
@@ -100,6 +122,13 @@ public class HwMonitorSettingsAndHotkeyTests
         Assert.Equal(0.0, loaded.HwMonitorOpacity, precision: 4);
         Assert.Equal("vertical", loaded.HwMonitorLayout);
         Assert.Equal(2000, loaded.HwMonitorIntervalMs);
+        Assert.Equal(18.0, loaded.HwMonitorFontSize, precision: 4);
+        Assert.False(loaded.HwMonitorShowCpu);
+        Assert.True(loaded.HwMonitorShowGpu);
+        Assert.False(loaded.HwMonitorShowRam);
+        Assert.True(loaded.HwMonitorShowVram);
+        Assert.False(loaded.HwMonitorShowNet);
+        Assert.True(loaded.HwMonitorShowDisk);
     }
 
     [Fact]
@@ -668,8 +697,15 @@ public class HwMonitorSettingsAndHotkeyTests
         Assert.Equal(0.72, reset.HwMonitorOpacity, precision: 4);
         Assert.Equal("horizontal", reset.HwMonitorLayout);
         Assert.Equal(1500, reset.HwMonitorIntervalMs);
+        Assert.Equal(12.0, reset.HwMonitorFontSize, precision: 4);
+        Assert.True(reset.HwMonitorShowCpu);
+        Assert.True(reset.HwMonitorShowGpu);
+        Assert.True(reset.HwMonitorShowRam);
+        Assert.True(reset.HwMonitorShowVram);
+        Assert.True(reset.HwMonitorShowNet);
+        Assert.True(reset.HwMonitorShowDisk);
 
-        // 2) DataBackup 导出与导入恢复完整保留全部 9 项 HwMonitor* 与 HotkeyHwMonitor
+        // 2) DataBackup 导出与导入恢复完整保留全部 HwMonitor* 与 HotkeyHwMonitor
         var custom = new AppSettings
         {
             HwMonitorEnabled = true,
@@ -681,6 +717,13 @@ public class HwMonitorSettingsAndHotkeyTests
             HwMonitorOpacity = 0.35,
             HwMonitorLayout = "vertical",
             HwMonitorIntervalMs = 2000,
+            HwMonitorFontSize = 19.0,
+            HwMonitorShowCpu = false,
+            HwMonitorShowGpu = true,
+            HwMonitorShowRam = true,
+            HwMonitorShowVram = false,
+            HwMonitorShowNet = true,
+            HwMonitorShowDisk = false,
         };
         custom.Save();
         TodoStorage.Save([]);
@@ -707,6 +750,13 @@ public class HwMonitorSettingsAndHotkeyTests
             Assert.Equal(0.35, restored.HwMonitorOpacity, precision: 4);
             Assert.Equal("vertical", restored.HwMonitorLayout);
             Assert.Equal(2000, restored.HwMonitorIntervalMs);
+            Assert.Equal(19.0, restored.HwMonitorFontSize, precision: 4);
+            Assert.False(restored.HwMonitorShowCpu);
+            Assert.True(restored.HwMonitorShowGpu);
+            Assert.True(restored.HwMonitorShowRam);
+            Assert.False(restored.HwMonitorShowVram);
+            Assert.True(restored.HwMonitorShowNet);
+            Assert.False(restored.HwMonitorShowDisk);
         }
         finally
         {
@@ -776,6 +826,423 @@ public class HwMonitorSettingsAndHotkeyTests
             {
                 ForceCloseWindow(win);
             }
+        });
+    }
+
+    [Fact]
+    public void AppSettings_Normalize_ClampsFontSizeAndEnforcesAtLeastOneVisibleMetric()
+    {
+        using var sb = new SandboxScope();
+        var path = sb.PathInData("settings.json");
+
+        // 1) 超高字号夹紧为 22，全部 6 项指标为 false 时强制恢复 CPU = true
+        File.WriteAllText(path, """
+        {
+          "HwMonitorFontSize": 48.0,
+          "HwMonitorShowCpu": false,
+          "HwMonitorShowGpu": false,
+          "HwMonitorShowRam": false,
+          "HwMonitorShowVram": false,
+          "HwMonitorShowNet": false,
+          "HwMonitorShowDisk": false
+        }
+        """);
+        var high = AppSettings.Load();
+        Assert.Equal(22.0, high.HwMonitorFontSize, precision: 4);
+        Assert.True(high.HwMonitorShowCpu);
+        Assert.False(high.HwMonitorShowGpu);
+        Assert.False(high.HwMonitorShowRam);
+        Assert.False(high.HwMonitorShowVram);
+        Assert.False(high.HwMonitorShowNet);
+        Assert.False(high.HwMonitorShowDisk);
+
+        // 2) 超低正字号夹紧为 9；存在任一 true（仅 Disk=true）时不改写 CPU
+        File.WriteAllText(path, """
+        {
+          "HwMonitorFontSize": 5.2,
+          "HwMonitorShowCpu": false,
+          "HwMonitorShowGpu": false,
+          "HwMonitorShowRam": false,
+          "HwMonitorShowVram": false,
+          "HwMonitorShowNet": false,
+          "HwMonitorShowDisk": true
+        }
+        """);
+        var low = AppSettings.Load();
+        Assert.Equal(9.0, low.HwMonitorFontSize, precision: 4);
+        Assert.False(low.HwMonitorShowCpu);
+        Assert.True(low.HwMonitorShowDisk);
+
+        // 3) 0 / 负数 / NaN / Infinity 均回落默认 12.0；小数字号四舍五入为整数
+        File.WriteAllText(path, """{ "HwMonitorFontSize": 0 }""");
+        Assert.Equal(12.0, AppSettings.Load().HwMonitorFontSize, precision: 4);
+
+        var neg = new AppSettings { HwMonitorFontSize = -4.0 };
+        AppSettings.Normalize(neg);
+        Assert.Equal(12.0, neg.HwMonitorFontSize, precision: 4);
+
+        var nan = new AppSettings { HwMonitorFontSize = double.NaN };
+        AppSettings.Normalize(nan);
+        Assert.Equal(12.0, nan.HwMonitorFontSize, precision: 4);
+
+        var inf = new AppSettings { HwMonitorFontSize = double.PositiveInfinity };
+        AppSettings.Normalize(inf);
+        Assert.Equal(12.0, inf.HwMonitorFontSize, precision: 4);
+
+        var rounded = new AppSettings { HwMonitorFontSize = 14.6 };
+        AppSettings.Normalize(rounded);
+        Assert.Equal(15.0, rounded.HwMonitorFontSize, precision: 4);
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorFontSizeSlider_PreservesLoadedValueDebouncesSaveAndLiveUpdates()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorFontSize": 16
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                // 确认 InitializeComponent 的 Minimum="9" 不会覆写已保存的 16 pt
+                Assert.Equal(16.0, AppSettings.Current.HwMonitorFontSize, precision: 4);
+                Assert.Equal(16.0, AppSettings.Load().HwMonitorFontSize, precision: 4);
+
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var slider = Assert.IsType<Slider>(win.FindName("SetHwFontSizeSlider"));
+                var valueText = Assert.IsType<TextBlock>(win.FindName("SetHwFontSizeValueText"));
+                Assert.Equal(9.0, slider.Minimum, precision: 4);
+                Assert.Equal(22.0, slider.Maximum, precision: 4);
+                Assert.Equal(16.0, slider.Value, precision: 4);
+                Assert.Equal("16 pt", valueText.Text);
+
+                int syncCalls = 0;
+                var liveFontSizes = new List<double>();
+                win.HwMonitorSyncHook = () => syncCalls++;
+                win.HwMonitorFontSizeHook = size => liveFontSizes.Add(size);
+
+                // 拖动字号滑块：立即更新文本与实时 HUD 钩子，不触发全量 SyncHwMonitorFromSettings，且防抖落盘
+                slider.Value = 19;
+                Assert.Equal("19 pt", valueText.Text);
+                Assert.Equal([19.0], liveFontSizes);
+                Assert.Equal(0, syncCalls);
+                Assert.True(win.HasPendingHwSettingsSave);
+                Assert.Equal(16.0, AppSettings.Load().HwMonitorFontSize, precision: 4);
+
+                // Thumb.DragCompleted 立即刷盘
+                slider.RaiseEvent(new DragCompletedEventArgs(0, 0, canceled: false)
+                {
+                    RoutedEvent = Thumb.DragCompletedEvent,
+                });
+                Assert.False(win.HasPendingHwSettingsSave);
+                Assert.Equal(19.0, AppSettings.Load().HwMonitorFontSize, precision: 4);
+
+                // 切换语言验证字号与指标标签本地化
+                var switchLang = typeof(MainWindow).GetMethod("SwitchLanguage", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                switchLang.Invoke(win, ["en"]);
+                Assert.Equal("Font Size", Assert.IsType<TextBlock>(win.FindName("HwMonitorFontSizeLabelTb")).Text);
+                Assert.Equal("Visible Metrics", Assert.IsType<TextBlock>(win.FindName("HwMonitorMetricsLabelTb")).Text);
+                Assert.Equal("RAM", Assert.IsType<CheckBox>(win.FindName("SetHwShowRam")).Content);
+                Assert.Equal("VRAM", Assert.IsType<CheckBox>(win.FindName("SetHwShowVram")).Content);
+                Assert.Equal("Net", Assert.IsType<CheckBox>(win.FindName("SetHwShowNet")).Content);
+                Assert.Equal("Disk", Assert.IsType<CheckBox>(win.FindName("SetHwShowDisk")).Content);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorMetricCheckboxes_PersistAndEnforceLastMetricGuard()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var cpu = Assert.IsType<CheckBox>(win.FindName("SetHwShowCpu"));
+                var gpu = Assert.IsType<CheckBox>(win.FindName("SetHwShowGpu"));
+                var ram = Assert.IsType<CheckBox>(win.FindName("SetHwShowRam"));
+                var vram = Assert.IsType<CheckBox>(win.FindName("SetHwShowVram"));
+                var net = Assert.IsType<CheckBox>(win.FindName("SetHwShowNet"));
+                var disk = Assert.IsType<CheckBox>(win.FindName("SetHwShowDisk"));
+
+                Assert.True(cpu.IsChecked);
+                Assert.True(gpu.IsChecked);
+                Assert.True(ram.IsChecked);
+                Assert.True(vram.IsChecked);
+                Assert.True(net.IsChecked);
+                Assert.True(disk.IsChecked);
+
+                int syncCount = 0;
+                win.HwMonitorSyncHook = () => syncCount++;
+
+                // 依次取消前 5 项，全部立即落盘并触发同步
+                cpu.IsChecked = false;
+                gpu.IsChecked = false;
+                ram.IsChecked = false;
+                vram.IsChecked = false;
+                net.IsChecked = false;
+                Assert.Equal(5, syncCount);
+
+                var persisted = AppSettings.Load();
+                Assert.False(persisted.HwMonitorShowCpu);
+                Assert.False(persisted.HwMonitorShowGpu);
+                Assert.False(persisted.HwMonitorShowRam);
+                Assert.False(persisted.HwMonitorShowVram);
+                Assert.False(persisted.HwMonitorShowNet);
+                Assert.True(persisted.HwMonitorShowDisk);
+
+                // 尝试取消唯一剩余的 Disk：最后一项保护立即重新勾选，不落盘空配置
+                disk.IsChecked = false;
+                Assert.True(disk.IsChecked);
+                Assert.Equal(5, syncCount);
+                Assert.True(AppSettings.Load().HwMonitorShowDisk);
+
+                // 重新勾选 CPU 后可以取消 Disk，但随后再尝试取消 CPU 会被拦截回弹
+                cpu.IsChecked = true;
+                disk.IsChecked = false;
+                Assert.True(cpu.IsChecked);
+                Assert.False(disk.IsChecked);
+                Assert.True(AppSettings.Load().HwMonitorShowCpu);
+                Assert.False(AppSettings.Load().HwMonitorShowDisk);
+
+                cpu.IsChecked = false;
+                Assert.True(cpu.IsChecked);
+                Assert.True(AppSettings.Load().HwMonitorShowCpu);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorDragPositionCommitted_UpdatesSettingsAndRefreshesUiWithoutReentrancy()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": true,
+          "HwMonitorAnchor": "top-right",
+          "HwMonitorOffsetX": 16,
+          "HwMonitorOffsetY": 16
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+
+                int syncCalls = 0;
+                win.HwMonitorSyncHook = () => syncCalls++;
+
+                // 拖动提交新屏幕与坐标（含空白与超界值测试 Normalize）
+                win.OnHwMonitorDragPositionCommitted(@"  \\.\DISPLAY_DRAG_2  ", 480, -9999);
+
+                // 1) _settings 与磁盘持久化更新为 custom 与归一化后的坐标
+                Assert.Equal(@"\\.\DISPLAY_DRAG_2", AppSettings.Current.HwMonitorDevice);
+                Assert.Equal("custom", AppSettings.Current.HwMonitorAnchor);
+                Assert.Equal(480, AppSettings.Current.HwMonitorOffsetX);
+                Assert.Equal(-4000, AppSettings.Current.HwMonitorOffsetY);
+
+                var loaded = AppSettings.Load();
+                Assert.Equal(@"\\.\DISPLAY_DRAG_2", loaded.HwMonitorDevice);
+                Assert.Equal("custom", loaded.HwMonitorAnchor);
+                Assert.Equal(480, loaded.HwMonitorOffsetX);
+                Assert.Equal(-4000, loaded.HwMonitorOffsetY);
+
+                // 2) Settings UI 控件干净同步，且在 _hwUiSyncing 保护下不触发回流 SyncHwMonitorFromSettings
+                Assert.Equal(0, syncCalls);
+                var screenCombo = Assert.IsType<ComboBox>(win.FindName("SetHwMonitorScreenCombo"));
+                var selectedItem = Assert.IsType<ComboBoxItem>(screenCombo.SelectedItem);
+                Assert.Equal(@"\\.\DISPLAY_DRAG_2", selectedItem.Tag);
+                Assert.True(Assert.IsType<RadioButton>(win.FindName("SetHwAnchorCustom")).IsChecked);
+                Assert.False(Assert.IsType<RadioButton>(win.FindName("SetHwAnchorTopRight")).IsChecked);
+                Assert.Equal("480", Assert.IsType<TextBox>(win.FindName("SetHwOffsetXBox")).Text);
+                Assert.Equal("-4000", Assert.IsType<TextBox>(win.FindName("SetHwOffsetYBox")).Text);
+
+                // 拖动提交位置后保持解锁状态，允许用户继续微调，直到显式锁定/Esc/关闭设置
+                Assert.True(win.IsHwMonitorDragUnlocked);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_HwMonitorDragUnlock_AutoEnablesUpdatesUiAndAutoRelocksSafely()
+    {
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"), """
+        {
+          "Language": "zh",
+          "HwMonitorEnabled": false,
+          "FirstRunGuideShown": true
+        }
+        """);
+
+        WpfStaHost.Run(() =>
+        {
+            var win = CreateOffscreenWindow();
+            win.Show();
+            WpfStaHost.Pump();
+            try
+            {
+                var showSettings = typeof(MainWindow).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var closeSettings = typeof(MainWindow).GetMethod("CloseSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var hideToTray = typeof(MainWindow).GetMethod("HideToTray", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var previewKeyDown = typeof(MainWindow).GetMethod("Window_PreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var onDeactivated = typeof(Window).GetMethod("OnDeactivated", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var wndProc = typeof(MainWindow).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+
+                var unlockBtn = Assert.IsType<Button>(win.FindName("SetHwDragUnlockBtn"));
+                var hintText = Assert.IsType<TextBlock>(win.FindName("SetHwDragHintText"));
+                var settingsOverlay = Assert.IsType<Grid>(win.FindName("SettingsOverlay"));
+                var monitorCheck = Assert.IsType<CheckBox>(win.FindName("SetHwMonitorCheck"));
+                var trayItem = Assert.IsType<MenuItem>(typeof(MainWindow)
+                    .GetField("_trayHwMonitorItem", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(win));
+
+                var unlockEvents = new List<bool>();
+                win.HwMonitorDragUnlockHook = unlocked => unlockEvents.Add(unlocked);
+
+                // 初始处于锁定状态
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Equal(Loc.Get("Shell.HwMonitorDragUnlock"), unlockBtn.Content);
+                Assert.Equal(Visibility.Collapsed, hintText.Visibility);
+
+                // 1) 点击解锁按钮：监控原本关闭时自动开启监控、勾选复选框与托盘、高亮按钮并显示提示
+                unlockBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                Assert.True(AppSettings.Load().HwMonitorEnabled);
+                Assert.True(monitorCheck.IsChecked);
+                Assert.True(trayItem.IsChecked);
+                Assert.NotNull(win.HwMonitorWindow);
+                Assert.Equal(Loc.Get("Shell.HwMonitorDragLock"), unlockBtn.Content);
+                Assert.Same(win.TryFindResource("HwDragUnlockActiveBtn"), unlockBtn.Style);
+                Assert.Equal(Visibility.Visible, hintText.Visibility);
+                Assert.Equal(Loc.Get("Shell.HwMonitorDragHint"), hintText.Text);
+                Assert.Equal([true], unlockEvents);
+
+                // 2) MainWindow 失焦（点击悬浮窗准备拖动）绝不自动重新锁定
+                onDeactivated.Invoke(win, [EventArgs.Empty]);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+
+                // 3) 解锁状态下按 Esc：优先退出拖动解锁态，且保持 SettingsOverlay 打开；再按一次 Esc 才关闭设置
+                using var src = new HwndSource(0, 0, 0, 0, 0, "dragEsc", IntPtr.Zero);
+                var esc1 = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                };
+                previewKeyDown.Invoke(win, [win, esc1]);
+                Assert.True(esc1.Handled);
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.Equal(Visibility.Collapsed, hintText.Visibility);
+                Assert.Equal(Visibility.Visible, settingsOverlay.Visibility);
+                Assert.Same(win.TryFindResource("ChipBtn"), unlockBtn.Style);
+
+                var esc2 = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent,
+                };
+                previewKeyDown.Invoke(win, [win, esc2]);
+                Assert.True(esc2.Handled);
+                Assert.Equal(Visibility.Collapsed, settingsOverlay.Visibility);
+
+                // 4) CloseSettings() 自动重新锁定
+                showSettings.Invoke(win, null);
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                closeSettings.Invoke(win, null);
+                Assert.False(win.IsHwMonitorDragUnlocked);
+
+                // 5) 关闭 HwMonitorEnabled（Settings 复选框 / 热键 / 托盘）均自动重新锁定
+                showSettings.Invoke(win, null);
+                win.SetHwMonitorDragUnlock(true);
+                monitorCheck.IsChecked = false;
+                Assert.False(win.IsHwMonitorDragUnlocked);
+
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                object[] hkArgs = [IntPtr.Zero, 0x0312, new IntPtr(0x3234), IntPtr.Zero, false];
+                wndProc.Invoke(win, hkArgs);
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.False(AppSettings.Current.HwMonitorEnabled);
+
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                trayItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.False(win.IsHwMonitorDragUnlocked);
+                Assert.False(AppSettings.Current.HwMonitorEnabled);
+
+                // 6) MainWindow 最小化自动重新锁定
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                win.WindowState = WindowState.Minimized;
+                WpfStaHost.Pump();
+                Assert.False(win.IsHwMonitorDragUnlocked);
+
+                // 7) HideToTray 自动重新锁定
+                win.WindowState = WindowState.Normal;
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+                hideToTray.Invoke(win, [false]);
+                Assert.False(win.IsHwMonitorDragUnlocked);
+
+                // 8) ShutdownHwMonitor 自动重新锁定
+                win.Show();
+                WpfStaHost.Pump();
+                win.SetHwMonitorDragUnlock(true);
+                Assert.True(win.IsHwMonitorDragUnlocked);
+            }
+            finally
+            {
+                ForceCloseWindow(win);
+            }
+
+            Assert.False(win.IsHwMonitorDragUnlocked);
         });
     }
 }

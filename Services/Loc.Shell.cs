@@ -89,5 +89,16 @@ public sealed partial class Loc
         new("Shell.HwMonitorInterval3s", ("3 秒", "3s")),
         new("Shell.HwMonitorDefaultHint", ("纯透明鼠标穿透 · 不影响后方点击与拖拽", "Click-through transparent HUD · never blocks clicks behind it")),
         new("Shell.HwMonitorSensorStatusFmt", ("传感器：{0}", "Sensors: {0}")),
+        new("Shell.HwMonitorFontSizeLabel", ("字体大小", "Font Size")),
+        new("Shell.HwMonitorMetricsLabel", ("显示项目", "Visible Metrics")),
+        new("Shell.HwMonitorMetricCpu", ("CPU", "CPU")),
+        new("Shell.HwMonitorMetricGpu", ("GPU", "GPU")),
+        new("Shell.HwMonitorMetricRam", ("内存", "RAM")),
+        new("Shell.HwMonitorMetricVram", ("显存", "VRAM")),
+        new("Shell.HwMonitorMetricNet", ("网速", "Net")),
+        new("Shell.HwMonitorMetricDisk", ("磁盘", "Disk")),
+        new("Shell.HwMonitorDragUnlock", ("解锁拖动定位", "Unlock Drag")),
+        new("Shell.HwMonitorDragLock", ("锁定穿透", "Lock Click-Through")),
+        new("Shell.HwMonitorDragHint", ("悬浮窗已解锁：直接鼠标拖动到任意屏幕位置，完成后点「锁定穿透」、双击悬浮窗或按 Esc 恢复穿透", "Overlay unlocked: drag it to any monitor, then click \"Lock Click-Through\", double-click the overlay, or press Esc")),
     ];
 }

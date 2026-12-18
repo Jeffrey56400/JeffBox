@@ -818,6 +818,83 @@
             </Setter>
         </Style>
 
+        <Style x:Key="HwDragUnlockActiveBtn" TargetType="Button" BasedOn="{StaticResource AddBtn}">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="9,3" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPress}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentDisabledBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentDisabledFg}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HwMetricCheck" TargetType="CheckBox">
+            <Setter Property="Background" Value="{DynamicResource Pill}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path x:Name="CheckMark" Data="M 0,3.2 L 2.5,5.8 L 7.2,0.5"
+                                      Stroke="{DynamicResource OnAccent}" StrokeThickness="1.7"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed" />
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  TextElement.FontWeight="Medium" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ============ 浮层内控件 ============ -->
         
 
@@ -2138,7 +2215,18 @@
                         </StackPanel>
                     </Border>
 
-                    <TextBlock x:Name="HwMonitorOffsetLabelTb" Style="{StaticResource SettingsSubLabel}" Text="坐标偏移 (px)" />
+                    <Grid Margin="2,8,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="HwMonitorOffsetLabelTb" Grid.Column="0" Text="坐标偏移 (px)"
+                                   FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSub}"
+                                   VerticalAlignment="Center" />
+                        <Button x:Name="SetHwDragUnlockBtn" Grid.Column="1" Style="{StaticResource ChipBtn}"
+                                Content="解锁拖动定位" Padding="9,3" FontSize="11"
+                                Click="SetHwDragUnlockBtn_Click" />
+                    </Grid>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -2186,6 +2274,8 @@
                                     Click="SetHwOffsetYIncBtn_Click" />
                         </Grid>
                     </Grid>
+                    <TextBlock x:Name="SetHwDragHintText" FontSize="11" Margin="2,6,0,0" LineHeight="16"
+                               TextWrapping="Wrap" Foreground="{DynamicResource Accent}" Visibility="Collapsed" />
 
                     <Grid Margin="2,8,0,2">
                         <Grid.ColumnDefinitions>
@@ -2204,6 +2294,40 @@
                             TickFrequency="1" IsSnapToTickEnabled="True"
                             ValueChanged="SetHwOpacitySlider_ValueChanged"
                             Thumb.DragCompleted="SetHwOpacitySlider_DragCompleted" />
+
+                    <Grid Margin="2,8,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="HwMonitorFontSizeLabelTb" Grid.Column="0" Text="字体大小"
+                                   FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextSub}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="SetHwFontSizeValueText" Grid.Column="1" Text="12 pt"
+                                   FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                    <Slider x:Name="SetHwFontSizeSlider" Style="{StaticResource SlimSlider}"
+                            Minimum="9" Maximum="22" SmallChange="1" LargeChange="2"
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ValueChanged="SetHwFontSizeSlider_ValueChanged"
+                            Thumb.DragCompleted="SetHwFontSizeSlider_DragCompleted" />
+
+                    <TextBlock x:Name="HwMonitorMetricsLabelTb" Style="{StaticResource SettingsSubLabel}" Text="显示项目" />
+                    <WrapPanel Margin="0,2,0,-4">
+                        <CheckBox x:Name="SetHwShowCpu" Style="{StaticResource HwMetricCheck}" Content="CPU"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                        <CheckBox x:Name="SetHwShowGpu" Style="{StaticResource HwMetricCheck}" Content="GPU"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                        <CheckBox x:Name="SetHwShowRam" Style="{StaticResource HwMetricCheck}" Content="内存"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                        <CheckBox x:Name="SetHwShowVram" Style="{StaticResource HwMetricCheck}" Content="显存"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                        <CheckBox x:Name="SetHwShowNet" Style="{StaticResource HwMetricCheck}" Content="网速"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                        <CheckBox x:Name="SetHwShowDisk" Style="{StaticResource HwMetricCheck}" Content="磁盘"
+                                  Checked="SetHwShowMetric_Changed" Unchecked="SetHwShowMetric_Changed" />
+                    </WrapPanel>
 
                     <TextBlock x:Name="HwMonitorLayoutLabelTb" Style="{StaticResource SettingsSubLabel}" Text="布局样式" />
                     <Border Background="{DynamicResource Pill}" CornerRadius="9" Padding="3"

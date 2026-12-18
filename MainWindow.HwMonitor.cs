@@ -1,3 +1,5 @@
+using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using TodoApp.Services;
@@ -6,7 +8,9 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    bool _hwMonitorUiReady;
     bool _hwUiSyncing;
+    bool _hwMonitorDragUnlocked;
     bool _hwMonitorShutDown;
     bool _hwSensorStatusCustomOverride;
     int _hwMonitorAppliedIntervalMs;
@@ -25,7 +29,14 @@ public partial class MainWindow
     internal Action? HwMonitorRepositionHook;
     /// <summary>测试/集成扩展点：ShutdownHwMonitor 被调用时的通知回调</summary>
     internal Action? HwMonitorShutdownHook;
+    /// <summary>测试/集成扩展点：临时解锁拖动模式变化时的通知回调</summary>
+    internal Action<bool>? HwMonitorDragUnlockHook;
+    /// <summary>测试/集成扩展点：字号变更同步到悬浮窗时的通知回调</summary>
+    internal Action<double>? HwMonitorFontSizeHook;
+    /// <summary>测试/集成扩展点：指标显隐变更同步到悬浮窗时的通知回调</summary>
+    internal Action? HwMonitorVisibilityHook;
 
+    public bool IsHwMonitorDragUnlocked => _hwMonitorDragUnlocked;
     internal Views.HardwareMonitorWindow? HwMonitorWindow => _hwMonitorWindow;
     internal HardwareMonitorService? HwMonitorService => _hwMonitorService;
     internal HardwareSnapshot? LastHwMonitorSnapshot => _lastHwSnapshot;
@@ -85,6 +96,9 @@ public partial class MainWindow
 
     internal void SetHwMonitorEnabled(bool enabled)
     {
+        if (!enabled && _hwMonitorDragUnlocked)
+            SetHwMonitorDragUnlock(false);
+
         if (_settings.HwMonitorEnabled == enabled)
         {
             SyncHwMonitorToggleControl();
@@ -98,9 +112,93 @@ public partial class MainWindow
         SyncHwMonitorFromSettings();
     }
 
+    /// <summary>切换悬浮窗临时解锁拖动定位模式；解锁时若监控尚未开启则自动启用悬浮窗。</summary>
+    public void SetHwMonitorDragUnlock(bool unlocked)
+    {
+        if (unlocked && _hwMonitorShutDown)
+            return;
+
+        if (unlocked && !_settings.HwMonitorEnabled)
+        {
+            SetHwMonitorEnabled(true);
+        }
+        else if (unlocked && _hwMonitorWindow == null)
+        {
+            SyncHwMonitorFromSettings();
+        }
+
+        bool changed = _hwMonitorDragUnlocked != unlocked;
+        _hwMonitorDragUnlocked = unlocked;
+        UpdateHwMonitorDragUnlockUi();
+        if (changed)
+            ApplyHwMonitorDragUnlockToWindow(unlocked);
+    }
+
+    void UpdateHwMonitorDragUnlockUi()
+    {
+        if (SetHwDragUnlockBtn != null)
+        {
+            var text = Loc.Get(_hwMonitorDragUnlocked ? "Shell.HwMonitorDragLock" : "Shell.HwMonitorDragUnlock");
+            SetHwDragUnlockBtn.Content = text;
+            AutomationProperties.SetName(SetHwDragUnlockBtn, text);
+            var styleKey = _hwMonitorDragUnlocked ? "HwDragUnlockActiveBtn" : "ChipBtn";
+            if (TryFindResource(styleKey) is Style style)
+                SetHwDragUnlockBtn.Style = style;
+        }
+        if (SetHwDragHintText != null)
+        {
+            SetHwDragHintText.Text = Loc.Get("Shell.HwMonitorDragHint");
+            SetHwDragHintText.Visibility = _hwMonitorDragUnlocked ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    void ApplyHwMonitorDragUnlockToWindow(bool unlocked)
+    {
+        // hw2-integrator: connect to _hwMonitorWindow?.SetDragUnlockMode(unlocked);
+        HwMonitorDragUnlockHook?.Invoke(unlocked);
+    }
+
+    void ApplyHwMonitorFontSizeToWindow(double fontSize)
+    {
+        // hw2-integrator: connect to _hwMonitorWindow?.SetFontSize(fontSize);
+        HwMonitorFontSizeHook?.Invoke(fontSize);
+    }
+
+    void ApplyHwMonitorVisibilityToWindow()
+    {
+        // hw2-integrator: connect to _hwMonitorWindow?.SetVisibleMetrics(
+        //     _settings.HwMonitorShowCpu, _settings.HwMonitorShowGpu, _settings.HwMonitorShowRam,
+        //     _settings.HwMonitorShowVram, _settings.HwMonitorShowNet, _settings.HwMonitorShowDisk);
+        HwMonitorVisibilityHook?.Invoke();
+    }
+
+    /// <summary>悬浮窗拖动结束后提交新目标显示器与自定义像素偏移，持久化并刷新设置 UI。</summary>
+    internal void OnHwMonitorDragPositionCommitted(string deviceName, int offsetX, int offsetY)
+    {
+        _settings.HwMonitorDevice = deviceName ?? "";
+        _settings.HwMonitorAnchor = "custom";
+        _settings.HwMonitorOffsetX = offsetX;
+        _settings.HwMonitorOffsetY = offsetY;
+        AppSettings.Normalize(_settings);
+        SaveHwSettingsNow();
+
+        bool prevSyncing = _hwUiSyncing;
+        _hwUiSyncing = true;
+        try
+        {
+            RefreshHwMonitorScreenList();
+            SyncHwMonitorSettingsUi();
+        }
+        finally
+        {
+            _hwUiSyncing = prevSyncing;
+        }
+    }
+
     void SyncHwMonitorToggleControl()
     {
         if (SetHwMonitorCheck == null) return;
+        bool prevSyncing = _hwUiSyncing;
         _hwUiSyncing = true;
         try
         {
@@ -109,7 +207,7 @@ public partial class MainWindow
         }
         finally
         {
-            _hwUiSyncing = false;
+            _hwUiSyncing = prevSyncing;
         }
     }
 
@@ -130,6 +228,8 @@ public partial class MainWindow
 
         if (!_settings.HwMonitorEnabled)
         {
+            if (_hwMonitorDragUnlocked)
+                SetHwMonitorDragUnlock(false);
             StopAndDisposeHwMonitorRuntime(clearSensorStatus: true);
             HwMonitorSyncHook?.Invoke();
             return;
@@ -156,6 +256,10 @@ public partial class MainWindow
                 _settings.HwMonitorOffsetY,
                 _settings.HwMonitorOpacity,
                 vertical);
+            ApplyHwMonitorFontSizeToWindow(_settings.HwMonitorFontSize);
+            ApplyHwMonitorVisibilityToWindow();
+            if (_hwMonitorDragUnlocked)
+                ApplyHwMonitorDragUnlockToWindow(true);
 
             if (createdWindow || !win.IsVisible)
             {
@@ -200,6 +304,9 @@ public partial class MainWindow
 
         _hwMonitorWindow!.Closed -= OnHwMonitorWindowClosed;
         _hwMonitorWindow = null;
+
+        if (_hwMonitorDragUnlocked)
+            SetHwMonitorDragUnlock(false);
 
         if (!_hwMonitorShutDown)
         {
@@ -301,6 +408,7 @@ public partial class MainWindow
     internal void PopulateHwMonitorScreenList(IReadOnlyList<(string DeviceName, string Label)>? displays)
     {
         if (SetHwMonitorScreenCombo == null) return;
+        bool prevSyncing = _hwUiSyncing;
         _hwUiSyncing = true;
         try
         {
@@ -342,7 +450,7 @@ public partial class MainWindow
         }
         finally
         {
-            _hwUiSyncing = false;
+            _hwUiSyncing = prevSyncing;
         }
     }
 
@@ -435,6 +543,7 @@ public partial class MainWindow
     void ShutdownHwMonitor()
     {
         if (_hwMonitorShutDown) return;
+        SetHwMonitorDragUnlock(false);
         _hwMonitorShutDown = true;
 
         _hwSettingsSaveTimer?.Stop();

@@ -203,6 +203,7 @@ public partial class MainWindow
 
     void CloseSettings()
     {
+        SetHwMonitorDragUnlock(false);
         FlushPendingHwSettingsSave();
         if (SettingsOverlay.Visibility != Visibility.Visible) return;
         SettingsOverlay.Visibility = Visibility.Collapsed;
@@ -511,6 +512,17 @@ public partial class MainWindow
         HwMonitorOpacityLabelTb.Text = Loc.Get("Shell.HwMonitorOpacityLabel");
         AutomationProperties.SetName(SetHwOpacitySlider, Loc.Get("Shell.HwMonitorOpacityLabel"));
 
+        HwMonitorFontSizeLabelTb.Text = Loc.Get("Shell.HwMonitorFontSizeLabel");
+        AutomationProperties.SetName(SetHwFontSizeSlider, Loc.Get("Shell.HwMonitorFontSizeLabel"));
+
+        HwMonitorMetricsLabelTb.Text = Loc.Get("Shell.HwMonitorMetricsLabel");
+        SetHwShowCpu.Content = Loc.Get("Shell.HwMonitorMetricCpu");
+        SetHwShowGpu.Content = Loc.Get("Shell.HwMonitorMetricGpu");
+        SetHwShowRam.Content = Loc.Get("Shell.HwMonitorMetricRam");
+        SetHwShowVram.Content = Loc.Get("Shell.HwMonitorMetricVram");
+        SetHwShowNet.Content = Loc.Get("Shell.HwMonitorMetricNet");
+        SetHwShowDisk.Content = Loc.Get("Shell.HwMonitorMetricDisk");
+
         HwMonitorLayoutLabelTb.Text = Loc.Get("Shell.HwMonitorLayoutLabel");
         SetHwLayoutHoriz.Content = Loc.Get("Shell.HwMonitorLayoutHoriz");
         SetHwLayoutVert.Content = Loc.Get("Shell.HwMonitorLayoutVert");
@@ -527,6 +539,7 @@ public partial class MainWindow
     internal void SyncHwMonitorSettingsUi()
     {
         if (SetHwMonitorCheck == null) return;
+        bool prevSyncing = _hwUiSyncing;
         _hwUiSyncing = true;
         try
         {
@@ -558,6 +571,28 @@ public partial class MainWindow
             SetHwOpacitySlider.Value = pct;
             SetHwOpacityValueTb.Text = $"{pct}%";
 
+            double safeFontSize = double.IsFinite(_settings.HwMonitorFontSize) && _settings.HwMonitorFontSize > 0
+                ? Math.Clamp(Math.Round(_settings.HwMonitorFontSize), 9.0, 22.0)
+                : 12.0;
+            SetHwFontSizeSlider.Value = safeFontSize;
+            SetHwFontSizeValueText.Text = $"{(int)safeFontSize} pt";
+
+            bool showCpu = _settings.HwMonitorShowCpu;
+            bool showGpu = _settings.HwMonitorShowGpu;
+            bool showRam = _settings.HwMonitorShowRam;
+            bool showVram = _settings.HwMonitorShowVram;
+            bool showNet = _settings.HwMonitorShowNet;
+            bool showDisk = _settings.HwMonitorShowDisk;
+            if (!showCpu && !showGpu && !showRam && !showVram && !showNet && !showDisk)
+                showCpu = true;
+
+            SetHwShowCpu.IsChecked = showCpu;
+            SetHwShowGpu.IsChecked = showGpu;
+            SetHwShowRam.IsChecked = showRam;
+            SetHwShowVram.IsChecked = showVram;
+            SetHwShowNet.IsChecked = showNet;
+            SetHwShowDisk.IsChecked = showDisk;
+
             bool isVert = string.Equals(_settings.HwMonitorLayout, "vertical", StringComparison.OrdinalIgnoreCase);
             SetHwLayoutHoriz.IsChecked = !isVert;
             SetHwLayoutVert.IsChecked = isVert;
@@ -568,29 +603,31 @@ public partial class MainWindow
             SetHwInterval2000.IsChecked = interval == 2000;
             SetHwInterval3000.IsChecked = interval == 3000;
 
+            UpdateHwMonitorDragUnlockUi();
             RefreshHwMonitorSensorStatusText();
         }
         finally
         {
-            _hwUiSyncing = false;
+            _hwUiSyncing = prevSyncing;
         }
     }
 
     void SetHwMonitorCheck_Changed(object sender, RoutedEventArgs e)
     {
-        if (_hwUiSyncing || SetHwMonitorCheck?.IsChecked == null) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwMonitorCheck?.IsChecked == null) return;
         SetHwMonitorEnabled(SetHwMonitorCheck.IsChecked == true);
     }
 
     void SetHwMonitorScreenCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_hwUiSyncing || SetHwMonitorScreenCombo?.SelectedItem is not ComboBoxItem item) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwMonitorScreenCombo?.SelectedItem is not ComboBoxItem item) return;
         var device = item.Tag as string ?? "";
         if (string.Equals(_settings.HwMonitorDevice, device, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorDevice = device;
         SaveHwSettingsNow();
         if (_hwDisconnectedScreenItem != null && !ReferenceEquals(item, _hwDisconnectedScreenItem))
         {
+            bool prevSyncing = _hwUiSyncing;
             _hwUiSyncing = true;
             try
             {
@@ -599,7 +636,7 @@ public partial class MainWindow
             }
             finally
             {
-                _hwUiSyncing = false;
+                _hwUiSyncing = prevSyncing;
             }
         }
         SyncHwMonitorFromSettings();
@@ -607,16 +644,19 @@ public partial class MainWindow
 
     void SetHwAnchor_Checked(object sender, RoutedEventArgs e)
     {
-        if (_hwUiSyncing || sender is not RadioButton rb || rb.Tag is not string anchor) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || sender is not RadioButton rb || rb.Tag is not string anchor) return;
         if (string.Equals(_settings.HwMonitorAnchor, anchor, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorAnchor = anchor;
         SaveHwSettingsNow();
         SyncHwMonitorFromSettings();
     }
 
+    void SetHwDragUnlockBtn_Click(object sender, RoutedEventArgs e) =>
+        SetHwMonitorDragUnlock(!_hwMonitorDragUnlocked);
+
     void SetHwOffsetXBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_hwUiSyncing || SetHwOffsetXBox == null) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwOffsetXBox == null) return;
         if (!int.TryParse(SetHwOffsetXBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
             return;
         int clamped = Math.Clamp(raw, -4000, 4000);
@@ -628,7 +668,7 @@ public partial class MainWindow
 
     void SetHwOffsetYBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_hwUiSyncing || SetHwOffsetYBox == null) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwOffsetYBox == null) return;
         if (!int.TryParse(SetHwOffsetYBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
             return;
         int clamped = Math.Clamp(raw, -4000, 4000);
@@ -657,6 +697,7 @@ public partial class MainWindow
     void NormalizeHwOffsetBoxes()
     {
         if (SetHwOffsetXBox == null || SetHwOffsetYBox == null) return;
+        bool prevSyncing = _hwUiSyncing;
         _hwUiSyncing = true;
         try
         {
@@ -665,7 +706,7 @@ public partial class MainWindow
         }
         finally
         {
-            _hwUiSyncing = false;
+            _hwUiSyncing = prevSyncing;
         }
     }
 
@@ -692,7 +733,7 @@ public partial class MainWindow
 
     void SetHwOpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_hwUiSyncing || SetHwOpacitySlider == null || SetHwOpacityValueTb == null) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwOpacitySlider == null || SetHwOpacityValueTb == null) return;
         int pct = Math.Clamp((int)Math.Round(e.NewValue), 0, 95);
         double opacity = pct / 100.0;
         SetHwOpacityValueTb.Text = $"{pct}%";
@@ -708,9 +749,74 @@ public partial class MainWindow
     void SetHwOpacitySlider_DragCompleted(object sender, DragCompletedEventArgs e) =>
         FlushPendingHwSettingsSave();
 
+    void SetHwFontSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_hwMonitorUiReady || _hwUiSyncing || SetHwFontSizeSlider == null || SetHwFontSizeValueText == null) return;
+        double fontSize = Math.Clamp(Math.Round(e.NewValue), 9.0, 22.0);
+        SetHwFontSizeValueText.Text = $"{(int)fontSize} pt";
+        if (Math.Abs(_settings.HwMonitorFontSize - fontSize) < 0.0001) return;
+        _settings.HwMonitorFontSize = fontSize;
+        if (_hwMonitorWindow != null)
+            ApplyHwMonitorFontSizeToWindow(fontSize);
+        else if (_settings.HwMonitorEnabled)
+            SyncHwMonitorFromSettings();
+        ScheduleHwSettingsSave();
+    }
+
+    void SetHwFontSizeSlider_DragCompleted(object sender, DragCompletedEventArgs e) =>
+        FlushPendingHwSettingsSave();
+
+    void SetHwShowMetric_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_hwMonitorUiReady || _hwUiSyncing || sender is not CheckBox cb) return;
+        if (SetHwShowCpu == null || SetHwShowGpu == null || SetHwShowRam == null ||
+            SetHwShowVram == null || SetHwShowNet == null || SetHwShowDisk == null)
+            return;
+
+        bool cpu = SetHwShowCpu.IsChecked == true;
+        bool gpu = SetHwShowGpu.IsChecked == true;
+        bool ram = SetHwShowRam.IsChecked == true;
+        bool vram = SetHwShowVram.IsChecked == true;
+        bool net = SetHwShowNet.IsChecked == true;
+        bool disk = SetHwShowDisk.IsChecked == true;
+
+        // 至少保留 1 项可见指标，避免悬浮窗变空
+        if (!cpu && !gpu && !ram && !vram && !net && !disk)
+        {
+            bool prevSyncing = _hwUiSyncing;
+            _hwUiSyncing = true;
+            try
+            {
+                cb.IsChecked = true;
+            }
+            finally
+            {
+                _hwUiSyncing = prevSyncing;
+            }
+            return;
+        }
+
+        if (_settings.HwMonitorShowCpu == cpu &&
+            _settings.HwMonitorShowGpu == gpu &&
+            _settings.HwMonitorShowRam == ram &&
+            _settings.HwMonitorShowVram == vram &&
+            _settings.HwMonitorShowNet == net &&
+            _settings.HwMonitorShowDisk == disk)
+            return;
+
+        _settings.HwMonitorShowCpu = cpu;
+        _settings.HwMonitorShowGpu = gpu;
+        _settings.HwMonitorShowRam = ram;
+        _settings.HwMonitorShowVram = vram;
+        _settings.HwMonitorShowNet = net;
+        _settings.HwMonitorShowDisk = disk;
+        SaveHwSettingsNow();
+        SyncHwMonitorFromSettings();
+    }
+
     void SetHwLayout_Checked(object sender, RoutedEventArgs e)
     {
-        if (_hwUiSyncing) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing) return;
         var layout = SetHwLayoutVert?.IsChecked == true ? "vertical" : "horizontal";
         if (string.Equals(_settings.HwMonitorLayout, layout, StringComparison.OrdinalIgnoreCase)) return;
         _settings.HwMonitorLayout = layout;
@@ -720,7 +826,7 @@ public partial class MainWindow
 
     void SetHwInterval_Checked(object sender, RoutedEventArgs e)
     {
-        if (_hwUiSyncing || sender is not RadioButton rb) return;
+        if (!_hwMonitorUiReady || _hwUiSyncing || sender is not RadioButton rb) return;
         if (rb.Tag is not string raw || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             return;
         int clamped = Math.Clamp(parsed, 500, 10000);
