@@ -770,8 +770,8 @@ public class V12MdUpgradeAndFixTests
             {
                 var container = (FrameworkElement)host.PreviewList.ItemContainerGenerator.ContainerFromIndex(blockIdx)!;
                 var blockHost = FindVisualChildren<MdBlockHost>(container).Single();
-                var sp = Assert.IsType<StackPanel>(blockHost.Content);
-                return Assert.IsType<Border>(sp.Children[0]);
+                var row = Assert.IsType<Grid>(blockHost.Content);
+                return Assert.IsType<Border>(row.Children[0]);
             }
 
             // 可编辑文档：复选框显示手型光标，点击即切换 '[ ]' -> '[x]' 并同步刷新预览与脏状态

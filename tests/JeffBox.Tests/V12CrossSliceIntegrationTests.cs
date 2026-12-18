@@ -405,7 +405,7 @@ public class V12CrossSliceIntegrationTests
 
                 Border GetTaskCheckbox(int childIndex)
                 {
-                    var row = Assert.IsType<StackPanel>(notesPreviewPanel.Children[childIndex]);
+                    var row = Assert.IsType<Grid>(notesPreviewPanel.Children[childIndex]);
                     return Assert.IsType<Border>(row.Children[0]);
                 }
 
