@@ -623,11 +623,477 @@ public class HardwareMonitorServiceTests
             Assert.InRange(snap.VramUsedGb.Value, 0.0, snap.VramTotalGb.Value + 0.05);
         }
 
+        Assert.NotNull(snap.NetDownBytesPerSec);
+        Assert.True(double.IsFinite(snap.NetDownBytesPerSec.Value) && snap.NetDownBytesPerSec.Value >= 0.0);
+        Assert.NotNull(snap.NetUpBytesPerSec);
+        Assert.True(double.IsFinite(snap.NetUpBytesPerSec.Value) && snap.NetUpBytesPerSec.Value >= 0.0);
+
+        Assert.NotNull(snap.DiskUsagePercent);
+        Assert.InRange(snap.DiskUsagePercent.Value, 0.0, 100.0);
+        Assert.True(snap.DiskSource is "PDH" or "DriveSpace", $"Unexpected DiskSource: {snap.DiskSource}");
+
         _output.WriteLine(
             $"[LIVE HardwareSnapshot] CPU={snap.CpuUsagePercent}% Temp={snap.CpuTempCelsius}C ({snap.CpuTempSource}) | " +
             $"RAM={snap.MemoryUsagePercent}% ({snap.MemoryUsedGb}/{snap.MemoryTotalGb} GB) | " +
             $"GPU={snap.GpuUsagePercent}% Temp={snap.GpuTempCelsius}C VRAM={snap.VramUsagePercent}% ({snap.VramUsedGb}/{snap.VramTotalGb} GB) | " +
+            $"NET=Down:{snap.NetDownBytesPerSec}B/s Up:{snap.NetUpBytesPerSec}B/s | " +
+            $"DISK={snap.DiskUsagePercent}% ({snap.DiskSource}) | " +
             $"Name={snap.GpuName} Source={snap.GpuSource}");
+    }
+
+    [Fact]
+    public void MibIfRow2_StructSizeAndFieldOffsets_MatchWindowsSdkNetioapiLayout()
+    {
+        Assert.Equal(1352, Marshal.SizeOf<NetworkDiskProbe.MibIfRow2>());
+        Assert.Equal(8, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfTable2Header>(nameof(NetworkDiskProbe.MibIfTable2Header.FirstRow)));
+
+        Assert.Equal(0, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.InterfaceLuid)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.InterfaceIndex)));
+        Assert.Equal(12, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.InterfaceGuid)));
+        Assert.Equal(28, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.Alias)));
+        Assert.Equal(542, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.Description)));
+        Assert.Equal(1056, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.PhysicalAddressLength)));
+        Assert.Equal(1124, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.Mtu)));
+        Assert.Equal(1128, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.Type)));
+        Assert.Equal(1152, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.InterfaceAndOperStatusFlags)));
+        Assert.Equal(1156, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.OperStatus)));
+        Assert.Equal(1168, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.NetworkGuid)));
+        Assert.Equal(1184, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.ConnectionType)));
+        Assert.Equal(1192, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.TransmitLinkSpeed)));
+        Assert.Equal(1208, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.InOctets)));
+        Assert.Equal(1280, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.OutOctets)));
+        Assert.Equal(1344, (int)Marshal.OffsetOf<NetworkDiskProbe.MibIfRow2>(nameof(NetworkDiskProbe.MibIfRow2.OutQLen)));
+
+        // Verify exact bitfield bit positions from netioapi.h
+        Assert.Equal(1 << 0, NetworkDiskProbe.FlagHardwareInterface);
+        Assert.Equal(1 << 1, NetworkDiskProbe.FlagFilterInterface);
+        Assert.Equal(1 << 2, NetworkDiskProbe.FlagConnectorPresent);
+        Assert.Equal(1 << 3, NetworkDiskProbe.FlagNotAuthenticated);
+        Assert.Equal(1 << 4, NetworkDiskProbe.FlagNotMediaConnected);
+        Assert.Equal(1 << 5, NetworkDiskProbe.FlagPaused);
+        Assert.Equal(1 << 6, NetworkDiskProbe.FlagLowPower);
+        Assert.Equal(1 << 7, NetworkDiskProbe.FlagEndPointInterface);
+    }
+
+    [Fact]
+    public void ComputeNetworkRate_NormalWrapZeroElapsedAndOverflow_BehavesSafely()
+    {
+        // Normal delta
+        var rate = HardwareMonitorService.ComputeNetworkRate(100_000, 304_800, 2.0);
+        Assert.NotNull(rate);
+        Assert.Equal(102_400.0, rate.Value, precision: 4);
+
+        // Zero traffic delta -> 0 B/s
+        Assert.Equal(0.0, HardwareMonitorService.ComputeNetworkRate(50_000, 50_000, 1.5));
+
+        // Large 64-bit counters without overflow
+        const ulong baseBytes = 10_000_000_000_000UL;
+        var bigRate = HardwareMonitorService.ComputeNetworkRate(baseBytes, baseBytes + 1_500_000UL, 1.5);
+        Assert.NotNull(bigRate);
+        Assert.Equal(1_000_000.0, bigRate.Value, precision: 4);
+
+        // Counter wrap / decrease -> null (never negative)
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(500_000, 499_999, 1.0));
+
+        // Zero / negative / non-finite elapsed -> null (never NaN/Infinity)
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(100, 200, 0.0));
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(100, 200, -1.0));
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(100, 200, double.NaN));
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(100, 200, double.PositiveInfinity));
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(100, 200, double.NegativeInfinity));
+
+        // Division overflow to Infinity -> null
+        Assert.Null(HardwareMonitorService.ComputeNetworkRate(0, ulong.MaxValue, double.Epsilon));
+    }
+
+    [Fact]
+    public void ComputeDiskActivePercent_ClampsIdleTimeToZeroThroughHundred()
+    {
+        Assert.Equal(0.0, HardwareMonitorService.ComputeDiskActivePercent(100.0)!.Value, precision: 4);
+        Assert.Equal(100.0, HardwareMonitorService.ComputeDiskActivePercent(0.0)!.Value, precision: 4);
+        Assert.Equal(26.5, HardwareMonitorService.ComputeDiskActivePercent(73.5)!.Value, precision: 4);
+        Assert.Equal(0.0, HardwareMonitorService.ComputeDiskActivePercent(115.0)!.Value, precision: 4);
+        Assert.Equal(100.0, HardwareMonitorService.ComputeDiskActivePercent(-8.5)!.Value, precision: 4);
+
+        Assert.Null(HardwareMonitorService.ComputeDiskActivePercent(double.NaN));
+        Assert.Null(HardwareMonitorService.ComputeDiskActivePercent(double.PositiveInfinity));
+        Assert.Null(HardwareMonitorService.ComputeDiskActivePercent(double.NegativeInfinity));
+    }
+
+    [Fact]
+    public void ComputeDriveUsedPercent_CalculatesAndClampsEdgeCases()
+    {
+        const ulong tb = 1024UL * 1024 * 1024 * 1024;
+        Assert.Equal(75.0, HardwareMonitorService.ComputeDriveUsedPercent(4 * tb, 1 * tb)!.Value, precision: 4);
+        Assert.Equal(0.0, HardwareMonitorService.ComputeDriveUsedPercent(1000, 1000)!.Value, precision: 4);
+        Assert.Equal(100.0, HardwareMonitorService.ComputeDriveUsedPercent(1000, 0)!.Value, precision: 4);
+        Assert.Equal(0.0, HardwareMonitorService.ComputeDriveUsedPercent(1000, 1500)!.Value, precision: 4);
+        Assert.Null(HardwareMonitorService.ComputeDriveUsedPercent(0, 0));
+    }
+
+    [Fact]
+    public void NetworkDiskProbe_AggregateInterfaceRows_ExcludesLoopbackTunnelFilterAndVirtualDoubleCounting()
+    {
+        const byte hwFlag = NetworkDiskProbe.FlagHardwareInterface | NetworkDiskProbe.FlagConnectorPresent;
+        const byte filterFlag = NetworkDiskProbe.FlagHardwareInterface | NetworkDiskProbe.FlagFilterInterface;
+
+        // Mixed host: 2 physical NICs + 1 virtual TUN proxy (Type 53) + 1 NDIS filter + loopback + tunnel + down NIC
+        var mixedRows = new NetworkDiskProbe.InterfaceRowSummary[]
+        {
+            new(101, 6, hwFlag, NetworkDiskProbe.IfOperStatusUp, 1_000, 500),
+            new(102, 71, hwFlag, NetworkDiskProbe.IfOperStatusUp, 2_000, 1_000),
+            // Virtual proxy TUN adapter: Up, non-filter, non-hardware -> must NOT be added on top of physical NICs!
+            new(103, 53, 0, NetworkDiskProbe.IfOperStatusUp, 2_500, 1_200),
+            // NDIS filter layer -> must ALWAYS be excluded!
+            new(104, 6, filterFlag, NetworkDiskProbe.IfOperStatusUp, 99_999, 99_999),
+            // Software loopback -> excluded
+            new(105, NetworkDiskProbe.IfTypeSoftwareLoopback, hwFlag, NetworkDiskProbe.IfOperStatusUp, 88_888, 88_888),
+            // Tunnel -> excluded
+            new(106, NetworkDiskProbe.IfTypeTunnel, hwFlag, NetworkDiskProbe.IfOperStatusUp, 77_777, 77_777),
+            // Down physical NIC -> excluded
+            new(107, 6, hwFlag, 2, 66_666, 66_666),
+        };
+
+        var hwResult = NetworkDiskProbe.AggregateInterfaceRows(mixedRows);
+        Assert.Equal(NetworkDiskProbe.NetTierNativeHardware, hwResult.Tier);
+        Assert.Equal(2, hwResult.Count);
+        Assert.Equal(3_000UL, hwResult.InBytes);
+        Assert.Equal(1_500UL, hwResult.OutBytes);
+
+        // Pure VPN / virtual NIC environment (zero hardware interfaces up): falls back to non-filter non-loopback non-tunnel Up NICs
+        var virtualOnlyRows = new NetworkDiskProbe.InterfaceRowSummary[]
+        {
+            new(201, 53, 0, NetworkDiskProbe.IfOperStatusUp, 4_500, 2_250),
+            new(202, 6, filterFlag, NetworkDiskProbe.IfOperStatusUp, 99_999, 99_999),
+            new(203, NetworkDiskProbe.IfTypeSoftwareLoopback, 0, NetworkDiskProbe.IfOperStatusUp, 10_000, 10_000),
+            new(204, NetworkDiskProbe.IfTypeTunnel, 0, NetworkDiskProbe.IfOperStatusUp, 20_000, 20_000),
+            new(205, 6, hwFlag, 2, 30_000, 30_000),
+        };
+
+        var fbResult = NetworkDiskProbe.AggregateInterfaceRows(virtualOnlyRows);
+        Assert.Equal(NetworkDiskProbe.NetTierNativeNonFilterFallback, fbResult.Tier);
+        Assert.Equal(1, fbResult.Count);
+        Assert.Equal(4_500UL, fbResult.InBytes);
+        Assert.Equal(2_250UL, fbResult.OutBytes);
+
+        // No operational interfaces up
+        var noneResult = NetworkDiskProbe.AggregateInterfaceRows(new NetworkDiskProbe.InterfaceRowSummary[]
+        {
+            new(301, NetworkDiskProbe.IfTypeSoftwareLoopback, 0, NetworkDiskProbe.IfOperStatusUp, 500, 500),
+            new(302, 6, hwFlag, 2, 900, 900),
+        });
+        Assert.Equal(NetworkDiskProbe.NetTierNone, noneResult.Tier);
+        Assert.Equal(0, noneResult.Count);
+        Assert.Equal(0UL, noneResult.InBytes);
+        Assert.Equal(0UL, noneResult.OutBytes);
+
+        // Saturating addition prevents uint64 wraparound
+        var overflowResult = NetworkDiskProbe.AggregateInterfaceRows(new NetworkDiskProbe.InterfaceRowSummary[]
+        {
+            new(401, 6, hwFlag, NetworkDiskProbe.IfOperStatusUp, ulong.MaxValue - 10, ulong.MaxValue - 5),
+            new(402, 71, hwFlag, NetworkDiskProbe.IfOperStatusUp, 100, 100),
+        });
+        Assert.Equal(ulong.MaxValue, overflowResult.InBytes);
+        Assert.Equal(ulong.MaxValue, overflowResult.OutBytes);
+    }
+
+    [Fact]
+    public void NetworkDiskProbe_SampleNetwork_HandlesBaselineDeltaWrapZeroElapsedTopologyChangeAndReset()
+    {
+        long fakeTicks = 10_000;
+        bool ok = true;
+        ulong rx = 1_000_000;
+        ulong tx = 500_000;
+        int tier = NetworkDiskProbe.NetTierNativeHardware;
+        int count = 1;
+        ulong fp = 0xAA11UL;
+
+        using var probe = new NetworkDiskProbe
+        {
+            TimestampFrequencyOverride = 1_000, // 1 tick = 1 ms
+            TimestampTicksOverride = () => fakeTicks,
+            NetworkTotalsOverride = () => (ok, rx, tx, tier, count, fp),
+        };
+
+        // Sample 1 establishes baseline safely
+        var s1 = probe.SampleNetwork();
+        Assert.Equal((0.0, 0.0), s1);
+
+        // Sample 2: +2.0s, +200_000 B down, +50_000 B up => 100_000 B/s down, 25_000 B/s up
+        fakeTicks += 2_000;
+        rx += 200_000;
+        tx += 50_000;
+        var s2 = probe.SampleNetwork();
+        Assert.Equal((100_000.0, 25_000.0), s2);
+
+        // Sample 3: zero elapsed time => preserves previous finite rate without NaN/Infinity
+        var s3 = probe.SampleNetwork();
+        Assert.Equal((100_000.0, 25_000.0), s3);
+
+        // Sample 4: counter decrease / wrap => re-baselines cleanly to (0, 0), never negative
+        fakeTicks += 1_000;
+        rx = 10_000;
+        tx = 5_000;
+        var s4 = probe.SampleNetwork();
+        Assert.Equal((0.0, 0.0), s4);
+
+        // Sample 5: normal delta resumes from new baseline
+        fakeTicks += 1_000;
+        rx = 22_000;
+        tx = 9_000;
+        var s5 = probe.SampleNetwork();
+        Assert.Equal((12_000.0, 4_000.0), s5);
+
+        // Sample 6: topology/adapter-set changes with huge +5 GB counter jump => re-baselines cleanly (0, 0), no spike!
+        fakeTicks += 1_000;
+        rx += 5_000_000_000UL;
+        tx += 1_000_000_000UL;
+        count = 2;
+        fp = 0xBB22UL;
+        var s6 = probe.SampleNetwork();
+        Assert.Equal((0.0, 0.0), s6);
+
+        // Explicit reset + huge accumulation => no stale spike on first post-reset sample
+        probe.ResetNetworkBaseline();
+        fakeTicks += 1_000;
+        rx += 2_000_000_000UL;
+        tx += 1_000_000_000UL;
+        Assert.Equal((0.0, 0.0), probe.SampleNetwork());
+
+        // Total query failure => (null, null)
+        ok = false;
+        Assert.Equal((null, null), probe.SampleNetwork());
+    }
+
+    [Fact]
+    public void NetworkDiskProbe_SampleDisk_PdhActiveClampingBackoffAndDriveSpaceFallback()
+    {
+        long fakeNowMs = 5_000;
+        int pdhCalls = 0;
+        int driveCalls = 0;
+        var nextPdh = new NetworkDiskProbe.PdhDiskSampleResult(Success: true, WarmupOnly: true, IdlePercent: 100.0);
+        var nextDrive = (Success: true, TotalBytes: 1_000_000_000UL, FreeBytes: 250_000_000UL);
+
+        using var probe = new NetworkDiskProbe
+        {
+            ClockMsOverride = () => fakeNowMs,
+            PdhDiskOverride = () => { pdhCalls++; return nextPdh; },
+            DriveSpaceOverride = () => { driveCalls++; return nextDrive; },
+        };
+
+        // Tick 1: PDH warmup
+        var r1 = probe.SampleDisk();
+        Assert.Equal(0.0, r1.DiskUsagePercent);
+        Assert.Equal("PDH", r1.DiskSource);
+        Assert.Equal(1, pdhCalls);
+        Assert.Equal(0, driveCalls);
+
+        // Tick 2: PDH healthy active I/O (100 - 82.4 = 17.6%)
+        fakeNowMs += 1_500;
+        nextPdh = new NetworkDiskProbe.PdhDiskSampleResult(true, false, 82.4);
+        var r2 = probe.SampleDisk();
+        Assert.Equal(17.6, r2.DiskUsagePercent);
+        Assert.Equal("PDH", r2.DiskSource);
+
+        // Tick 3: transient zero-delta returns cached PDH reading without dropping to DriveSpace
+        fakeNowMs += 10;
+        nextPdh = new NetworkDiskProbe.PdhDiskSampleResult(false, false, 0.0, TransientZeroDelta: true);
+        var r3 = probe.SampleDisk();
+        Assert.Equal(17.6, r3.DiskUsagePercent);
+        Assert.Equal("PDH", r3.DiskSource);
+        Assert.Equal(0, driveCalls);
+
+        // Consecutive hard PDH failures immediately fall back to DriveSpace (75.0%) and enter 60s backoff at threshold (3)
+        nextPdh = new NetworkDiskProbe.PdhDiskSampleResult(false, false, 0.0);
+        for (int i = 0; i < 2; i++)
+        {
+            fakeNowMs += 1_500;
+            var fb = probe.SampleDisk();
+            Assert.Equal(75.0, fb.DiskUsagePercent);
+            Assert.Equal("DriveSpace", fb.DiskSource);
+        }
+        int pdhCallsAtBackoff = pdhCalls;
+        Assert.Equal(5, pdhCallsAtBackoff); // 1 warmup + 1 valid + 1 transient + 2 hard failures = 3 consecutive failures
+
+        // During 60s backoff window: PDH must NOT be polled at all, DriveSpace keeps serving
+        for (int i = 0; i < 10; i++)
+        {
+            fakeNowMs += 5_000;
+            var fb = probe.SampleDisk();
+            Assert.Equal(75.0, fb.DiskUsagePercent);
+            Assert.Equal("DriveSpace", fb.DiskSource);
+        }
+        Assert.Equal(pdhCallsAtBackoff, pdhCalls);
+
+        // Advance past 60s backoff with PDH restored -> recovers back to PDH seamlessly
+        fakeNowMs += NetworkDiskProbe.PdhFailureBackoffMs;
+        nextPdh = new NetworkDiskProbe.PdhDiskSampleResult(true, false, 91.5);
+        var recovered = probe.SampleDisk();
+        Assert.Equal(8.5, recovered.DiskUsagePercent);
+        Assert.Equal("PDH", recovered.DiskSource);
+        Assert.Equal(pdhCallsAtBackoff + 1, pdhCalls);
+    }
+
+    [Fact]
+    public void HwMetricMask_SelectiveSampling_SkipsDisabledProbesAndReEnablesNetWithoutStaleSpike()
+    {
+        long fakeTicks = 1_000;
+        ulong rx = 100_000;
+        ulong tx = 50_000;
+
+        using var service = new HardwareMonitorService();
+        Assert.Equal(HwMetricMask.All, service.EnabledMetrics);
+
+        service.NetworkDiskProbeForTest.TimestampFrequencyOverride = 1_000;
+        service.NetworkDiskProbeForTest.TimestampTicksOverride = () => fakeTicks;
+        service.NetworkDiskProbeForTest.NetworkTotalsOverride = () => (true, rx, tx, NetworkDiskProbe.NetTierNativeHardware, 1, 0x1234UL);
+        service.NetworkDiskProbeForTest.PdhDiskOverride = () => new NetworkDiskProbe.PdhDiskSampleResult(true, false, 80.0);
+
+        // 1. Disable ALL metrics -> zero probe invocations, all fields null
+        service.SetEnabledMetrics(HwMetricMask.None);
+        Assert.Equal(HwMetricMask.None, service.EnabledMetrics);
+        var noneSnap = service.SampleNow();
+        Assert.Equal(0, service.CpuSampleCount);
+        Assert.Equal(0, service.GpuSampleCount);
+        Assert.Equal(0, service.RamSampleCount);
+        Assert.Equal(0, service.NetSampleCount);
+        Assert.Equal(0, service.DiskSampleCount);
+        Assert.Null(noneSnap.CpuUsagePercent);
+        Assert.Null(noneSnap.CpuTempCelsius);
+        Assert.Null(noneSnap.GpuUsagePercent);
+        Assert.Null(noneSnap.MemoryUsagePercent);
+        Assert.Null(noneSnap.VramUsagePercent);
+        Assert.Null(noneSnap.NetDownBytesPerSec);
+        Assert.Null(noneSnap.NetUpBytesPerSec);
+        Assert.Null(noneSnap.DiskUsagePercent);
+        Assert.Null(noneSnap.DiskSource);
+
+        // 2. RAM only -> only RAM sampled
+        service.SetEnabledMetrics(HwMetricMask.Ram);
+        var ramSnap = service.SampleNow();
+        Assert.Equal(1, service.RamSampleCount);
+        Assert.Equal(0, service.CpuSampleCount);
+        Assert.Equal(0, service.GpuSampleCount);
+        Assert.Equal(0, service.NetSampleCount);
+        Assert.Equal(0, service.DiskSampleCount);
+        Assert.NotNull(ramSnap.MemoryUsagePercent);
+        Assert.Null(ramSnap.CpuUsagePercent);
+        Assert.Null(ramSnap.NetDownBytesPerSec);
+        Assert.Null(ramSnap.DiskUsagePercent);
+
+        // 3. Partial GPU vs VRAM: GPU only clears VRAM fields; VRAM only clears GPU usage/temp fields
+        service.SetEnabledMetrics(HwMetricMask.Gpu);
+        var gpuOnlySnap = service.SampleNow();
+        Assert.Equal(1, service.GpuSampleCount);
+        Assert.Null(gpuOnlySnap.VramUsagePercent);
+        Assert.Null(gpuOnlySnap.VramUsedGb);
+        Assert.Null(gpuOnlySnap.VramTotalGb);
+
+        service.SetEnabledMetrics(HwMetricMask.Vram);
+        var vramOnlySnap = service.SampleNow();
+        Assert.Equal(2, service.GpuSampleCount);
+        Assert.Null(vramOnlySnap.GpuUsagePercent);
+        Assert.Null(vramOnlySnap.GpuTempCelsius);
+
+        // 4. Net selective enable -> sample -> disable -> huge accumulation -> re-enable => ZERO stale spike!
+        service.SetEnabledMetrics(HwMetricMask.Net);
+        var netWarm = service.SampleNow();
+        Assert.Equal(1, service.NetSampleCount);
+        Assert.Equal(0.0, netWarm.NetDownBytesPerSec);
+        Assert.Equal(0.0, netWarm.NetUpBytesPerSec);
+
+        fakeTicks += 1_000;
+        rx += 10_000;
+        tx += 5_000;
+        var netActive = service.SampleNow();
+        Assert.Equal(2, service.NetSampleCount);
+        Assert.Equal(10_000.0, netActive.NetDownBytesPerSec);
+        Assert.Equal(5_000.0, netActive.NetUpBytesPerSec);
+
+        // Disable Net, accumulate 500 MB while disabled, sample while disabled
+        service.SetEnabledMetrics(HwMetricMask.Disk);
+        fakeTicks += 1_000;
+        rx += 500_000_000UL;
+        tx += 250_000_000UL;
+        var diskOnlySnap = service.SampleNow();
+        Assert.Equal(2, service.NetSampleCount); // Net NOT sampled while disabled
+        Assert.Equal(1, service.DiskSampleCount);
+        Assert.Null(diskOnlySnap.NetDownBytesPerSec);
+        Assert.Null(diskOnlySnap.NetUpBytesPerSec);
+        Assert.Equal(20.0, diskOnlySnap.DiskUsagePercent);
+        Assert.Equal("PDH", diskOnlySnap.DiskSource);
+
+        // Re-enable Net -> first sample MUST re-baseline to 0.0 (no 500 MB/s spike!)
+        service.SetEnabledMetrics(HwMetricMask.Net);
+        var netReEnabled1 = service.SampleNow();
+        Assert.Equal(3, service.NetSampleCount);
+        Assert.Equal(0.0, netReEnabled1.NetDownBytesPerSec);
+        Assert.Equal(0.0, netReEnabled1.NetUpBytesPerSec);
+        Assert.Null(netReEnabled1.DiskUsagePercent);
+        Assert.Equal(1, service.DiskSampleCount); // Disk NOT sampled while disabled
+
+        // Next tick produces exact live delta
+        fakeTicks += 1_000;
+        rx += 4_096;
+        tx += 2_048;
+        var netReEnabled2 = service.SampleNow();
+        Assert.Equal(4_096.0, netReEnabled2.NetDownBytesPerSec);
+        Assert.Equal(2_048.0, netReEnabled2.NetUpBytesPerSec);
+
+        // Disable + immediate re-enable WITHOUT intermediate SampleNow -> STILL resets baseline with zero spike!
+        service.SetEnabledMetrics(HwMetricMask.None);
+        fakeTicks += 1_000;
+        rx += 900_000_000UL;
+        tx += 300_000_000UL;
+        service.SetEnabledMetrics(HwMetricMask.Net);
+        var netToggleNoMidSample = service.SampleNow();
+        Assert.Equal(0.0, netToggleNoMidSample.NetDownBytesPerSec);
+        Assert.Equal(0.0, netToggleNoMidSample.NetUpBytesPerSec);
+    }
+
+    [Fact]
+    public void HardwareSnapshot_BackwardCompatible13ArgConstructor_DefaultsNewFieldsToNull()
+    {
+        var legacy = new HardwareSnapshot(12.5, 50.0, 20.0, 45.0, 60.0, 12.0, 20.0, 15.0, 1.5, 10.0, "GPU", "ACPI", "DXGI");
+        Assert.Null(legacy.NetDownBytesPerSec);
+        Assert.Null(legacy.NetUpBytesPerSec);
+        Assert.Null(legacy.DiskUsagePercent);
+        Assert.Null(legacy.DiskSource);
+    }
+
+    [Fact]
+    public void LiveNetworkAndDiskProbes_NativeGetIfTable2AndDiskProbe_ExecuteSafelyOnWindows()
+    {
+        bool nativeOk = NetworkDiskProbe.TryReadNetworkTotalsNative(
+            out var nativeIn, out var nativeOut, out var nativeTier, out var nativeCount, out _);
+        Assert.True(nativeOk, "Native iphlpapi.dll GetIfTable2 should succeed on Windows");
+
+        var managed = NetworkDiskProbe.TryReadNetworkTotalsManaged();
+        Assert.True(managed.Success, "Managed NetworkInterface fallback should succeed on Windows");
+
+        using var probe = new NetworkDiskProbe();
+        var n1 = probe.SampleNetwork();
+        var d1 = probe.SampleDisk();
+        Thread.Sleep(60);
+        var n2 = probe.SampleNetwork();
+        var d2 = probe.SampleDisk();
+
+        Assert.NotNull(n1.DownBytesPerSec);
+        Assert.NotNull(n1.UpBytesPerSec);
+        Assert.NotNull(n2.DownBytesPerSec);
+        Assert.NotNull(n2.UpBytesPerSec);
+        Assert.True(double.IsFinite(n2.DownBytesPerSec.Value) && n2.DownBytesPerSec.Value >= 0.0);
+        Assert.True(double.IsFinite(n2.UpBytesPerSec.Value) && n2.UpBytesPerSec.Value >= 0.0);
+
+        Assert.NotNull(d2.DiskUsagePercent);
+        Assert.InRange(d2.DiskUsagePercent.Value, 0.0, 100.0);
+        Assert.True(d2.DiskSource is "PDH" or "DriveSpace", $"Unexpected DiskSource: {d2.DiskSource}");
+
+        _output.WriteLine(
+            $"[LIVE Net/Disk] NativeGetIfTable2: tier={nativeTier} count={nativeCount} in={nativeIn}B out={nativeOut}B | " +
+            $"Managed: tier={managed.Tier} count={managed.Count} in={managed.InBytes}B out={managed.OutBytes}B | " +
+            $"Rate: down={n2.DownBytesPerSec}B/s up={n2.UpBytesPerSec}B/s | " +
+            $"Disk: first={d1.DiskUsagePercent}%({d1.DiskSource}) second={d2.DiskUsagePercent}%({d2.DiskSource})");
     }
 
     [Fact]

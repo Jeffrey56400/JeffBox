@@ -2,6 +2,19 @@ using System.Runtime.InteropServices;
 
 namespace TodoApp.Services;
 
+[Flags]
+public enum HwMetricMask
+{
+    None = 0,
+    Cpu = 1,
+    Gpu = 2,
+    Ram = 4,
+    Vram = 8,
+    Net = 16,
+    Disk = 32,
+    All = Cpu | Gpu | Ram | Vram | Net | Disk
+}
+
 public readonly record struct HardwareSnapshot(
     double? CpuUsagePercent,      // 0..100
     double? CpuTempCelsius,       // e.g. 52.0, null if unavailable
@@ -15,12 +28,16 @@ public readonly record struct HardwareSnapshot(
     double? VramTotalGb,
     string? GpuName,
     string? CpuTempSource,        // e.g. "HWiNFO", "LHM", "ThermalZone", "ACPI", null
-    string? GpuSource             // e.g. "NVML", "ADL", "D3DKMT+DXGI", "PDH+DXGI", null
+    string? GpuSource,            // e.g. "NVML", "ADL", "D3DKMT+DXGI", "PDH+DXGI", null
+    double? NetDownBytesPerSec = null,
+    double? NetUpBytesPerSec = null,
+    double? DiskUsagePercent = null,
+    string? DiskSource = null     // e.g. "PDH", "DriveSpace", null
 );
 
 /// <summary>
 /// Ultra-lightweight, zero-NuGet Windows hardware telemetry engine.
-/// Polls CPU%, RAM%, GPU%, GPU temp, VRAM%, and CPU temp using pure Win32/COM/PDH/NVML APIs with safe multi-tier fallback.
+/// Polls CPU%, RAM%, GPU%, GPU temp, VRAM%, CPU temp, Network speed, and Disk usage using pure Win32/COM/PDH/NVML APIs with safe multi-tier fallback.
 /// </summary>
 public sealed class HardwareMonitorService : IDisposable
 {
@@ -34,9 +51,14 @@ public sealed class HardwareMonitorService : IDisposable
     private readonly object _sampleGate = new();
     private readonly GpuTelemetryProbe _gpuProbe = new();
     private readonly CpuTempProbe _cpuTempProbe = new();
+    private readonly NetworkDiskProbe _networkDiskProbe = new();
 
     private System.Threading.Timer? _timer;
     private int _intervalMs = 1500;
+    private int _enabledMetrics = (int)HwMetricMask.All;
+    private int _cpuBaselineResetPending;
+    private int _netBaselineResetPending;
+    private int _diskBaselineResetPending;
     private bool _isRunning;
     private bool _disposed;
     private int _tickInFlight;
@@ -52,6 +74,14 @@ public sealed class HardwareMonitorService : IDisposable
 
     /// <summary>测试扩展点：在 _sampleGate 锁内采样开始前触发（用于确定性验证非阻塞 Stop/Dispose）。</summary>
     internal Action? SampleTestHook { get; set; }
+    internal NetworkDiskProbe NetworkDiskProbeForTest => _networkDiskProbe;
+    internal int CpuSampleCount { get; private set; }
+    internal int GpuSampleCount { get; private set; }
+    internal int RamSampleCount { get; private set; }
+    internal int NetSampleCount { get; private set; }
+    internal int DiskSampleCount { get; private set; }
+
+    public HwMetricMask EnabledMetrics => (HwMetricMask)Volatile.Read(ref _enabledMetrics);
 
     public HardwareSnapshot Latest
     {
@@ -98,6 +128,23 @@ public sealed class HardwareMonitorService : IDisposable
             _intervalMs = clamped;
             _isRunning = true;
             _timer = new System.Threading.Timer(OnTimerTick, null, 0, Timeout.Infinite);
+        }
+    }
+
+    public void SetEnabledMetrics(HwMetricMask mask)
+    {
+        var normalized = mask & HwMetricMask.All;
+        lock (_gate)
+        {
+            var prev = (HwMetricMask)Volatile.Read(ref _enabledMetrics);
+            if ((normalized & HwMetricMask.Cpu) == 0 || ((prev & HwMetricMask.Cpu) == 0 && (normalized & HwMetricMask.Cpu) != 0))
+                Interlocked.Exchange(ref _cpuBaselineResetPending, 1);
+            if ((normalized & HwMetricMask.Net) == 0 || ((prev & HwMetricMask.Net) == 0 && (normalized & HwMetricMask.Net) != 0))
+                Interlocked.Exchange(ref _netBaselineResetPending, 1);
+            if ((normalized & HwMetricMask.Disk) == 0 || ((prev & HwMetricMask.Disk) == 0 && (normalized & HwMetricMask.Disk) != 0))
+                Interlocked.Exchange(ref _diskBaselineResetPending, 1);
+
+            Volatile.Write(ref _enabledMetrics, (int)normalized);
         }
     }
 
@@ -154,6 +201,7 @@ public sealed class HardwareMonitorService : IDisposable
         {
             _gpuProbe.Dispose();
             _cpuTempProbe.Dispose();
+            _networkDiskProbe.Dispose();
         }
     }
 
@@ -200,26 +248,85 @@ public sealed class HardwareMonitorService : IDisposable
             if (_disposed)
                 return Latest;
 
-            var (memPct, memUsedGb, memTotalGb) = ReadMemoryStatus();
-            var gpu = _gpuProbe.Sample();
-            var (cpuTemp, cpuTempSource) = _cpuTempProbe.Sample();
-            // Sample CPU delta after GPU/temp probes so even a first immediate SampleNow() has elapsed system ticks.
-            var cpuPct = ReadCpuUsagePercent();
+            var mask = (HwMetricMask)Volatile.Read(ref _enabledMetrics);
+            bool sampleCpu = (mask & HwMetricMask.Cpu) != 0;
+            bool sampleGpu = (mask & HwMetricMask.Gpu) != 0;
+            bool sampleRam = (mask & HwMetricMask.Ram) != 0;
+            bool sampleVram = (mask & HwMetricMask.Vram) != 0;
+            bool sampleNet = (mask & HwMetricMask.Net) != 0;
+            bool sampleDisk = (mask & HwMetricMask.Disk) != 0;
+
+            if (Interlocked.Exchange(ref _cpuBaselineResetPending, 0) != 0)
+            {
+                _hasCpuBaseline = false;
+                _lastCpuUsage = null;
+            }
+            if (Interlocked.Exchange(ref _netBaselineResetPending, 0) != 0)
+            {
+                _networkDiskProbe.ResetNetworkBaseline();
+            }
+            if (Interlocked.Exchange(ref _diskBaselineResetPending, 0) != 0)
+            {
+                _networkDiskProbe.ResetDiskBaseline();
+            }
+
+            (double? memPct, double? memUsedGb, double? memTotalGb) = (null, null, null);
+            if (sampleRam)
+            {
+                RamSampleCount++;
+                (memPct, memUsedGb, memTotalGb) = ReadMemoryStatus();
+            }
+
+            GpuReading gpu = default;
+            if (sampleGpu || sampleVram)
+            {
+                GpuSampleCount++;
+                gpu = _gpuProbe.Sample();
+            }
+
+            (double? netDown, double? netUp) = (null, null);
+            if (sampleNet)
+            {
+                NetSampleCount++;
+                (netDown, netUp) = _networkDiskProbe.SampleNetwork();
+            }
+
+            (double? diskPct, string? diskSource) = (null, null);
+            if (sampleDisk)
+            {
+                DiskSampleCount++;
+                (diskPct, diskSource) = _networkDiskProbe.SampleDisk();
+            }
+
+            double? cpuTemp = null;
+            string? cpuTempSource = null;
+            double? cpuPct = null;
+            if (sampleCpu)
+            {
+                CpuSampleCount++;
+                (cpuTemp, cpuTempSource) = _cpuTempProbe.Sample();
+                // Sample CPU delta after other probes so even a first immediate SampleNow() has elapsed system ticks.
+                cpuPct = ReadCpuUsagePercent();
+            }
 
             snapshot = new HardwareSnapshot(
                 CpuUsagePercent: cpuPct.HasValue ? Math.Round(cpuPct.Value, 1) : null,
                 CpuTempCelsius: cpuTemp,
-                GpuUsagePercent: gpu.GpuUsagePercent,
-                GpuTempCelsius: gpu.GpuTempCelsius,
+                GpuUsagePercent: sampleGpu ? gpu.GpuUsagePercent : null,
+                GpuTempCelsius: sampleGpu ? gpu.GpuTempCelsius : null,
                 MemoryUsagePercent: memPct.HasValue ? Math.Round(memPct.Value, 1) : null,
                 MemoryUsedGb: memUsedGb,
                 MemoryTotalGb: memTotalGb,
-                VramUsagePercent: gpu.VramUsagePercent,
-                VramUsedGb: gpu.VramUsedGb,
-                VramTotalGb: gpu.VramTotalGb,
-                GpuName: gpu.GpuName,
+                VramUsagePercent: sampleVram ? gpu.VramUsagePercent : null,
+                VramUsedGb: sampleVram ? gpu.VramUsedGb : null,
+                VramTotalGb: sampleVram ? gpu.VramTotalGb : null,
+                GpuName: (sampleGpu || sampleVram) ? gpu.GpuName : null,
                 CpuTempSource: cpuTempSource,
-                GpuSource: gpu.GpuSource);
+                GpuSource: (sampleGpu || sampleVram) ? gpu.GpuSource : null,
+                NetDownBytesPerSec: netDown,
+                NetUpBytesPerSec: netUp,
+                DiskUsagePercent: diskPct,
+                DiskSource: diskSource);
 
             lock (_gate)
             {
@@ -371,6 +478,38 @@ public sealed class HardwareMonitorService : IDisposable
             return 0.0;
 
         return Math.Clamp((used / total) * 100.0, 0.0, 100.0);
+    }
+
+    internal static double? ComputeNetworkRate(ulong prevBytes, ulong currBytes, double elapsedSeconds)
+    {
+        if (currBytes < prevBytes || !double.IsFinite(elapsedSeconds) || elapsedSeconds <= 0.0)
+            return null;
+
+        var rate = (currBytes - prevBytes) / elapsedSeconds;
+        if (!double.IsFinite(rate) || rate < 0.0)
+            return null;
+
+        return rate;
+    }
+
+    internal static double? ComputeDiskActivePercent(double idlePercent)
+    {
+        if (!double.IsFinite(idlePercent))
+            return null;
+
+        return Math.Clamp(100.0 - idlePercent, 0.0, 100.0);
+    }
+
+    internal static double? ComputeDriveUsedPercent(ulong totalBytes, ulong freeBytes)
+    {
+        if (totalBytes == 0)
+            return null;
+
+        if (freeBytes >= totalBytes)
+            return 0.0;
+
+        var usedBytes = totalBytes - freeBytes;
+        return Math.Clamp(((double)usedBytes / totalBytes) * 100.0, 0.0, 100.0);
     }
 
     internal static double? KelvinToCelsius(double kelvin)
