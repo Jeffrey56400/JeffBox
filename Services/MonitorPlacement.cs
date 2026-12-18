@@ -257,4 +257,131 @@ public static class MonitorPlacement
         int clampedY = (int)Math.Clamp(rawY, minY, maxY);
         return (clampedX, clampedY, target);
     }
+
+    const long MinCustomOffset = -4000L;
+    const long MaxCustomOffset = 4000L;
+
+    /// <summary>
+    /// 拖动悬浮窗松手后，根据当前物理像素矩形反向定位所属显示器并计算夹紧后的 Custom 偏移量。
+    /// 优先匹配包含窗口中心点的显示器，若中心点落在所有显示器之外则按最大交集面积匹配，
+    /// 若无交集则回退至距离最近的显示器（等距优先主屏）。
+    /// </summary>
+    public static (MonitorDisplayInfo Target, int OffsetX, int OffsetY) ComputeCustomOffsetFromWindowRect(
+        IReadOnlyList<MonitorDisplayInfo> monitors,
+        PixelRect windowRect)
+    {
+        if (monitors == null || monitors.Count == 0)
+            return (SelectTarget(monitors!, null), 0, 0);
+
+        long w = Math.Max(0L, windowRect.Width);
+        long h = Math.Max(0L, windowRect.Height);
+        long cx = (long)windowRect.Left + w / 2;
+        long cy = (long)windowRect.Top + h / 2;
+
+        int targetIdx = FindMonitorContainingPoint(monitors, cx, cy, useWorkArea: true);
+        if (targetIdx < 0)
+            targetIdx = FindMonitorContainingPoint(monitors, cx, cy, useWorkArea: false);
+        if (targetIdx < 0)
+            targetIdx = FindMonitorWithLargestIntersection(monitors, windowRect, w, h);
+        if (targetIdx < 0)
+            targetIdx = FindNearestMonitor(monitors, cx, cy);
+
+        var target = targetIdx >= 0 ? monitors[targetIdx] : SelectTarget(monitors, null);
+        var work = target.WorkArea;
+
+        long rawOx = (long)windowRect.Left - work.Left;
+        long rawOy = (long)windowRect.Top - work.Top;
+        long maxOx = Math.Max(0L, (long)work.Width - w);
+        long maxOy = Math.Max(0L, (long)work.Height - h);
+
+        int offsetX = (int)Math.Clamp(Math.Clamp(rawOx, 0L, maxOx), MinCustomOffset, MaxCustomOffset);
+        int offsetY = (int)Math.Clamp(Math.Clamp(rawOy, 0L, maxOy), MinCustomOffset, MaxCustomOffset);
+        return (target, offsetX, offsetY);
+    }
+
+    static PixelRect GetEffectiveBounds(MonitorDisplayInfo monitor) =>
+        monitor.Bounds.Width > 0 && monitor.Bounds.Height > 0
+            ? monitor.Bounds
+            : monitor.WorkArea;
+
+    static int FindMonitorContainingPoint(IReadOnlyList<MonitorDisplayInfo> monitors, long x, long y, bool useWorkArea)
+    {
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var r = useWorkArea ? monitors[i].WorkArea : GetEffectiveBounds(monitors[i]);
+            if (r.Width <= 0 || r.Height <= 0)
+                continue;
+            long right = (long)r.Left + r.Width;
+            long bottom = (long)r.Top + r.Height;
+            if (x >= r.Left && x < right && y >= r.Top && y < bottom)
+                return i;
+        }
+        return -1;
+    }
+
+    static int FindMonitorWithLargestIntersection(
+        IReadOnlyList<MonitorDisplayInfo> monitors,
+        PixelRect windowRect,
+        long w,
+        long h)
+    {
+        if (w <= 0 || h <= 0)
+            return -1;
+
+        long winLeft = windowRect.Left;
+        long winTop = windowRect.Top;
+        long winRight = winLeft + w;
+        long winBottom = winTop + h;
+
+        int bestIdx = -1;
+        long bestArea = 0;
+
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var r = GetEffectiveBounds(monitors[i]);
+            if (r.Width <= 0 || r.Height <= 0)
+                continue;
+
+            long overlapW = Math.Min(winRight, (long)r.Left + r.Width) - Math.Max(winLeft, r.Left);
+            long overlapH = Math.Min(winBottom, (long)r.Top + r.Height) - Math.Max(winTop, r.Top);
+            if (overlapW <= 0 || overlapH <= 0)
+                continue;
+
+            long area = overlapW * overlapH;
+            if (area > bestArea || (area == bestArea && bestIdx >= 0 && monitors[i].IsPrimary && !monitors[bestIdx].IsPrimary))
+            {
+                bestArea = area;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    static int FindNearestMonitor(IReadOnlyList<MonitorDisplayInfo> monitors, long cx, long cy)
+    {
+        int bestIdx = -1;
+        double bestDistSq = double.PositiveInfinity;
+
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var r = GetEffectiveBounds(monitors[i]);
+            long left = r.Left;
+            long top = r.Top;
+            long right = left + Math.Max(0L, r.Width);
+            long bottom = top + Math.Max(0L, r.Height);
+
+            double dx = cx < left ? left - cx : (cx > right ? cx - right : 0.0);
+            double dy = cy < top ? top - cy : (cy > bottom ? cy - bottom : 0.0);
+            double distSq = dx * dx + dy * dy;
+
+            if (distSq < bestDistSq || (distSq == bestDistSq && bestIdx >= 0 && monitors[i].IsPrimary && !monitors[bestIdx].IsPrimary))
+            {
+                bestDistSq = distSq;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
 }

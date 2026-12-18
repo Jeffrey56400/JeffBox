@@ -38,38 +38,68 @@
                             Orientation="Horizontal"
                             VerticalAlignment="Center"
                             IsHitTestVisible="False">
-                    <TextBlock x:Name="HLblCpu" Text="CPU" FontSize="11" FontWeight="SemiBold"
-                               VerticalAlignment="Center" Margin="0,0,5,0" />
-                    <TextBlock x:Name="HValCpuUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
-                               MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
-                    <TextBlock x:Name="HValCpuTemp" Text="--°C" FontSize="12" FontWeight="Medium"
-                               MinWidth="38" TextAlignment="Right" VerticalAlignment="Center" Margin="5,0,0,0" />
+                    <StackPanel x:Name="HGroupCpu" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblCpu" Text="CPU" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValCpuUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="HValCpuTemp" Text="--°C" FontSize="12" FontWeight="Medium"
+                                   MinWidth="38" TextAlignment="Right" VerticalAlignment="Center" Margin="5,0,0,0" />
+                    </StackPanel>
 
                     <Border x:Name="HDiv1" Width="1" Height="11" Margin="9,0"
                             VerticalAlignment="Center" CornerRadius="0.5" />
 
-                    <TextBlock x:Name="HLblGpu" Text="GPU" FontSize="11" FontWeight="SemiBold"
-                               VerticalAlignment="Center" Margin="0,0,5,0" />
-                    <TextBlock x:Name="HValGpuUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
-                               MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
-                    <TextBlock x:Name="HValGpuTemp" Text="--°C" FontSize="12" FontWeight="Medium"
-                               MinWidth="38" TextAlignment="Right" VerticalAlignment="Center" Margin="5,0,0,0" />
+                    <StackPanel x:Name="HGroupGpu" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblGpu" Text="GPU" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValGpuUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="HValGpuTemp" Text="--°C" FontSize="12" FontWeight="Medium"
+                                   MinWidth="38" TextAlignment="Right" VerticalAlignment="Center" Margin="5,0,0,0" />
+                    </StackPanel>
 
                     <Border x:Name="HDiv2" Width="1" Height="11" Margin="9,0"
                             VerticalAlignment="Center" CornerRadius="0.5" />
 
-                    <TextBlock x:Name="HLblRam" Text="RAM" FontSize="11" FontWeight="SemiBold"
-                               VerticalAlignment="Center" Margin="0,0,5,0" />
-                    <TextBlock x:Name="HValRamUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
-                               MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                    <StackPanel x:Name="HGroupRam" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblRam" Text="RAM" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValRamUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                    </StackPanel>
 
                     <Border x:Name="HDiv3" Width="1" Height="11" Margin="9,0"
                             VerticalAlignment="Center" CornerRadius="0.5" />
 
-                    <TextBlock x:Name="HLblVram" Text="VRAM" FontSize="11" FontWeight="SemiBold"
-                               VerticalAlignment="Center" Margin="0,0,5,0" />
-                    <TextBlock x:Name="HValVramUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
-                               MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                    <StackPanel x:Name="HGroupVram" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblVram" Text="VRAM" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValVramUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Border x:Name="HDiv4" Width="1" Height="11" Margin="9,0"
+                            VerticalAlignment="Center" CornerRadius="0.5" />
+
+                    <StackPanel x:Name="HGroupNet" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblNet" Text="NET" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValNetDown" Text="↓--" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="54" TextAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="HValNetUp" Text="↑--" FontSize="12" FontWeight="Medium"
+                                   MinWidth="54" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0" />
+                    </StackPanel>
+
+                    <Border x:Name="HDiv5" Width="1" Height="11" Margin="9,0"
+                            VerticalAlignment="Center" CornerRadius="0.5" />
+
+                    <StackPanel x:Name="HGroupDisk" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="HLblDisk" Text="DISK" FontSize="10.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="HValDiskUsage" Text="--%" FontSize="12" FontWeight="SemiBold"
+                                   MinWidth="32" TextAlignment="Right" VerticalAlignment="Center" />
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- 竖向紧凑卡片 -->
@@ -81,38 +111,62 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" MinWidth="38" />
-                        <ColumnDefinition Width="Auto" MinWidth="38" />
-                        <ColumnDefinition Width="Auto" MinWidth="44" />
+                        <ColumnDefinition x:Name="VColLabel" Width="Auto" MinWidth="38" />
+                        <ColumnDefinition x:Name="VColPrimary" Width="Auto" MinWidth="38" />
+                        <ColumnDefinition x:Name="VColSecondary" Width="Auto" MinWidth="44" />
                     </Grid.ColumnDefinitions>
 
                     <TextBlock x:Name="VLblCpu" Grid.Row="0" Grid.Column="0" Text="CPU"
-                               FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
                     <TextBlock x:Name="VValCpuUsage" Grid.Row="0" Grid.Column="1" Text="--%"
                                FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,0,4" />
                     <TextBlock x:Name="VValCpuTemp" Grid.Row="0" Grid.Column="2" Text="--°C"
                                FontSize="12" FontWeight="Medium" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,4" />
 
                     <TextBlock x:Name="VLblGpu" Grid.Row="1" Grid.Column="0" Text="GPU"
-                               FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
                     <TextBlock x:Name="VValGpuUsage" Grid.Row="1" Grid.Column="1" Text="--%"
                                FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,0,4" />
                     <TextBlock x:Name="VValGpuTemp" Grid.Row="1" Grid.Column="2" Text="--°C"
                                FontSize="12" FontWeight="Medium" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,4" />
 
                     <TextBlock x:Name="VLblRam" Grid.Row="2" Grid.Column="0" Text="RAM"
-                               FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
                     <TextBlock x:Name="VValRamUsage" Grid.Row="2" Grid.Column="1" Text="--%"
                                FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,0,4" />
 
                     <TextBlock x:Name="VLblVram" Grid.Row="3" Grid.Column="0" Text="VRAM"
-                               FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
                     <TextBlock x:Name="VValVramUsage" Grid.Row="3" Grid.Column="1" Text="--%"
+                               FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,0,4" />
+
+                    <TextBlock x:Name="VLblNet" Grid.Row="4" Grid.Column="0" Text="NET"
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,4" />
+                    <TextBlock x:Name="VValNetDown" Grid.Row="4" Grid.Column="1" Text="↓--"
+                               FontSize="12" FontWeight="SemiBold" MinWidth="54" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,0,4" />
+                    <TextBlock x:Name="VValNetUp" Grid.Row="4" Grid.Column="2" Text="↑--"
+                               FontSize="12" FontWeight="Medium" MinWidth="54" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,4" />
+
+                    <TextBlock x:Name="VLblDisk" Grid.Row="5" Grid.Column="0" Text="DISK"
+                               FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBlock x:Name="VValDiskUsage" Grid.Row="5" Grid.Column="1" Text="--%"
                                FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
             </Grid>
         </Border>
+        <!-- 临时解锁拖动定位时的虚线视觉指引框（置顶不挡点击，默认折叠，保持 Margin=10 不裁切阴影） -->
+        <Rectangle x:Name="DragGuideBorder"
+                   Margin="10"
+                   RadiusX="10"
+                   RadiusY="10"
+                   StrokeThickness="1.5"
+                   StrokeDashArray="4 2"
+                   Fill="Transparent"
+                   Visibility="Collapsed"
+                   IsHitTestVisible="False" />
     </Grid>
 </Window>
