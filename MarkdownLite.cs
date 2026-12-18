@@ -101,32 +101,34 @@ public static partial class MarkdownLite
 {
     static readonly FontFamily Mono = new("Consolas, Courier New");
     static readonly FontFamily MathFont = new("Cambria Math");
+    static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
     static readonly SolidColorBrush HighlightLight = FrozenBrush("#FFE58A");
     static readonly SolidColorBrush HighlightDark = FrozenBrush("#6B5A18");
 
     static readonly Thickness ZeroThickness = new(0);
-    static readonly Thickness HalfThickness = new(0.5);
+    static readonly Thickness OneThickness = new(1);
+    static readonly Thickness HeaderBottomDividerThickness = new(0, 0, 0, 1);
     static readonly Thickness QuoteBorderThickness = new(3, 0, 0, 0);
     static readonly Thickness TaskBoxBorderThickness = new(1.4);
-    static readonly Thickness MarginText = new(0, 2, 0, 2);
-    static readonly Thickness MarginCode = new(0, 3, 0, 3);
-    static readonly Thickness MarginQuote = new(0, 3, 0, 3);
-    static readonly Thickness MarginImage = new(0, 4, 0, 4);
-    static readonly Thickness MarginTable = new(0, 4, 0, 4);
-    static readonly Thickness MarginDivider = new(0, 8, 0, 8);
-    static readonly Thickness MarginFootnote = new(12, 1, 0, 1);
+    static readonly Thickness MarginText = new(0, 2.5, 0, 2.5);
+    static readonly Thickness MarginCode = new(0, 5, 0, 5);
+    static readonly Thickness MarginQuote = new(0, 4, 0, 4);
+    static readonly Thickness MarginImage = new(0, 5, 0, 5);
+    static readonly Thickness MarginTable = new(0, 6, 0, 6);
+    static readonly Thickness MarginDivider = new(0, 10, 0, 10);
+    static readonly Thickness MarginFootnote = new(12, 1.5, 0, 1.5);
     static readonly Thickness MarginFootnoteLabel = new(0, -4, 4, 0);
-    static readonly Thickness MarginTask = new(2, 2, 0, 2);
+    static readonly Thickness MarginTask = new(2, 2.5, 0, 2.5);
     static readonly Thickness MarginTaskBox = new(0, 0, 8, 0);
-    static readonly Thickness MarginOrdered = new(2, 1, 0, 1);
-    static readonly Thickness PaddingCode = new(10, 7, 10, 7);
-    static readonly Thickness PaddingQuote = new(10, 6, 10, 6);
-    static readonly Thickness PaddingMath = new(14, 8, 14, 8);
-    static readonly Thickness PaddingTableCell = new(8, 5, 8, 5);
+    static readonly Thickness MarginOrdered = new(2, 1.5, 0, 1.5);
+    static readonly Thickness PaddingCodeHeader = new(12, 6, 12, 6);
+    static readonly Thickness PaddingQuote = new(12, 8, 12, 8);
+    static readonly Thickness PaddingMath = new(14, 10, 14, 10);
+    static readonly Thickness PaddingTableCell = new(10, 6, 10, 6);
     static readonly CornerRadius Radius4 = new(4);
+    static readonly CornerRadius Radius6 = new(6);
     static readonly CornerRadius Radius8 = new(8);
-    static readonly CornerRadius RadiusQuote = new(0, 6, 6, 0);
 
     static ControlTemplate? _codeScrollTemplate;
     static ControlTemplate? _codeCopyBtnTemplate;
@@ -139,6 +141,12 @@ public static partial class MarkdownLite
 
     /// <summary>代码块右上角悬停复制按钮的 Tag 标记。</summary>
     public const string CodeCopyButtonTag = "MdCodeCopyBtn";
+
+    /// <summary>代码块顶部题头栏的 Tag 标记。</summary>
+    public const string CodeHeaderBarTag = "MdCodeHeaderBar";
+
+    /// <summary>代码块题头栏左侧语言标签图元的 Tag 标记。</summary>
+    public const string CodeLangLabelTag = "MdCodeLangLabel";
 
     /// <summary>
     /// 本地相对链接允许导航的安全非可执行文件扩展名白名单：
@@ -215,19 +223,21 @@ public static partial class MarkdownLite
                              TargetType="ScrollViewer">
                 <Grid Background="Transparent">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <ScrollContentPresenter Grid.Row="0" />
                     <ContentPresenter Grid.Row="0"
                                       Content="{TemplateBinding Tag}"
-                                      HorizontalAlignment="Right"
-                                      VerticalAlignment="Top" />
+                                      HorizontalAlignment="Stretch" />
+                    <Border Grid.Row="1" Padding="12,9">
+                        <ScrollContentPresenter />
+                    </Border>
                     <ScrollBar x:Name="PART_HorizontalScrollBar"
-                               Grid.Row="1"
+                               Grid.Row="2"
                                Orientation="Horizontal"
                                Height="7"
-                               Margin="0,4,0,0"
+                               Margin="8,0,8,4"
                                Background="Transparent"
                                Value="{TemplateBinding HorizontalOffset}"
                                Maximum="{TemplateBinding ScrollableWidth}"
@@ -329,6 +339,7 @@ public static partial class MarkdownLite
         var codeBuf = new List<string>();
         var codeStartLine = 0;
         var codeFenceLen = 0;
+        var codeLang = "";
         var inCode = false;
         var mathBuf = new List<string>();
         var mathStartLine = 0;
@@ -360,10 +371,12 @@ public static partial class MarkdownLite
                         StartLine = codeStartLine,
                         EndLine = lineIdx,
                         Text = string.Join("\n", codeBuf),
+                        Extra = codeLang,
                     });
                     codeBuf.Clear();
                     inCode = false;
                     codeFenceLen = 0;
+                    codeLang = "";
                 }
                 else
                 {
@@ -397,6 +410,9 @@ public static partial class MarkdownLite
             if (fenceTicks >= 3 && trimSpan[fenceTicks..].IndexOf('`') < 0)
             {
                 if (inTable) FlushTable(lineIdx - 1);
+                var infoSpan = trimSpan[fenceTicks..].Trim();
+                int wsIdx = infoSpan.IndexOfAny(' ', '\t');
+                codeLang = (wsIdx >= 0 ? infoSpan[..wsIdx] : infoSpan).ToString();
                 codeStartLine = lineIdx;
                 codeFenceLen = fenceTicks;
                 inCode = true;
@@ -612,6 +628,7 @@ public static partial class MarkdownLite
                 StartLine = codeStartLine,
                 EndLine = lineIdx - 1,
                 Text = string.Join("\n", codeBuf),
+                Extra = codeLang,
             });
         }
         if (inMath)
@@ -864,9 +881,9 @@ public static partial class MarkdownLite
                     6 => 12.0,
                     5 => 12.5,
                     4 => 13.0,
-                    3 => 13.5,
-                    2 => 14.5,
-                    _ => 16.5,
+                    3 => 14.0,
+                    2 => 15.5,
+                    _ => 18.5,
                 };
                 return MakeHeading(block.Text, size, block.IntParam, linkBaseDir);
             }
@@ -904,7 +921,7 @@ public static partial class MarkdownLite
             }
 
             case MdBlockKind.Code:
-                return MakeCode(block.Text);
+                return MakeCode(block.Text, block.Extra);
 
             case MdBlockKind.Table:
                 return MakeTable(block, linkBaseDir);
@@ -1115,35 +1132,54 @@ public static partial class MarkdownLite
         return true;
     }
 
-    static Grid MakeTable(MdBlock block, string? linkBaseDir = null)
+    static FrameworkElement MakeTable(MdBlock block, string? linkBaseDir = null)
     {
         var rows = block.TableRows ?? Array.Empty<MdTableRow>();
         var cols = Math.Max(1, block.IntParam);
-        var grid = new Grid { Margin = MarginTable };
+        var grid = new Grid();
         for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int r = 0; r < rows.Count; r++)
         {
             grid.RowDefinitions.Add(new RowDefinition());
             var row = rows[r];
+            bool isFirstRow = r == 0;
+            bool isLastRow = r == rows.Count - 1;
             for (int c = 0; c < cols; c++)
             {
+                bool isFirstCol = c == 0;
+                bool isLastCol = c == cols - 1;
+                double tl = isFirstRow && isFirstCol ? 7 : 0;
+                double tr = isFirstRow && isLastCol ? 7 : 0;
+                double br = isLastRow && isLastCol ? 7 : 0;
+                double bl = isLastRow && isFirstCol ? 7 : 0;
+
                 var cell = new Border
                 {
-                    BorderThickness = HalfThickness,
+                    BorderThickness = new Thickness(0, 0, isLastCol ? 0 : 1, isLastRow ? 0 : 1),
+                    CornerRadius = new CornerRadius(tl, tr, br, bl),
                     Padding = PaddingTableCell,
                     Child = MakeText(c < row.Cells.Count ? row.Cells[c] : "", 12,
                         row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal,
                         row.IsHeader ? "TextMain" : "TextBody", linkBaseDir),
                 };
                 cell.SetResourceReference(Border.BorderBrushProperty, "Line");
-                if (row.IsHeader)
-                    cell.SetResourceReference(Border.BackgroundProperty, "Pill");
+                cell.SetResourceReference(Border.BackgroundProperty, row.IsHeader ? "Surface2" : "Card");
                 Grid.SetRow(cell, r);
                 Grid.SetColumn(cell, c);
                 grid.Children.Add(cell);
             }
         }
-        return grid;
+
+        var frame = new Border
+        {
+            CornerRadius = Radius8,
+            BorderThickness = OneThickness,
+            Margin = MarginTable,
+            Child = grid,
+        };
+        frame.SetResourceReference(Border.BorderBrushProperty, "Line");
+        frame.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        return frame;
     }
 
     static FrameworkElement MakeFootnote(string label, string text, string? linkBaseDir = null)
@@ -1178,11 +1214,13 @@ public static partial class MarkdownLite
         var bd = new Border
         {
             CornerRadius = Radius8,
+            BorderThickness = OneThickness,
             Padding = PaddingMath,
             Margin = MarginImage,
             Child = tb,
         };
-        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
+        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        bd.SetResourceReference(Border.BorderBrushProperty, "Line");
         return bd;
     }
 
@@ -1203,13 +1241,13 @@ public static partial class MarkdownLite
         var bd = new Border
         {
             BorderThickness = QuoteBorderThickness,
-            CornerRadius = RadiusQuote,
+            CornerRadius = Radius6,
             Padding = PaddingQuote,
             Margin = MarginQuote,
             Child = tb,
         };
-        bd.SetResourceReference(Border.BorderBrushProperty, "Line");
-        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
+        bd.SetResourceReference(Border.BorderBrushProperty, "Accent");
+        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
         return bd;
     }
 
@@ -1271,11 +1309,104 @@ public static partial class MarkdownLite
         return sp;
     }
 
+    /// <summary>
+    /// 标题块 TextBlock 子类：在保持单一 TextBlock 实例（兼容虚拟化划词选区、查找偏移与既有单测类型契约）的同时，
+    /// 为 H1 / H2 自绘底部 1px Line 细分割线。
+    /// </summary>
+    public sealed class MdHeadingTextBlock : TextBlock
+    {
+        readonly DrawingVisual _ruleVisual = new();
+        bool _ruleAttached;
+
+        public static readonly DependencyProperty BottomRuleBrushProperty = DependencyProperty.Register(
+            nameof(BottomRuleBrush), typeof(Brush), typeof(MdHeadingTextBlock),
+            new FrameworkPropertyMetadata(null, (d, _) => ((MdHeadingTextBlock)d).RenderBottomRule()));
+
+        public Brush? BottomRuleBrush
+        {
+            get => (Brush?)GetValue(BottomRuleBrushProperty);
+            set => SetValue(BottomRuleBrushProperty, value);
+        }
+
+        bool _hasBottomRule;
+        public bool HasBottomRule
+        {
+            get => _hasBottomRule;
+            init
+            {
+                _hasBottomRule = value;
+                EnsureRuleAttached();
+            }
+        }
+
+        public MdHeadingTextBlock()
+        {
+            SizeChanged += (_, _) => RenderBottomRule();
+        }
+
+        void EnsureRuleAttached()
+        {
+            if (_ruleAttached || !_hasBottomRule) return;
+            _ruleAttached = true;
+            AddVisualChild(_ruleVisual);
+        }
+
+        protected override int VisualChildrenCount => base.VisualChildrenCount + (_ruleAttached ? 1 : 0);
+
+        protected override Visual GetVisualChild(int index)
+        {
+            int baseCount = base.VisualChildrenCount;
+            if (_ruleAttached && index == baseCount)
+                return _ruleVisual;
+            return base.GetVisualChild(index);
+        }
+
+        void RenderBottomRule()
+        {
+            if (!_hasBottomRule) return;
+            EnsureRuleAttached();
+            double w = ActualWidth;
+            double h = ActualHeight;
+            using var dc = _ruleVisual.RenderOpen();
+            if (BottomRuleBrush != null && w > 0 && h > 1)
+            {
+                dc.DrawRectangle(BottomRuleBrush, null, new Rect(0, h - 1, w, 1));
+            }
+        }
+    }
+
     /// <summary>标题块：Tag 记层级（int），笔记工具的大纲侧栏靠它识别与跳转</summary>
     static TextBlock MakeHeading(string text, double size, int level, string? linkBaseDir = null)
     {
-        var tb = MakeText(text, size, FontWeights.SemiBold, "TextMain", linkBaseDir);
-        tb.Tag = level;
+        bool hasRule = level <= 2;
+        var margin = level switch
+        {
+            1 => new Thickness(0, 10, 0, 7),
+            2 => new Thickness(0, 8, 0, 6),
+            3 => new Thickness(0, 6, 0, 3),
+            4 => new Thickness(0, 5, 0, 2.5),
+            _ => new Thickness(0, 4, 0, 2),
+        };
+        var padding = level switch
+        {
+            1 => new Thickness(0, 0, 0, 6),
+            2 => new Thickness(0, 0, 0, 5),
+            _ => ZeroThickness,
+        };
+        var tb = new MdHeadingTextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = size,
+            FontWeight = FontWeights.SemiBold,
+            Margin = margin,
+            Padding = padding,
+            Tag = level,
+            HasBottomRule = hasRule,
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "TextMain");
+        if (hasRule)
+            tb.SetResourceReference(MdHeadingTextBlock.BottomRuleBrushProperty, "Line");
+        FillInlines(tb, text, linkBaseDir);
         return tb;
     }
 
@@ -1294,7 +1425,7 @@ public static partial class MarkdownLite
     }
 
     /// <summary>
-    /// 零 TextBlock 的轻量矢量文本绘制图元（用于代码块右上角复制按钮）：
+    /// 零 TextBlock 的轻量矢量文本绘制图元（用于代码块顶栏语言名与复制胶囊按钮）：
     /// 避免在代码块视觉树中引入额外 TextBlock 干扰 MdPreviewSelection 的跨段划词复制与搜索高亮偏移。
     /// </summary>
     sealed class CodeCopyGlyph : FrameworkElement
@@ -1309,11 +1440,17 @@ public static partial class MarkdownLite
             nameof(Foreground), typeof(Brush), typeof(CodeCopyGlyph),
             new FrameworkPropertyMetadata(Brushes.Gray, FrameworkPropertyMetadataOptions.AffectsRender));
 
+        public static readonly DependencyProperty ShowCopyIconProperty = DependencyProperty.Register(
+            nameof(ShowCopyIcon), typeof(bool), typeof(CodeCopyGlyph),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
         public object? Text
         {
             get => GetValue(TextProperty);
             set => SetValue(TextProperty, value);
         }
+
+        public string DisplayText => Text?.ToString() ?? "";
 
         public Brush Foreground
         {
@@ -1321,34 +1458,74 @@ public static partial class MarkdownLite
             set => SetValue(ForegroundProperty, value);
         }
 
-        FormattedText BuildFormattedText()
+        public bool ShowCopyIcon
         {
-            var str = Text?.ToString() ?? "";
+            get => (bool)GetValue(ShowCopyIconProperty);
+            set => SetValue(ShowCopyIconProperty, value);
+        }
+
+        public FontFamily? CustomFontFamily { get; init; }
+        public double FontSize { get; init; } = 11.0;
+
+        (FormattedText? IconFt, FormattedText LabelFt) BuildFormattedTexts()
+        {
+            var str = DisplayText;
             double ppd = 1.0;
             try { ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip; }
             catch { }
-            return new FormattedText(
+
+            var fg = Foreground ?? Brushes.Gray;
+            var font = CustomFontFamily ?? UiFont;
+            var labelFt = new FormattedText(
                 str,
                 CultureInfo.CurrentUICulture,
                 FlowDirection.LeftToRight,
-                new Typeface(UiFont, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal),
-                11.0,
-                Foreground ?? Brushes.Gray,
+                new Typeface(font, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal),
+                FontSize,
+                fg,
                 ppd);
+
+            if (!ShowCopyIcon || str == "\u2713")
+                return (null, labelFt);
+
+            var iconFt = new FormattedText(
+                "\uE8C8",
+                CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new Typeface(FluentIconFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                11.0,
+                fg,
+                ppd);
+            return (iconFt, labelFt);
         }
 
         protected override Size MeasureOverride(Size availableSize)
         {
-            var ft = BuildFormattedText();
-            return new Size(Math.Ceiling(ft.Width), Math.Ceiling(ft.Height));
+            var (iconFt, labelFt) = BuildFormattedTexts();
+            if (iconFt == null)
+                return new Size(Math.Ceiling(labelFt.Width), Math.Ceiling(labelFt.Height));
+            double w = iconFt.Width + 5 + labelFt.Width;
+            double h = Math.Max(iconFt.Height, labelFt.Height);
+            return new Size(Math.Ceiling(w), Math.Ceiling(h));
         }
 
         protected override void OnRender(DrawingContext drawingContext)
         {
-            var ft = BuildFormattedText();
-            double x = Math.Max(0, (ActualWidth - ft.Width) / 2);
-            double y = Math.Max(0, (ActualHeight - ft.Height) / 2);
-            drawingContext.DrawText(ft, new Point(x, y));
+            var (iconFt, labelFt) = BuildFormattedTexts();
+            if (iconFt == null)
+            {
+                double x = Math.Max(0, (ActualWidth - labelFt.Width) / 2);
+                double y = Math.Max(0, (ActualHeight - labelFt.Height) / 2);
+                drawingContext.DrawText(labelFt, new Point(x, y));
+                return;
+            }
+
+            double totalW = iconFt.Width + 5 + labelFt.Width;
+            double startX = Math.Max(0, (ActualWidth - totalW) / 2);
+            double iconY = Math.Max(0, (ActualHeight - iconFt.Height) / 2);
+            double labelY = Math.Max(0, (ActualHeight - labelFt.Height) / 2);
+            drawingContext.DrawText(iconFt, new Point(startX, iconY));
+            drawingContext.DrawText(labelFt, new Point(startX + iconFt.Width + 5, labelY));
         }
     }
 
@@ -1359,12 +1536,13 @@ public static partial class MarkdownLite
         var tpl = new ControlTemplate(typeof(Button));
         var bdFactory = new FrameworkElementFactory(typeof(Border), "Bd");
         bdFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        bdFactory.SetValue(Border.PaddingProperty, new Thickness(7, 2, 7, 2));
+        bdFactory.SetValue(Border.PaddingProperty, new Thickness(8, 2.5, 8, 2.5));
         bdFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         bdFactory.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         bdFactory.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
 
         var glyphFactory = new FrameworkElementFactory(typeof(CodeCopyGlyph));
+        glyphFactory.SetValue(CodeCopyGlyph.ShowCopyIconProperty, true);
         glyphFactory.SetBinding(CodeCopyGlyph.TextProperty, new System.Windows.Data.Binding(nameof(ContentControl.Content))
         {
             RelativeSource = RelativeSource.TemplatedParent,
@@ -1393,7 +1571,8 @@ public static partial class MarkdownLite
             Focusable = false,
             IsTabStop = false,
             Opacity = 0,
-            Margin = new Thickness(6, 0, 0, 0),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
             Template = GetCodeCopyBtnTemplate(),
         };
         AutomationProperties.SetName(btn, copyTip);
@@ -1456,7 +1635,7 @@ public static partial class MarkdownLite
         return btn;
     }
 
-    static Border MakeCode(string code)
+    static Border MakeCode(string code, string? language = null)
     {
         var tb = new TextBlock
         {
@@ -1470,12 +1649,41 @@ public static partial class MarkdownLite
         var bd = new Border
         {
             CornerRadius = Radius8,
-            Padding = PaddingCode,
+            BorderThickness = OneThickness,
+            Padding = ZeroThickness,
             Margin = MarginCode,
         };
-        bd.SetResourceReference(Border.BackgroundProperty, "Pill");
+        bd.SetResourceReference(Border.BackgroundProperty, "Surface2");
+        bd.SetResourceReference(Border.BorderBrushProperty, "Line");
 
         var copyBtn = MakeCodeCopyButton(code, bd);
+        DockPanel.SetDock(copyBtn, Dock.Right);
+
+        var langText = string.IsNullOrWhiteSpace(language) ? "code" : language.Trim();
+        var langGlyph = new CodeCopyGlyph
+        {
+            Tag = CodeLangLabelTag,
+            Text = langText,
+            CustomFontFamily = Mono,
+            FontSize = 11.5,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        langGlyph.SetResourceReference(CodeCopyGlyph.ForegroundProperty, "TextSub");
+
+        var headerRow = new DockPanel { LastChildFill = true };
+        headerRow.Children.Add(copyBtn);
+        headerRow.Children.Add(langGlyph);
+
+        var headerBar = new Border
+        {
+            Tag = CodeHeaderBarTag,
+            Padding = PaddingCodeHeader,
+            BorderThickness = HeaderBottomDividerThickness,
+            Child = headerRow,
+        };
+        headerBar.SetResourceReference(Border.BorderBrushProperty, "Line");
+
         var sv = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -1483,7 +1691,7 @@ public static partial class MarkdownLite
             CanContentScroll = false,
             Focusable = false,
             Template = GetCodeScrollTemplate(),
-            Tag = copyBtn,
+            Tag = headerBar,
             Content = tb,
         };
         sv.PreviewMouseWheel += CodeScroll_PreviewMouseWheel;

@@ -55,6 +55,13 @@ public partial class MdToolView : UserControl
     bool _findNoMatch;
     bool _syncingScroll;
     bool _eventsHooked;
+    bool? _outlineUserOpen;
+    bool _closingMorePopupProgrammatically;
+    bool _suppressNextMoreBtnOpen;
+    int _cachedLineCount = 1;
+    int _cachedCharCount;
+    string? _cachedStatsSourceRef;
+    int _cachedStatsSourceLen = -1;
     double _splitRatio = 0.5;
     Window? _hostWindow;
 
@@ -93,6 +100,17 @@ public partial class MdToolView : UserControl
     // 超过 2MB 自动切只读阅读
     const long ReadOnlyBytes = 2 * 1024 * 1024;
     const double SplitMinWidth = 680;
+    public const double SinglePanePreviewMaxWidth = 820.0;
+
+    public static readonly DependencyProperty PreviewColumnMaxWidthProperty = DependencyProperty.Register(
+        nameof(PreviewColumnMaxWidth), typeof(double), typeof(MdToolView),
+        new PropertyMetadata(SinglePanePreviewMaxWidth));
+
+    public double PreviewColumnMaxWidth
+    {
+        get => (double)GetValue(PreviewColumnMaxWidthProperty);
+        set => SetValue(PreviewColumnMaxWidthProperty, value);
+    }
 
     public bool IsDirty => _dirty;
 
@@ -121,7 +139,14 @@ public partial class MdToolView : UserControl
         _splitRenderTimer.Tick += (_, _) =>
         {
             _splitRenderTimer.Stop();
-            if (_splitActive && !_readOnly) ApplyIncrementalPreviewUpdate();
+            if (_readOnly) return;
+            if (_splitActive)
+                ApplyIncrementalPreviewUpdate();
+            else if (!_previewMode)
+            {
+                RefreshOutlineOnly();
+                UpdateStatusSummary();
+            }
         };
         _draftTimer.Tick += (_, _) =>
         {
@@ -166,6 +191,8 @@ public partial class MdToolView : UserControl
         ApplyPaneLayout();
         if (_previewMode)
             RenderPreviewFull();
+        else
+            RefreshOutlineOnly();
         UpdateModeControls();
         UpdatePathLabel();
     }
@@ -243,6 +270,7 @@ public partial class MdToolView : UserControl
             _hostWindow.Closed -= HostWindow_Closed;
             _hostWindow = null;
         }
+        CloseMoreCommandsPopup();
         StopWatcher();
         _splitRenderTimer.Stop();
         _draftTimer.Stop();
@@ -262,7 +290,11 @@ public partial class MdToolView : UserControl
 
     void HostWindow_StateChanged(object? sender, EventArgs e) => SyncVisibilityState();
 
-    void HostWindow_Deactivated(object? sender, EventArgs e) => SaveDraftNow();
+    void HostWindow_Deactivated(object? sender, EventArgs e)
+    {
+        CloseMoreCommandsPopup();
+        SaveDraftNow();
+    }
 
     bool _discardUnsavedDraft;
     bool _leaveDraftOnDisk;
@@ -324,6 +356,7 @@ public partial class MdToolView : UserControl
         }
         else
         {
+            CloseMoreCommandsPopup();
             PauseWatcher();
             ReleaseSearchAndImageCaches(clearFolderIndex: true);
         }
@@ -547,12 +580,14 @@ public partial class MdToolView : UserControl
             _file = null;
             StopWatcher();
         }
+        _outlineUserOpen = null;
         UpdateLinkBaseDir();
         UpdatePreviewInteractivity();
         SetDirty(true);
         UpdatePathLabel();
         UpdateWindowTitle();
         EnterEditModeCore(persist: false);
+        RefreshOutlineOnly();
     }
 
     /// <summary>草稿可重新关联的文件：与 MdDraftStore 读取比对时共用同一条规则（绝对路径、笔记类扩展名、且当前存在）。</summary>
@@ -589,10 +624,78 @@ public partial class MdToolView : UserControl
 
     void UpdatePathLabel()
     {
+        DirtyDot.Visibility = _dirty ? Visibility.Visible : Visibility.Collapsed;
         var display = _file ?? Loc.Get("MdUntitled");
         if (_readOnly) display += " · " + Loc.Get("MdReadOnlyHint");
         else if (_fileLocked) display += " · " + Loc.Get("Md.ReadOnlyFile");
-        PathLabel.Text = _dirty ? display + " " + Loc.Get("MdDirty") : display;
+        PathLabel.Text = display;
+        PathLabel.ToolTip = _dirty ? display + " " + Loc.Get("MdDirty") : display;
+        PathLabel.SetResourceReference(TextBlock.ForegroundProperty, _file != null ? "TextSub" : "TextFaint");
+        UpdateStatusSummary();
+    }
+
+    void UpdateStatusSummary()
+    {
+        var text = CurrentText;
+        if (!ReferenceEquals(text, _cachedStatsSourceRef) || text.Length != _cachedStatsSourceLen)
+        {
+            int lines = 1;
+            int chars = 0;
+            foreach (char ch in text.AsSpan())
+            {
+                if (ch == '\n') lines++;
+                else if (ch != '\r') chars++;
+            }
+            _cachedLineCount = lines;
+            _cachedCharCount = chars;
+            _cachedStatsSourceRef = text;
+            _cachedStatsSourceLen = text.Length;
+        }
+        StatusSummaryTb.Text = Loc.F("Md.StatusSummaryFmt", _cachedLineCount, _cachedCharCount);
+        StatusSummaryTb.Visibility = FindBar.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    // ---------- 更多操作浮层 ----------
+
+    void CloseMoreCommandsPopup()
+    {
+        if (!MoreCommandsPopup.IsOpen) return;
+        _closingMorePopupProgrammatically = true;
+        try { MoreCommandsPopup.IsOpen = false; }
+        finally { _closingMorePopupProgrammatically = false; }
+    }
+
+    void MoreCommandsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (MoreCommandsPopup.IsOpen)
+        {
+            CloseMoreCommandsPopup();
+            return;
+        }
+        if (_suppressNextMoreBtnOpen)
+        {
+            _suppressNextMoreBtnOpen = false;
+            return;
+        }
+        MoreCommandsPopup.IsOpen = true;
+    }
+
+    void MoreCommandsPopup_Closed(object? sender, EventArgs e)
+    {
+        if (!_closingMorePopupProgrammatically && MoreCommandsBtn.IsMouseOver)
+            _suppressNextMoreBtnOpen = true;
+    }
+
+    void MoreCommandsPopup_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CloseMoreCommandsPopup();
+            MoreCommandsBtn.Focus();
+        }
     }
 
     void SaveRecent()
@@ -611,10 +714,12 @@ public partial class MdToolView : UserControl
 
     void RecentBtn_Click(object sender, RoutedEventArgs e)
     {
+        bool fromPopup = MoreCommandsPopup.IsOpen;
+        CloseMoreCommandsPopup();
         BuildRecentMenu();
         if (RecentBtn.ContextMenu != null)
         {
-            RecentBtn.ContextMenu.PlacementTarget = RecentBtn;
+            RecentBtn.ContextMenu.PlacementTarget = fromPopup ? MoreCommandsBtn : RecentBtn;
             RecentBtn.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             RecentBtn.ContextMenu.IsOpen = true;
         }
@@ -705,6 +810,7 @@ public partial class MdToolView : UserControl
 
             var st = AppSettings.Current;
             if (st.RecentMd.Length > 0) { st.RecentMd = ""; st.Save(); }
+            _outlineUserOpen = null;
             SetDirty(false);
             UpdatePathLabel();
             UpdateWindowTitle();
@@ -712,6 +818,8 @@ public partial class MdToolView : UserControl
                 RenderPreviewFull();
             else if (_previewMode)
                 EnterEditMode();
+            else
+                RefreshOutlineOnly();
             Editor.Focus();
         }
         catch (Exception ex)
@@ -800,6 +908,7 @@ public partial class MdToolView : UserControl
                 _recoveryChecked = true;
                 MdDraftStore.Clear();
             }
+            _outlineUserOpen = null;
             HideExternalBanner();
             RecordDiskStamp(path);
             StartWatcher(path);
@@ -815,6 +924,10 @@ public partial class MdToolView : UserControl
             else if (_previewMode || _splitActive)
             {
                 RenderPreviewFull();
+            }
+            else
+            {
+                RefreshOutlineOnly();
             }
 
             if (jumpToLine is int targetLine)
@@ -856,7 +969,11 @@ public partial class MdToolView : UserControl
 
     void SaveBtn_Click(object sender, RoutedEventArgs e) => Save();
 
-    void SaveAsBtn_Click(object sender, RoutedEventArgs e) => SaveAs();
+    void SaveAsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseMoreCommandsPopup();
+        SaveAs();
+    }
 
     bool Save()
     {
@@ -1185,6 +1302,17 @@ public partial class MdToolView : UserControl
         s.Save();
     }
 
+    void EditModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_readOnly) return;
+        if (!_previewMode && !_splitActive)
+        {
+            Editor.Focus();
+            return;
+        }
+        EnterEditMode();
+    }
+
     void ModeBtn_Click(object sender, RoutedEventArgs e) => ToggleMode();
 
     void SplitBtn_Click(object sender, RoutedEventArgs e)
@@ -1262,7 +1390,6 @@ public partial class MdToolView : UserControl
         _splitWanted = false;
         ApplyPaneLayout();
         UpdateModeControls();
-        OutlinePanel.Visibility = Visibility.Collapsed;
         CloseFindBar();
         if (persist)
             PersistViewSettings();
@@ -1298,14 +1425,13 @@ public partial class MdToolView : UserControl
         else
         {
             ApplyPaneLayout();
-            if (!_previewMode)
-                OutlinePanel.Visibility = Visibility.Collapsed;
         }
         UpdateModeControls();
     }
 
     void ApplyPaneLayout()
     {
+        PreviewColumnMaxWidth = _splitActive ? double.PositiveInfinity : SinglePanePreviewMaxWidth;
         if (_splitActive)
         {
             double ratio = ClampSplitRatio(_splitRatio);
@@ -1338,17 +1464,72 @@ public partial class MdToolView : UserControl
 
     void UpdateModeControls()
     {
+        bool canSplit = !_readOnly && ActualWidth >= SplitMinWidth;
+        EditModeBtn.IsEnabled = !_readOnly;
+        SplitBtn.IsEnabled = canSplit;
+        SplitBtn.ToolTip = Loc.Get(canSplit ? "Md.SplitTip" : "Md.SplitTooNarrowTip");
         ModeBtn.IsEnabled = !_readOnly;
-        ModeBtn.Content = Loc.Get(_previewMode ? "Edit" : "Preview");
-        if (_splitActive)
+
+        bool isSplit = _splitActive;
+        bool isPreview = !_splitActive && _previewMode;
+        bool isEdit = !_splitActive && !_previewMode;
+
+        ApplySegmentVisual(EditModeBtn, isEdit);
+        ApplySegmentVisual(SplitBtn, isSplit);
+        ApplySegmentVisual(ModeBtn, isPreview);
+        UpdateOutlineControls();
+    }
+
+    static void ApplySegmentVisual(Button btn, bool active)
+    {
+        if (active)
         {
-            SplitBtn.SetResourceReference(BackgroundProperty, "Accent");
-            SplitBtn.SetResourceReference(ForegroundProperty, "OnAccent");
+            btn.Tag = "Active";
+            btn.SetResourceReference(BackgroundProperty, "Accent");
+            btn.SetResourceReference(ForegroundProperty, "OnAccent");
         }
         else
         {
-            SplitBtn.SetResourceReference(BackgroundProperty, "ChipBg");
-            SplitBtn.SetResourceReference(ForegroundProperty, "Accent");
+            btn.Tag = null;
+            btn.Background = Brushes.Transparent;
+            btn.SetResourceReference(ForegroundProperty, "TextSub");
+        }
+    }
+
+    void OutlineToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_outline.Count == 0) return;
+        _outlineUserOpen = OutlinePanel.Visibility != Visibility.Visible;
+        UpdateOutlineControls();
+    }
+
+    void UpdateOutlineControls()
+    {
+        bool hasHeadings = _outline.Count > 0;
+        OutlineToggleBtn.IsEnabled = hasHeadings;
+        OutlineToggleBtn.ToolTip = Loc.Get(hasHeadings ? "Md.OutlineToggleTip" : "Md.OutlineEmptyTip");
+
+        bool shouldShow = hasHeadings && (_outlineUserOpen ?? (_outline.Count >= 3 && (_previewMode || _splitActive)));
+        OutlinePanel.Visibility = shouldShow ? Visibility.Visible : Visibility.Collapsed;
+
+        if (shouldShow)
+            OutlineToggleBtn.SetResourceReference(BackgroundProperty, "Pill");
+        else
+            OutlineToggleBtn.Background = Brushes.Transparent;
+    }
+
+    void RefreshOutlineOnly()
+    {
+        var newDoc = MarkdownLite.Parse(CurrentText);
+        bool outlineChanged = IsOutlineChanged(_doc.Outline, newDoc.Outline);
+        _doc = newDoc;
+        _docVersion++;
+        if (outlineChanged)
+            RebuildOutlineFromDoc();
+        else
+        {
+            UpdateOutlineIndicesOnly();
+            UpdateOutlineControls();
         }
     }
 
@@ -1449,9 +1630,7 @@ public partial class MdToolView : UserControl
     {
         UpdateOutlineIndicesOnly();
         OutlineList.Children.Clear();
-        OutlinePanel.Visibility = _outline.Count >= 3 && (_previewMode || _splitActive)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        UpdateOutlineControls();
 
         var tpl = (ControlTemplate)FindResource("OutlineBtnTemplate");
         var focusStyle = TryFindResource("MdBtnFocusVisual") as Style;
@@ -1466,7 +1645,7 @@ public partial class MdToolView : UserControl
                 FontSize = level <= 1 ? 12 : 11,
                 FontWeight = level <= 1 ? FontWeights.SemiBold : FontWeights.Normal,
                 Margin = new Thickness(6 + (level - 1) * 10, 1, 6, 1),
-                Padding = new Thickness(6, 4, 6, 4),
+                Padding = new Thickness(7, 4.5, 7, 4.5),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = System.Windows.HorizontalAlignment.Left,
                 Cursor = System.Windows.Input.Cursors.Hand,
@@ -1474,17 +1653,20 @@ public partial class MdToolView : UserControl
                 FocusVisualStyle = focusStyle,
             };
             System.Windows.Automation.AutomationProperties.SetName(btn, display);
-            btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, level <= 1 ? "TextBody" : "TextSub");
+            btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, level <= 1 ? "TextMain" : "TextSub");
             btn.Click += (_, _) => ScrollToHeading(idx);
             OutlineList.Children.Add(btn);
         }
     }
 
-    /// <summary>O(1) 标题块索引跳转：虚拟化列表直接 BringIndexIntoViewPublic，无 guard 上限也不卡主线程</summary>
+    /// <summary>O(1) 标题块索引跳转：预览/分屏直接 BringIndexIntoViewPublic，纯编辑态跳对应源码行</summary>
     void ScrollToHeading(int idx)
     {
         if (idx < 0 || idx >= _outline.Count) return;
-        JumpToBlockIndex(_outline[idx].BlockIndex);
+        if (_previewMode || _splitActive)
+            JumpToBlockIndex(_outline[idx].BlockIndex);
+        else if (idx < _doc.Outline.Count)
+            JumpToLineAfterLoad(_doc.Outline[idx].StartLine);
     }
 
     FrameworkElement? JumpToBlockIndex(int blockIdx)
@@ -1639,6 +1821,7 @@ public partial class MdToolView : UserControl
     void OpenFindBar()
     {
         FindBar.Visibility = Visibility.Visible;
+        StatusSummaryTb.Visibility = Visibility.Collapsed;
         FindBox.Focus();
         FindBox.SelectAll();
     }
@@ -1673,8 +1856,13 @@ public partial class MdToolView : UserControl
     {
         _selection.ClearFindHighlight();
         _findNoMatch = false;
-        if (FindBar.Visibility == Visibility.Collapsed) return;
+        if (FindBar.Visibility == Visibility.Collapsed)
+        {
+            StatusSummaryTb.Visibility = Visibility.Visible;
+            return;
+        }
         FindBar.Visibility = Visibility.Collapsed;
+        StatusSummaryTb.Visibility = Visibility.Visible;
         FocusEditor();
     }
 
@@ -1819,6 +2007,8 @@ public partial class MdToolView : UserControl
 
     void ExportBtn_Click(object sender, RoutedEventArgs e)
     {
+        bool fromPopup = MoreCommandsPopup.IsOpen;
+        CloseMoreCommandsPopup();
         var menu = new ContextMenu();
 
         var htmlLight = new MenuItem { Header = Loc.Get("Md.ExportHtmlLight") };
@@ -1846,7 +2036,7 @@ public partial class MdToolView : UserControl
         menu.Items.Add(batchDark);
 
         ExportBtn.ContextMenu = menu;
-        menu.PlacementTarget = ExportBtn;
+        menu.PlacementTarget = fromPopup ? MoreCommandsBtn : ExportBtn;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
     }
@@ -1933,6 +2123,7 @@ public partial class MdToolView : UserControl
 
     async void CleanAssetsBtn_Click(object sender, RoutedEventArgs e)
     {
+        CloseMoreCommandsPopup();
         if (_fileActionBusy) return;
         _fileActionBusy = true;
         try
@@ -2010,7 +2201,11 @@ public partial class MdToolView : UserControl
 
     // ---------- 跨文档全文检索（按需建索引） ----------
 
-    void SearchDocsBtn_Click(object sender, RoutedEventArgs e) => ToggleFolderSearchPanel();
+    void SearchDocsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseMoreCommandsPopup();
+        ToggleFolderSearchPanel();
+    }
 
     void CloseFolderSearchBtn_Click(object sender, RoutedEventArgs e) => CloseFolderSearchPanel();
 
@@ -2373,10 +2568,26 @@ public partial class MdToolView : UserControl
     {
         if (_loading) return;
         SetDirty(true);
+        int len = Editor.Text.Length;
+        if (len <= 256_000)
+            UpdateStatusSummary();
+
         if (_splitActive)
         {
             _splitRenderTimer.Stop();
             _splitRenderTimer.Start();
+        }
+        else if (!_previewMode)
+        {
+            if (len <= 65_536)
+            {
+                RefreshOutlineOnly();
+            }
+            else
+            {
+                _splitRenderTimer.Stop();
+                _splitRenderTimer.Start();
+            }
         }
     }
 
@@ -2408,6 +2619,13 @@ public partial class MdToolView : UserControl
     {
         if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
         {
+            if (MoreCommandsPopup.IsOpen)
+            {
+                e.Handled = true;
+                CloseMoreCommandsPopup();
+                MoreCommandsBtn.Focus();
+                return;
+            }
             if (FindBar.Visibility == Visibility.Visible)
             {
                 e.Handled = true;

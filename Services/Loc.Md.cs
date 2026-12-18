@@ -66,5 +66,15 @@ public sealed partial class Loc
         ["Md.SplitHandleName"] = ("调整分栏比例", "Resize split pane"),
         ["Md.FindInDocName"] = ("文档内查找", "Find in document"),
         ["Md.SearchResultsName"] = ("跨文档搜索结果", "Cross-document search results"),
+        ["Md.OutlineToggleTip"] = ("显示 / 隐藏文档大纲", "Show or hide document outline"),
+        ["Md.OutlineEmptyTip"] = ("当前文档暂无标题大纲", "No headings in current document"),
+        ["Md.MoreCommands"] = ("更多操作", "More commands"),
+        ["Md.EditModeTip"] = ("纯编辑视图", "Editor only"),
+        ["Md.PreviewModeTip"] = ("舒适阅读预览 (Ctrl+E)", "Reader preview (Ctrl+E)"),
+        ["Md.NewTip"] = ("新建笔记 (Ctrl+N)", "New note (Ctrl+N)"),
+        ["Md.OpenTip"] = ("打开文档 (Ctrl+O)", "Open document (Ctrl+O)"),
+        ["Md.SaveTip"] = ("保存文档 (Ctrl+S)", "Save document (Ctrl+S)"),
+        ["Md.StatusSummaryFmt"] = ("{0} 行 · {1} 字符", "{0} lines · {1} chars"),
+        ["Md.DirtyIndicatorTip"] = ("有未保存的修改", "Unsaved changes"),
     };
 }
