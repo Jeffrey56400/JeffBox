@@ -2,7 +2,7 @@
 
 # JeffBox
 
-> 一个约 2.6 MB 的单文件 Windows 桌面工具箱 —— 待办 · 笔记 · 快捷启动器，三合一。
+> 一个约 3.0 MB 的单文件 Windows 桌面工具箱 —— 待办 · 笔记 · 快捷启动器，三合一。
 
 ![.NET 9](https://img.shields.io/badge/.NET-9-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
@@ -18,7 +18,7 @@
 
 ## 为什么是 JeffBox
 
-- **一个 exe，双击即用**：.NET 9 + WPF 原生开发，零外部依赖，依赖框架单文件发布仅 **2.63 MB**
+- **一个 exe，双击即用**：.NET 9 + WPF 原生开发，零外部依赖，依赖框架单文件发布仅 **3.02 MB**
 - **数据 100% 留在本机**：保存在 `%APPDATA%\JeffBox`（或**便携模式**下的 `<exe目录>\data\`），无账号、无云同步、无遥测、无自动联网更新
 - **常驻后台，随叫随到**：托盘常驻 + 五路全局热键（主热键 + 待办 / 笔记 / 启动器直达热键 + 独立硬件监控悬浮窗开关），按窗口遮挡与前后台状态智能呼出/收起
 - **性能优先**：3.5MB+ 的 Markdown 文档秒开（流式分块渲染），长待办列表 UI 虚拟化，依赖框架版本空闲私有内存仅 **28.75 MB**
@@ -82,9 +82,9 @@
 
 | 发布配置 | 产物文件名 | 体积 | 空闲私有内存 (`t=10s`) | 冷启动中位数 (5 次) | 适用说明 |
 |---|---|---:|---:|---:|---|
-| **`FrameworkDependent`** *(推荐)* | `JeffBox.exe` | **2.63 MB** (`2,757,770 B`) | **28.75 MB** | **508 ms** | **推荐大多数用户**：共享系统 .NET Desktop Runtime 9.x，体积最小、私有内存最低、启动最快 |
+| **`FrameworkDependent`** *(推荐)* | `JeffBox.exe` | **3.02 MB** (`3,167,370 B`) | **28.75 MB** | **508 ms** | **推荐大多数用户**：共享系统 .NET Desktop Runtime 9.x，体积最小、私有内存最低、启动最快 |
 | **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 139.58 MB (`146,355,882 B`) | 32.30 MB | 519 ms | 未压缩自包含单文件：自带运行时，避免堆内解压，内存与热盘启动速度接近 FD |
-| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.65 MB (`65,689,113 B`) | 145.65 MB | 1384 ms | 压缩自包含单文件：离线下载体积较小，但运行时解压程序集进私有堆（比 FD 多占 116.9 MB 私有内存）且启动较慢 |
+| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.90 MB (`65,958,452 B`) | 145.65 MB | 1384 ms | 压缩自包含单文件：离线下载体积较小，但运行时解压程序集进私有堆（比 FD 多占 116.9 MB 私有内存）且启动较慢 |
 
 *实测环境：Windows 11 x64，`JEFFBOX_DATA` 隔离沙箱，各测 5 次启动至 `WaitForInputIdle`：`FD` 5 次为 `1079.0 / 501.1 / 495.3 / 523.4 / 508.1 ms`；`SCFast` 为 `1836.7 / 494.8 / 523.1 / 518.9 / 507.2 ms`；`SC` 为 `2107.4 / 1423.5 / 1384.3 / 1321.3 / 1316.2 ms`。*
 

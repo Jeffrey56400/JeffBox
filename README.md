@@ -2,7 +2,7 @@
 
 **[中文说明](README.zh-CN.md)**
 
-> A ~2.6 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
+> A ~3.0 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
 
 ![.NET 9](https://img.shields.io/badge/.NET-9-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
@@ -16,7 +16,7 @@
 
 ## Why JeffBox
 
-- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **2.63 MB** as a Framework-Dependent single-file publish.
+- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **3.02 MB** as a Framework-Dependent single-file publish.
 - **Your data never leaves your PC.** Stored locally in `%APPDATA%\JeffBox` (or `<exe-dir>\data\` in **portable mode**). No account, no cloud sync, no telemetry, no auto-update.
 - **Always one hotkey away.** Tray-resident with five global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher + standalone Hardware Monitor Overlay toggle) using occlusion-aware Z-order detection.
 - **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized; idle private memory is **28.75 MB** (`FrameworkDependent`).
@@ -80,9 +80,9 @@ Three single-file builds are defined in `Properties/PublishProfiles/` (recommend
 
 | Profile | Artifact | Size | Idle Private RAM (`t=10s`) | Cold Start Median (5 runs) | Notes |
 |---|---|---:|---:|---:|---|
-| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **2.63 MB** (`2,757,770 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
+| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **3.02 MB** (`3,167,370 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
 | **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 139.58 MB (`146,355,882 B`) | 32.30 MB | 519 ms | Uncompressed single-file with bundled .NET 9 runtime. Nearly matches FD memory & warm-cache speed without runtime install. |
-| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.65 MB (`65,689,113 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
+| **`SelfContained`** | `JeffBox-SelfContained.exe` | 62.90 MB (`65,958,452 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
 
 *Benchmarked on Windows 11 x64 (`JEFFBOX_DATA` sandbox, 5 cold runs to `WaitForInputIdle`, `FD` runs: `1079.0 / 501.1 / 495.3 / 523.4 / 508.1 ms`; `SCFast` runs: `1836.7 / 494.8 / 523.1 / 518.9 / 507.2 ms`; `SC` runs: `2107.4 / 1423.5 / 1384.3 / 1321.3 / 1316.2 ms`).*
 
