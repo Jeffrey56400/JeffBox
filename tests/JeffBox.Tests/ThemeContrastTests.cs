@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -570,18 +571,21 @@ public class ThemeContrastTests
                     Assert.Equal(BackdropTier.Win11Mica, Win11Backdrop.Apply(win, hwnd, isDark: true));
                     Assert.Equal(Colors.Transparent, src!.CompositionTarget!.BackgroundColor);
                     Assert.Equal(new Thickness(-1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+                    AssertNoDuplicateNativeCaptionButtons(hwnd);
 
                     // Win11RoundSolid (transparency disabled) -> ShellBg composition background + GlassFrameThickness(1) to preserve Win11 DWM rounded corners & shadow
                     Win11Backdrop.TransparencyEnabledOverride = () => false;
                     Assert.Equal(BackdropTier.Win11RoundSolid, Win11Backdrop.Apply(win, hwnd, isDark: true));
                     Assert.Equal(Theme.Color("ShellBg", Theme.Dark), src.CompositionTarget.BackgroundColor);
                     Assert.Equal(new Thickness(1), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+                    AssertNoDuplicateNativeCaptionButtons(hwnd);
 
                     // Win10Solid -> ShellBg composition background + GlassFrameThickness(0)
                     Win11Backdrop.OsBuildOverride = () => 19045;
                     Assert.Equal(BackdropTier.Win10Solid, Win11Backdrop.Apply(win, hwnd, isDark: false));
                     Assert.Equal(Theme.Color("ShellBg", Theme.Light), src.CompositionTarget.BackgroundColor);
                     Assert.Equal(new Thickness(0), WindowChrome.GetWindowChrome(win).GlassFrameThickness);
+                    AssertNoDuplicateNativeCaptionButtons(hwnd);
                 }
                 finally
                 {
@@ -595,6 +599,57 @@ public class ThemeContrastTests
             Win11Backdrop.OsBuildOverride = prevBuild;
             Win11Backdrop.TransparencyEnabledOverride = prevTrans;
             Theme.Apply(prevMode, prevAccent);
+        }
+    }
+
+    const int GWL_STYLE = -16;
+    const int DWMWA_CAPTION_BUTTON_BOUNDS = 5;
+    const long WS_CAPTION = 0x00C00000L;
+    const long WS_SYSMENU = 0x00080000L;
+    const long WS_THICKFRAME = 0x00040000L;
+    const long WS_MINIMIZEBOX = 0x00020000L;
+    const long WS_MAXIMIZEBOX = 0x00010000L;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Win32Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern nint GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out Win32Rect pvAttribute, int cbAttribute);
+
+    static long GetHwndStyle(IntPtr hwnd) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, GWL_STYLE) : GetWindowLong32(hwnd, GWL_STYLE);
+
+    static void AssertNoDuplicateNativeCaptionButtons(IntPtr hwnd)
+    {
+        long style = GetHwndStyle(hwnd);
+        // WS_SYSMENU must be stripped so DWM never paints duplicate native Min/Max/Close buttons over GlassFrameThickness (-1 / 1)
+        Assert.Equal(0L, style & WS_SYSMENU);
+        // WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX must remain intact for Win+Arrow snapping, resize, and taskbar minimize/restore
+        const long expectedFrameFlags = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        Assert.Equal(expectedFrameFlags, style & expectedFrameFlags);
+        // System menu HMENU must still be materialized for titlebar right-click & Alt+Space accessibility
+        Assert.NotEqual(IntPtr.Zero, GetSystemMenu(hwnd, false));
+        // DWMWA_CAPTION_BUTTON_BOUNDS must report zero native caption button area when DWM is active
+        int hr = DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, out var rc, Marshal.SizeOf<Win32Rect>());
+        if (hr == 0)
+        {
+            Assert.True(rc.Right - rc.Left <= 0 || rc.Bottom - rc.Top <= 0,
+                $"Expected empty DWMWA_CAPTION_BUTTON_BOUNDS, got ({rc.Left},{rc.Top})-({rc.Right},{rc.Bottom})");
         }
     }
 

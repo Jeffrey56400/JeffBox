@@ -23,6 +23,7 @@ public enum BackdropTier
 
 public static class Win11Backdrop
 {
+    public const int DWMWA_CAPTION_BUTTON_BOUNDS = 5;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
@@ -33,6 +34,25 @@ public static class Win11Backdrop
     public const int DWMSBT_NONE = 1;
     public const int DWMSBT_MAINWINDOW = 2;
 
+    public const int GWL_STYLE = -16;
+    public const long WS_SYSMENU = 0x00080000L;
+
+    const uint SWP_NOSIZE = 0x0001;
+    const uint SWP_NOMOVE = 0x0002;
+    const uint SWP_NOZORDER = 0x0004;
+    const uint SWP_NOACTIVATE = 0x0010;
+    const uint SWP_FRAMECHANGED = 0x0020;
+
+    const uint TPM_RETURNCMD = 0x0100;
+    const int WM_SYSCOMMAND = 0x0112;
+
+    const int WTA_NONCLIENT = 1;
+    const uint WTNCA_NODRAWCAPTION = 0x00000001;
+    const uint WTNCA_NODRAWICON = 0x00000002;
+    const uint WTNCA_NOSYSMENU = 0x00000004;
+    const uint WTNCA_NOMIRRORHELP = 0x00000008;
+    const uint WTNCA_ALL = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU | WTNCA_NOMIRRORHELP;
+
     public const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     public const string EnableTransparencyValueName = "EnableTransparency";
 
@@ -42,8 +62,48 @@ public static class Win11Backdrop
     /// <summary>单元测试注入点：覆盖系统透明效果开关探测</summary>
     internal static Func<bool>? TransparencyEnabledOverride;
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct WTA_OPTIONS
+    {
+        public uint dwFlags;
+        public uint dwMask;
+    }
+
     [DllImport("dwmapi.dll", PreserveSig = true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("uxtheme.dll", PreserveSig = true)]
+    static extern int SetWindowThemeAttribute(IntPtr hwnd, int eAttribute, ref WTA_OPTIONS pvAttribute, uint cbAttribute);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+    [DllImport("user32.dll")]
+    static extern uint TrackPopupMenuEx(IntPtr hmenu, uint fuFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool PostMessageW(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern nint GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    static extern nint SetWindowLongPtr64(IntPtr hWnd, int nIndex, nint dwNewLong);
+
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    static nint GetWindowLongPtrSafe(IntPtr hWnd, int nIndex) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : GetWindowLong32(hWnd, nIndex);
+
+    static nint SetWindowLongPtrSafe(IntPtr hWnd, int nIndex, nint dwNewLong) =>
+        IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong) : SetWindowLong32(hWnd, nIndex, (int)dwNewLong);
 
     public static int GetOsBuild() =>
         OsBuildOverride?.Invoke() ?? Environment.OSVersion.Version.Build;
@@ -121,6 +181,11 @@ public static class Win11Backdrop
         if (hwnd == IntPtr.Zero)
             return tier;
 
+        // 当 GlassFrameThickness != 0（Win11Mica = -1 / Win11RoundSolid = 1）时，WPF WindowChrome 仅在 WM_NCHITTEST 跳过 DwmDefWindowProc，
+        // 若 HWND 仍保留 WS_SYSMENU，Windows DWM 仍会在非客户区帧层绘制原生最小化/最大化/关闭按钮，导致与自定义标题栏按钮重叠显示两份。
+        // 剥离 WS_SYSMENU（保留 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX）并禁用非客户区主题标题/图标绘制，彻底消除原生重复按钮。
+        SuppressNativeCaptionChrome(hwnd);
+
         try
         {
             var src = HwndSource.FromHwnd(hwnd);
@@ -161,6 +226,74 @@ public static class Win11Backdrop
         }
 
         return tier;
+    }
+
+    /// <summary>
+    /// 抑制 DWM / uxtheme 在扩展玻璃帧上绘制原生 Win32 标题栏按钮、标题文字与左上角系统图标，
+    /// 同时预先实例化系统菜单 HMENU 并完整保留 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX，
+    /// 确保 Win+方向键分屏贴靠、边缘缩放、任务栏点击最小化/还原与标题栏右键菜单均正常工作。
+    /// </summary>
+    public static void SuppressNativeCaptionChrome(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+            return;
+
+        try
+        {
+            // 在剥离 WS_SYSMENU 前确保系统已为该 HWND 分配 HMENU，供标题栏右键与 Alt+Space 弹出系统菜单使用
+            _ = GetSystemMenu(hwnd, false);
+        }
+        catch
+        {
+            // Headless / non-interactive safety
+        }
+
+        try
+        {
+            var wta = new WTA_OPTIONS { dwFlags = WTNCA_ALL, dwMask = WTNCA_ALL };
+            _ = SetWindowThemeAttribute(hwnd, WTA_NONCLIENT, ref wta, (uint)Marshal.SizeOf<WTA_OPTIONS>());
+        }
+        catch
+        {
+            // Ignore if uxtheme is unavailable
+        }
+
+        try
+        {
+            long style = GetWindowLongPtrSafe(hwnd, GWL_STYLE);
+            if ((style & WS_SYSMENU) != 0)
+            {
+                SetWindowLongPtrSafe(hwnd, GWL_STYLE, (nint)(style & ~WS_SYSMENU));
+                _ = SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+        catch
+        {
+            // Never throw on restricted environments
+        }
+    }
+
+    public static void ShowSystemMenuAtPhysicalPoint(IntPtr hwnd, int physicalX, int physicalY)
+    {
+        if (hwnd == IntPtr.Zero)
+            return;
+        try
+        {
+            IntPtr hMenu = GetSystemMenu(hwnd, false);
+            if (hMenu == IntPtr.Zero)
+                return;
+            uint cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD, physicalX, physicalY, hwnd, IntPtr.Zero);
+            if (cmd != 0)
+                _ = PostMessageW(hwnd, WM_SYSCOMMAND, (IntPtr)cmd, IntPtr.Zero);
+        }
+        catch
+        {
+            // Ignore in headless environments
+        }
     }
 
     static void TrySetDwmInt(IntPtr hwnd, int attribute, int value)

@@ -7,12 +7,15 @@ namespace TodoApp;
 
 public partial class MainWindow
 {
+    const int WM_SHOWWINDOW = 0x0018;
     const int WM_SETTINGCHANGE = 0x001A;
     const int WM_TIMECHANGE = 0x001E;
     const int WM_DISPLAYCHANGE = 0x007E;
+    const int WM_SYSCOMMAND = 0x0112;
     const int WM_POWERBROADCAST = 0x0218;
     const int WM_HOTKEY = 0x0312;
 
+    const int SC_KEYMENU = 0xF100;
     const int PBT_APMRESUMESUSPEND = 0x0007;
     const int PBT_APMRESUMEAUTOMATIC = 0x0012;
 
@@ -120,6 +123,20 @@ public partial class MainWindow
         else if (msg == WM_DISPLAYCHANGE)
         {
             _ = Dispatcher.BeginInvoke(OnDisplayChanged);
+        }
+        else if (msg == WM_SHOWWINDOW && wParam != IntPtr.Zero)
+        {
+            Win11Backdrop.SuppressNativeCaptionChrome(hwnd);
+        }
+        else if (msg == WM_SYSCOMMAND && ((int)wParam.ToInt64() & 0xFFF0) == SC_KEYMENU && (int)lParam.ToInt64() == ' ')
+        {
+            // WS_SYSMENU 已为消除 DWM 重复标题栏按钮而剥离；手动响应 Alt+Space 以保留键盘弹出系统菜单的无障碍能力
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                var pt = PointToScreen(new Point(12, 44));
+                Win11Backdrop.ShowSystemMenuAtPhysicalPoint(hwnd, (int)Math.Round(pt.X), (int)Math.Round(pt.Y));
+            }
+            handled = true;
         }
         else if (msg == WM_SETTINGCHANGE)
         {

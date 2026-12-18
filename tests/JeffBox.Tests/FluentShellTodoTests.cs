@@ -1165,4 +1165,219 @@ public class FluentShellTodoTests
             }
         });
     }
+
+    // ---------- 9. Bug 1 Regression: Single Set of Caption Buttons (Zero DWM Native Duplicate Across Tiers/States/Tray) ----------
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct DwmRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern nint GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out DwmRect pvAttribute, int cbAttribute);
+
+    static long GetWin32Long(IntPtr hwnd, int index) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, index) : GetWindowLong32(hwnd, index);
+
+    [Fact]
+    public void MainWindow_SuppressesDuplicateNativeCaptionButtons_AcrossAllTiersStatesAndMinimizedStartup_WhileKeepingSnapAndMinimize()
+    {
+        const int GWL_STYLE = -16;
+        const int GWL_EXSTYLE = -20;
+        const int DWMWA_CAPTION_BUTTON_BOUNDS = 5;
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MINIMIZE = 0xF020;
+        const int SC_MAXIMIZE = 0xF030;
+        const int SC_RESTORE = 0xF120;
+        const long WS_CAPTION = 0x00C00000L;
+        const long WS_SYSMENU = 0x00080000L;
+        const long WS_THICKFRAME = 0x00040000L;
+        const long WS_MINIMIZEBOX = 0x00020000L;
+        const long WS_MAXIMIZEBOX = 0x00010000L;
+        const long WS_EX_APPWINDOW = 0x00040000L;
+
+        using var sb = new SandboxScope();
+        File.WriteAllText(sb.PathInData("settings.json"),
+            """{"Language":"zh","Theme":"light","MinimizeToTray":false,"FirstRunGuideShown":true}""");
+
+        var prevBuild = Win11Backdrop.OsBuildOverride;
+        var prevTrans = Win11Backdrop.TransparencyEnabledOverride;
+        bool prevStartMin = App.StartMinimized;
+
+        int simulatedBuild = 26300;
+        bool simulatedTransparency = true;
+        Win11Backdrop.OsBuildOverride = () => simulatedBuild;
+        Win11Backdrop.TransparencyEnabledOverride = () => simulatedTransparency;
+
+        try
+        {
+            WpfStaHost.Run(() =>
+            {
+                void AssertSingleCaptionButtonSetAndCleanHwnd(MainWindow win, IntPtr hwnd, string context)
+                {
+                    win.UpdateLayout();
+                    WpfStaHost.Pump();
+
+                    long style = GetWin32Long(hwnd, GWL_STYLE);
+                    Assert.True((style & WS_SYSMENU) == 0,
+                        $"[{context}] WS_SYSMENU (0x00080000) must be stripped from GWL_STYLE (0x{style:X8}) so DWM never paints duplicate native caption buttons");
+
+                    const long requiredSnapAndResizeFlags = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+                    Assert.Equal(requiredSnapAndResizeFlags, style & requiredSnapAndResizeFlags);
+
+                    Assert.NotEqual(IntPtr.Zero, GetSystemMenu(hwnd, false));
+
+                    int hr = DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, out var rc, Marshal.SizeOf<DwmRect>());
+                    if (hr == 0)
+                    {
+                        Assert.True(rc.Right - rc.Left <= 0 || rc.Bottom - rc.Top <= 0,
+                            $"[{context}] DWMWA_CAPTION_BUTTON_BOUNDS must be empty, got ({rc.Left},{rc.Top})-({rc.Right},{rc.Bottom})");
+                    }
+
+                    // Verify XAML visual tree has ONLY ONE set of 4 caption buttons (PinBtn, MinBtn, MaxBtn, WinCloseBtn), right-aligned in TitleBarGrid
+                    var titleBar = Assert.IsType<Grid>(win.FindName("TitleBarGrid"));
+                    var captionButtons = FindVisualChildren<ButtonBase>(titleBar).ToList();
+                    Assert.Equal(4, captionButtons.Count);
+                    Assert.Equal(new[] { "PinBtn", "MinBtn", "MaxBtn", "WinCloseBtn" }, captionButtons.Select(b => b.Name).ToArray());
+
+                    // None of the caption buttons may appear in the top-left half of the title bar; they must be strictly ordered left-to-right on the right side
+                    double prevRight = titleBar.ActualWidth * 0.5;
+                    foreach (var btn in captionButtons)
+                    {
+                        Assert.Equal(Visibility.Visible, btn.Visibility);
+                        double left = btn.TranslatePoint(new Point(0, 0), titleBar).X;
+                        Assert.True(left >= prevRight - 0.5,
+                            $"[{context}] Caption button {btn.Name} at X={left:F1} out of order or in top-left (prevRight={prevRight:F1}, width={titleBar.ActualWidth:F1})");
+                        prevRight = left + btn.ActualWidth;
+                    }
+
+                    // Ensure no other caption-style buttons exist anywhere outside TitleBarGrid
+                    var allPinOrClose = FindVisualChildren<ButtonBase>(win)
+                        .Where(b => b.Name is "PinBtn" or "MinBtn" or "MaxBtn" or "WinCloseBtn")
+                        .ToList();
+                    Assert.Equal(4, allPinOrClose.Count);
+                }
+
+                // 1) Normal shown MainWindow (ShowInTaskbar = true as in production) across all 3 backdrop tiers & Normal/Maximized/Minimized
+                App.StartMinimized = false;
+                var win = new MainWindow
+                {
+                    ShowActivated = false,
+                    ShowInTaskbar = true,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -20000,
+                    Top = -20000,
+                };
+                Application.Current.MainWindow = win;
+                win.Show();
+                WpfStaHost.Pump();
+
+                try
+                {
+                    IntPtr hwnd = new WindowInteropHelper(win).Handle;
+                    Assert.NotEqual(IntPtr.Zero, hwnd);
+                    Assert.NotEqual(0L, GetWin32Long(hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW);
+
+                    // Win11Mica (Normal)
+                    Assert.Equal(BackdropTier.Win11Mica, win.CurrentBackdropTier);
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11Mica-Normal");
+
+                    // Win11RoundSolid (Normal)
+                    simulatedTransparency = false;
+                    Assert.Equal(BackdropTier.Win11RoundSolid, win.ApplyWindowBackdrop());
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11RoundSolid-Normal");
+
+                    // Win10Solid (Normal)
+                    simulatedBuild = 19045;
+                    Assert.Equal(BackdropTier.Win10Solid, win.ApplyWindowBackdrop());
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win10Solid-Normal");
+
+                    // Back to Win11Mica -> Win32 SC_MAXIMIZE / SC_RESTORE / SC_MINIMIZE / SC_RESTORE (verifies taskbar & Win+Up/Down commands work without WS_SYSMENU)
+                    simulatedBuild = 26300;
+                    simulatedTransparency = true;
+                    Assert.Equal(BackdropTier.Win11Mica, win.ApplyWindowBackdrop());
+
+                    SendMessageW(hwnd, WM_SYSCOMMAND, new IntPtr(SC_MAXIMIZE), IntPtr.Zero);
+                    WpfStaHost.Pump();
+                    Assert.Equal(WindowState.Maximized, win.WindowState);
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11Mica-Maximized");
+
+                    SendMessageW(hwnd, WM_SYSCOMMAND, new IntPtr(SC_RESTORE), IntPtr.Zero);
+                    WpfStaHost.Pump();
+                    Assert.Equal(WindowState.Normal, win.WindowState);
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11Mica-RestoredFromMax");
+
+                    SendMessageW(hwnd, WM_SYSCOMMAND, new IntPtr(SC_MINIMIZE), IntPtr.Zero);
+                    WpfStaHost.Pump();
+                    Assert.Equal(WindowState.Minimized, win.WindowState);
+
+                    SendMessageW(hwnd, WM_SYSCOMMAND, new IntPtr(SC_RESTORE), IntPtr.Zero);
+                    WpfStaHost.Pump();
+                    Assert.Equal(WindowState.Normal, win.WindowState);
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11Mica-RestoredFromMin");
+
+                    // Hide to tray and Show again -> WS_SYSMENU must remain stripped after Window.ShowHelper/SafeStyleSetter
+                    win.Hide();
+                    WpfStaHost.Pump();
+                    win.Show();
+                    WpfStaHost.Pump();
+                    AssertSingleCaptionButtonSetAndCleanHwnd(win, hwnd, "Win11Mica-AfterHideShow");
+                }
+                finally
+                {
+                    CleanupWindow(win);
+                }
+
+                // 2) StartMinimized (--minimized) lifecycle: EnsureHandle() before first Show() -> ShowFromTray()
+                App.StartMinimized = true;
+                var minStartWin = new MainWindow
+                {
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -20000,
+                    Top = -20000,
+                };
+                Application.Current.MainWindow = minStartWin;
+                try
+                {
+                    IntPtr minHwnd = new WindowInteropHelper(minStartWin).EnsureHandle();
+                    WpfStaHost.Pump();
+                    Assert.Equal(0L, GetWin32Long(minHwnd, GWL_STYLE) & WS_SYSMENU);
+
+                    minStartWin.Show();
+                    WpfStaHost.Pump();
+                    AssertSingleCaptionButtonSetAndCleanHwnd(minStartWin, minHwnd, "StartMinimized-FirstShow");
+                }
+                finally
+                {
+                    App.StartMinimized = false;
+                    CleanupWindow(minStartWin);
+                }
+            });
+        }
+        finally
+        {
+            App.StartMinimized = prevStartMin;
+            Win11Backdrop.OsBuildOverride = prevBuild;
+            Win11Backdrop.TransparencyEnabledOverride = prevTrans;
+            Theme.Apply(Theme.Light, Theme.AccentBlue);
+        }
+    }
 }
