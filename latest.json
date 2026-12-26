@@ -1,0 +1,31 @@
+{
+  "tag_name": "v1.4.0",
+  "html_url": "https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.4.0",
+  "assets": [
+    {
+      "name": "JeffBox.exe",
+      "size": 5059226,
+      "digest": "sha256:e8b721259c9b8e54a45ecc06b3ed096968bca197b051476c32a46d0a5683187a"
+    },
+    {
+      "name": "JeffBox-SelfContained.exe",
+      "size": 69723828,
+      "digest": "sha256:3e89c78e634b164d98b11f13617e0ff5596ab25659cb7c4d66e58b2eaf12beab"
+    },
+    {
+      "name": "JeffBox-SelfContainedFast.exe",
+      "size": 154733397,
+      "digest": "sha256:468845881ef088077318b3037f2fca3cdc0fd27840eab42fa08a41768858a11a"
+    },
+    {
+      "name": "JeffBox-SelfContainedFast.zip",
+      "size": 66710575,
+      "digest": "sha256:706707d85c68d65fdcb5af565865ac096ee41715e52cd642d7aa7a5fd0014fe8"
+    },
+    {
+      "name": "JeffBox-Setup-1.4.0.exe",
+      "size": 48581736,
+      "digest": "sha256:0b77f977efbef55b900a6e3417de7f475fbe9b23a525c9dc14397c656214224f"
+    }
+  ]
+}
