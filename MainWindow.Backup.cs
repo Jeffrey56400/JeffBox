@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using TodoApp.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -14,6 +15,68 @@ public partial class MainWindow
 
     /// <summary>测试注入点：替换「退出本实例」的实现（自动化环境不能关掉共享的 Dispatcher）；正常流程为 null</summary>
     internal static Action? ShutdownAppForTests;
+
+    internal bool TrySaveSession(bool allowProtected = false)
+    {
+        if (_suppressSaveOnClose) return false;
+        if (_capture?.TrySaveDraft() == false) return false;
+        if (_detailVm != null) CommitDetailEdits();
+        FlushPendingHwSettingsSave();
+        var settings = AppSettings.LastLoadFailed ? SaveResult.Protected :
+            _settings.PendingSave || !File.Exists(Path.Combine(AppPaths.DataDir, "settings.json"))
+                ? _settings.TrySave() : SaveResult.Unchanged;
+        var draft = _mdView?.TryFlushDraft() ?? SaveResult.Unchanged;
+        var todos = TodoStorage.TryFlush();
+        var tools = LauncherStorage.TryFlush();
+        bool Accept(SaveResult r) => r.Success || (allowProtected && r.Outcome == SaveOutcome.Protected);
+        return Accept(settings) && Accept(draft) && Accept(todos) && Accept(tools);
+    }
+
+    internal bool EditingDraft => _mdView?.IsDirty == true;
+
+    internal string SaveStatus()
+    {
+        if (TodoStorage.LastLoadFailed || LauncherStorage.LastLoadFailed || AppSettings.LastLoadFailed)
+            return Loc.Get("Recovery.Protected");
+        if (_settings.PendingSave || _hwSettingsSavePending || TodoStorage.HasPendingChanges ||
+            LauncherStorage.HasPendingChanges || _mdView?.DraftPending == true)
+            return Loc.Get("Recovery.Pending");
+        if (_mdView?.IsDirty == true) return Loc.Get("Recovery.SavedDraft");
+        var last = new[] { "todos.json", "tools.json", "settings.json", "md-drafts/draft.json" }
+            .Select(f => Path.Combine(AppPaths.DataDir, f)).Where(File.Exists)
+            .Select(File.GetLastWriteTime).DefaultIfEmpty().Max();
+        return last == default ? Loc.Get("Recovery.NoData") :
+            Loc.F("Recovery.Saved", last.ToString("yyyy-MM-dd HH:mm:ss"));
+    }
+
+    async void RecoveryBtn_Click(object sender, RoutedEventArgs e) => await ShowRecoveryAsync();
+
+    internal async Task ShowRecoveryAsync()
+    {
+        try
+        {
+            if (!IsEnabled || Views.ThemeDialog.IsOpen) return;
+            var window = new Views.RecoveryWindow(this) { Owner = this };
+            if (window.ShowDialog() != true) return;
+            if (window.SelectedArchive is { } zip) await ImportBackupFromPathAsync(zip);
+            else if (window.SelectedDraft is { } draft)
+            {
+                var view = EnsureMdView();
+                if (draft.Id == Guid.Empty)
+                {
+                    if (!view.IsDirty && !await view.RecoverPendingDraftAsync(false)) return;
+                }
+                else if (!await view.OpenArchivedAsync(draft)) return;
+                CloseOverlaysBeforeToolSwitch();
+                SwitchTool(ToolTab.Md);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Recovery.Open", ex);
+            await Views.ThemeDialog.AlertAsync(Loc.Get("Recovery.Title"), Loc.Get("Recovery.Failed"));
+        }
+    }
 
     void BackupExportBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -33,12 +96,8 @@ public partial class MainWindow
         try
         {
             // 先刷回未失焦详情绑定、1.5s 防抖期笔记草稿、250ms 防抖硬件监控设置及 300ms 防抖待办/启动器数据，避免备份缺最新一笔
-            if (_detailVm != null)
-                CommitDetailEdits();
-            _mdView?.FlushDraft();
-            FlushPendingHwSettingsSave();
-            TodoStorage.Flush();
-            LauncherStorage.Flush();
+            if (!TrySaveSession())
+                throw new IOException(Loc.Get("Shell.SaveFailedMsg"));
             DataBackup.Export(zipPath);
             ShowTrayInfo(Loc.Get("BackupLabel"), Loc.F("BackupDoneFmt", zipPath));
         }
@@ -75,14 +134,13 @@ public partial class MainWindow
         string? preimportCopy = null;
         try
         {
-            if (_detailVm != null)
-                CommitDetailEdits();
-            _mdView?.FlushDraft();
-            FlushPendingHwSettingsSave();
-            TodoStorage.Flush();
-            LauncherStorage.Flush();
-
-            preimportCopy = DataBackup.ExportToTemp();
+            if (!TrySaveSession(allowProtected: true))
+            {
+                await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"), Loc.Get("Shell.SaveFailedMsg"));
+                return false;
+            }
+            preimportCopy = DataBackup.ExportSafetyCopy(zipPath);
+            CommitPendingUndo();
 
             // 安全副本已完整落盘：现在抑制后续旧数据落盘并清理挂起队列，准备全量恢复
             _suppressSaveOnClose = true;
@@ -96,6 +154,7 @@ public partial class MainWindow
             CancelTodoPendingSave();
             LauncherStorage.CancelPendingSave();
 
+            ClearSearchCache();
             DataBackup.Restore(zipPath);
 
             var exe = Environment.ProcessPath ?? "";
@@ -144,8 +203,9 @@ public partial class MainWindow
             _shutdown.ResetAfterBackupFailure();
             ResetRestoreSuppression();
             _mdView?.ResetLeaveDraftOnDisk();
-            ScheduleTodoSave(refreshCalendar: false);
-            if (_launchView != null)
+            if (preimportCopy != null)
+                ScheduleTodoSave(refreshCalendar: false);
+            if (preimportCopy != null && _launchView != null)
             {
                 try { _launchView.SaveData(); }
                 catch (Exception saveEx) { AppLog.Warn("BackupImport.RecoverLauncher", "Failed rescheduling launcher save", saveEx); }

@@ -7,7 +7,7 @@ using System.Windows.Media;
 using TodoApp.Services;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
-using Clipboard = System.Windows.Clipboard;
+using Clipboard = TodoApp.Services.AppClipboard;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;

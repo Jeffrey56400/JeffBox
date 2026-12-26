@@ -17,4 +17,5 @@ Thumbs.db
 # 发布产物
 publish/
 publish-sc/
+/dist/
 *.pdb

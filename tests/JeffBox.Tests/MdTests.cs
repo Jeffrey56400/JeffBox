@@ -213,11 +213,13 @@ public class MdTests
                     .First(b => Equals(b.Content, Loc.Get("Cancel")));
                 cancel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                 var fade = System.Diagnostics.Stopwatch.StartNew();
-                while (FindVisualChildren<System.Windows.Controls.Button>(hostGrid)
-                           .Any(b => Equals(b.Content, Loc.Get("Cancel")))
+                // Reduced motion removes the overlay before the asynchronous cancellation continuation runs.
+                while ((view.IsFileActionBusy || FindVisualChildren<System.Windows.Controls.Button>(hostGrid)
+                           .Any(b => Equals(b.Content, Loc.Get("Cancel"))))
                        && fade.ElapsedMilliseconds < 1000)
                     WpfStaHost.Pump();
 
+                Assert.False(view.IsFileActionBusy);
                 Assert.Equal("local edit", editor.Text);
                 Assert.True(view.IsDirty);
                 Assert.NotNull(MdDraftStore.TryLoad());

@@ -91,9 +91,9 @@ public partial class MainWindow
     bool TryPasteClipboardImage(TextBox box, Guid id)
     {
         // 1) 复制的图片文件（资源管理器多选图片文件优先按图片附件导入）
-        if (System.Windows.Clipboard.ContainsFileDropList())
+        if (AppClipboard.ContainsFileDropList())
         {
-            var imgs = System.Windows.Clipboard.GetFileDropList().Cast<string>().Where(IsImageFile).ToList();
+            var imgs = AppClipboard.GetFileDropList().Cast<string>().Where(IsImageFile).ToList();
             if (imgs.Count > 0)
             {
                 bool anyInserted = false;
@@ -111,11 +111,11 @@ public partial class MainWindow
         }
 
         // 2) 含文本的剪贴板（含 Excel/WPS/PPT 复制单元格时附带预览位图的复合格式）：优先放行原生文本粘贴
-        if (System.Windows.Clipboard.ContainsText())
+        if (AppClipboard.ContainsText())
             return false;
 
         // 3) 剪贴板自带 PNG 字节（浏览器/聊天工具复制纯图片），原样保存保真度最高
-        var dataObj = System.Windows.Clipboard.GetDataObject();
+        var dataObj = AppClipboard.GetDataObject();
         if (dataObj != null)
         {
             foreach (var fmt in new[] { "PNG", "image/png" })
@@ -144,9 +144,9 @@ public partial class MainWindow
         }
 
         // 4) 位图（截图工具等）：合成白底保存，避免透明区域变黑
-        if (System.Windows.Clipboard.ContainsImage())
+        if (AppClipboard.ContainsImage())
         {
-            if (System.Windows.Clipboard.GetImage() is { } bmp)
+            if (AppClipboard.GetImage() is { } bmp)
             {
                 var (name, blank) = SaveBitmapTo(id, bmp);
                 if (name != null)

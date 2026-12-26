@@ -5,6 +5,8 @@ using System.Text.Json;
 using System.Windows;
 using TodoApp.Services;
 
+using Clipboard = JeffBox.Tests.TestClipboard;
+
 namespace JeffBox.Tests;
 
 /// <summary>
@@ -369,9 +371,7 @@ public class Fix1130MdServicesTests
         {
             try
             {
-                // 经真实 OLE 剪贴板（MdClipboard 直接用 System.Windows.Clipboard 静态类，无注入点可替代）。
-                // 非交互会话或剪贴板被占用时，WPF 内部约 1 秒重试后会抛 ExternalException，不会无限等待；
-                // 这里转成明确的失败信息，便于区分环境问题与功能回归
+                // Dedicated desktop jobs can also exercise the OLE path.
                 try
                 {
                     Clipboard.SetDataObject(new BrokenImageClipboardData());

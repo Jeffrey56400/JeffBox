@@ -1,0 +1,45 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.NoteConflictWindow"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Title="{Binding [Md.Compare], Source={x:Static svc:Loc.Instance}}"
+        Width="860" Height="540" MinWidth="460" MinHeight="300"
+        Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner">
+    <Grid Margin="18">
+        <Grid.Resources>
+            <Style TargetType="TextBox" BasedOn="{StaticResource ToolInput}">
+                <Setter Property="IsReadOnly" Value="True" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+                <Setter Property="AcceptsReturn" Value="True"/>
+                <Setter Property="Padding" Value="10" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+                <Setter Property="Background" Value="{DynamicResource Card}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBody}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition />
+            <ColumnDefinition Width="12" />
+            <ColumnDefinition />
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="FileLabel" Grid.ColumnSpan="3" TextTrimming="CharacterEllipsis" Margin="0,0,0,14" FontWeight="SemiBold"/>
+        <TextBlock Grid.Row="1" Text="{Binding [Md.EditorVersion], Source={x:Static svc:Loc.Instance}}" Margin="0,0,0,6"/>
+        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding [Md.DiskVersion], Source={x:Static svc:Loc.Instance}}" Margin="0,0,0,6"/>
+        <TextBox Grid.Row="2" x:Name="Mine" AutomationProperties.Name="{Binding [Md.EditorVersion], Source={x:Static svc:Loc.Instance}}" />
+        <TextBox Grid.Row="2" Grid.Column="2" x:Name="Disk" AutomationProperties.Name="{Binding [Md.DiskVersion], Source={x:Static svc:Loc.Instance}}" />
+        <WrapPanel Grid.Row="3" Grid.ColumnSpan="3" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Style="{StaticResource GhostBtn}" IsCancel="True" Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}" />
+            <Button Margin="8,0" Style="{StaticResource AddBtn}" Content="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}" Click="SaveCopy_Click"/>
+            <Button x:Name="ReplaceButton" Style="{StaticResource DangerBtn}" Content="{Binding [Md.ReplaceDisk], Source={x:Static svc:Loc.Instance}}" Click="Replace_Click"/>
+        </WrapPanel>
+    </Grid>
+</views:ToolWindowBase>

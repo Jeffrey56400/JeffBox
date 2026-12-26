@@ -177,6 +177,7 @@ public partial class MainWindow
         // 预览开着时切语言：用新语言重渲染
         if (_detailVm != null)
         {
+            UpdateDetailRemindEnabled(_detailVm.DueAt != null);
             DetailMetaText.Text = FormatDetailMetaText(_detailVm);
             SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
             BreadcrumbTb.Text = _detailVm.Parent == null ? "" : Loc.F("BreadcrumbFmt", _detailVm.Breadcrumb);
@@ -235,7 +236,7 @@ public partial class MainWindow
         {
             TodoView.Margin = new Thickness(0);
             OverlayMask.IsHitTestVisible = true;
-            if (animateMask)
+            if (animateMask && Motion.Enabled)
             {
                 var maskFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
                 OverlayMask.BeginAnimation(UIElement.OpacityProperty, maskFade);
@@ -254,7 +255,7 @@ public partial class MainWindow
         if (OverlayCard == null || DetailOverlay?.Visibility != Visibility.Visible || IsDetailSplitMode)
             return;
 
-        OverlayCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        OverlayCard.Effect = _settings.LowPowerMode || SystemParameters.HighContrast ? null : new System.Windows.Media.Effects.DropShadowEffect
         {
             BlurRadius = 24,
             ShadowDepth = 6,
@@ -277,6 +278,8 @@ public partial class MainWindow
         _populatingDetail = true;
 
         DetailOverlay.DataContext = vm;
+        SourceNotePanel.Visibility = vm.Item.SourceNote == null ? Visibility.Collapsed : Visibility.Visible;
+        SourceNoteBtn.ToolTip = vm.Item.SourceNote?.FilePath;
         BreadcrumbTb.Text = vm.Parent == null ? "" : Loc.F("BreadcrumbFmt", vm.Breadcrumb);
         BreadcrumbTb.Visibility = vm.Parent == null ? Visibility.Collapsed : Visibility.Visible;
 
@@ -305,13 +308,10 @@ public partial class MainWindow
 
         double startX = wasAlreadyOpen ? 10.0 : 28.0;
         double startOpacity = wasAlreadyOpen ? 0.85 : 0.0;
-        var fade = new DoubleAnimation(startOpacity, 1, TimeSpan.FromMilliseconds(150));
-        var slide = new DoubleAnimation(startX, 0, TimeSpan.FromMilliseconds(160))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        OverlayCard.BeginAnimation(UIElement.OpacityProperty, fade);
-        OverlaySlide.BeginAnimation(TranslateTransform.XProperty, slide);
+        OverlayCard.Opacity = 1;
+        OverlaySlide.X = 0;
+        OverlayCard.BeginAnimation(UIElement.OpacityProperty, Motion.Enabled ? Motion.Transition(startOpacity, 1) : null);
+        OverlaySlide.BeginAnimation(TranslateTransform.XProperty, Motion.Enabled ? Motion.Transition(startX, 0, 160) : null);
 
         DetailTitleBox.Focus();
         DetailTitleBox.CaretIndex = DetailTitleBox.Text.Length;
@@ -418,6 +418,9 @@ public partial class MainWindow
             DetailRemindAdvanceCombo.IsEnabled = hasDue;
             DetailRemindAdvanceCombo.Opacity = hasDue ? 1.0 : 0.45;
         }
+        var next = _detailVm?.Item.SnoozedUntil;
+        DetailSnoozeInfo.Visibility = hasDue && next > DateTime.Now ? Visibility.Visible : Visibility.Collapsed;
+        if (next != null) DetailSnoozeInfo.Text = Loc.F("Todo.SnoozedUntil", next.Value.ToString("g"));
         DetailSnoozePanel.Visibility = hasDue && _detailVm is { IsDone: false }
             ? Visibility.Visible
             : Visibility.Collapsed;

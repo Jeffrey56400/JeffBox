@@ -1,0 +1,210 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.PaletteWindow"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+        Title="{Binding [Palette.Title], Source={x:Static svc:Loc.Instance}}"
+        Width="842" Height="496" MinWidth="440" MinHeight="300" PreviewKeyDown="Window_Key">
+    <views:ToolWindowBase.Resources>
+        <Style x:Key="CompactResult" TargetType="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="CompactCell" Background="Transparent" CornerRadius="6" Margin="0,1,5,0">
+                            <Grid>
+                                <Border x:Name="CompactIndicator" Width="3" Height="20" CornerRadius="1.5" Background="{DynamicResource Accent}"
+                                        HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                <ContentPresenter Margin="9,4,7,4" HorizontalAlignment="Stretch"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CompactCell" Property="Background" Value="{DynamicResource HoverBg}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="CompactCell" Property="Background" Value="{DynamicResource SubtleFill}"/>
+                                <Setter TargetName="CompactIndicator" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ScopeOption" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
+            <Setter Property="ToolTip" Value="{Binding [Palette.ScopeHint], Source={x:Static svc:Loc.Instance}}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Surface" Background="Transparent" Padding="6,4" CornerRadius="5">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="ScopePrefix" FontFamily="Consolas" Margin="0,0,5,0" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent}" VerticalAlignment="Center"
+                                           Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, StringFormat={}{0}:}"/>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="&gt;">
+                                <Setter TargetName="ScopePrefix" Property="Text" Value="&gt;"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource HoverBg}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SubtleFill}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </views:ToolWindowBase.Resources>
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid>
+            <TextBox x:Name="Query" FontSize="16" MinHeight="43" Padding="36,9,8,9" Style="{StaticResource ToolInput}" MaxLength="512"
+                     TextChanged="Query_Changed" AutomationProperties.Name="{Binding [Palette.Title], Source={x:Static svc:Loc.Instance}}" />
+            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE721;" Foreground="{DynamicResource Accent}"
+                       Margin="12,0,0,0" VerticalAlignment="Center" FontSize="15" IsHitTestVisible="False" />
+            <TextBlock Text="{Binding [Palette.Placeholder], Source={x:Static svc:Loc.Instance}}"
+                       Margin="38,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                       FontSize="14" Foreground="{DynamicResource TextFaint}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Text, ElementName=Query}" Value="">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Grid>
+        <WrapPanel Grid.Row="1" x:Name="ScopeBar" Margin="0,6,0,6" AutomationProperties.Name="{Binding [Palette.Scopes], Source={x:Static svc:Loc.Instance}}">
+            <ToggleButton x:Name="ScopeTasks" Tag="t" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Palette.TasksScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeNotes" Tag="n" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Palette.NotesScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeApps" Tag="a" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Palette.AppsScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeWorkspaces" Tag="w" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Palette.WorkspacesScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeCommands" Tag=">" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Palette.CommandsScope], Source={x:Static svc:Loc.Instance}}"/>
+        </WrapPanel>
+        <DockPanel Grid.Row="2" SizeChanged="LayoutPreview">
+            <Border x:Name="PreviewPanel" DockPanel.Dock="Right" Width="242" Background="{DynamicResource Card}"
+                    BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="10"
+                    Margin="12,2,0,2" Padding="15">
+                <DockPanel>
+                    <Button x:Name="PreviewAction" DockPanel.Dock="Bottom" Click="OpenPreview_Click"
+                            Style="{StaticResource AddBtn}" HorizontalAlignment="Left" Padding="16,7" Margin="0,10,0,0"
+                            Content="{Binding [Recovery.Open], Source={x:Static svc:Loc.Instance}}" />
+                    <TextBlock x:Name="PreviewKind" DockPanel.Dock="Top" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Accent}" Margin="0,0,0,10" />
+                    <TextBlock x:Name="PreviewTitle" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="16"
+                               LineHeight="22" MaxHeight="66" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextMain}" />
+                    <TextBlock x:Name="PreviewDetail" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextSub}" FontSize="13" LineHeight="21" Margin="0,8,0,0"/>
+                </DockPanel>
+            </Border>
+        <ListBox x:Name="Results" Style="{StaticResource ToolList}" MouseDoubleClick="Results_Open"
+                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.CacheLengthUnit="Item"
+                 VirtualizingPanel.CacheLength="0,0"
+                 SelectionChanged="Results_SelectionChanged"
+                 AutomationProperties.Name="{Binding [Palette.Title], Source={x:Static svc:Loc.Instance}}">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph, Mode=OneTime}" FontFamily="{DynamicResource IconFont}" Width="22" Margin="2,0,9,0"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Accent}" FontSize="16"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Label, Mode=OneTime}" VerticalAlignment="Center" Margin="12,0,3,0"
+                                   Foreground="{DynamicResource TextFaint}" FontSize="11.5"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="ResultTitle" Text="{Binding Title, Mode=OneTime}" TextTrimming="CharacterEllipsis" FontSize="13.5" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Detail, Mode=OneTime}" ToolTip="{Binding Detail, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextSub}" FontSize="11.5" MaxHeight="18" Margin="0,2,0,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <Trigger Property="Text" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </DockPanel>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding Completed, Mode=OneTime}" Value="True">
+                            <Setter TargetName="ResultTitle" Property="Foreground" Value="{DynamicResource TextSub}"/>
+                            <Setter TargetName="ResultTitle" Property="TextDecorations" Value="Strikethrough"/>
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        </DockPanel>
+        <TextBlock Grid.Row="2" x:Name="Empty" Visibility="Collapsed" Foreground="{DynamicResource TextSub}" VerticalAlignment="Center"
+                   HorizontalAlignment="Center" Text="{Binding [Palette.Empty], Source={x:Static svc:Loc.Instance}}" />
+        <StackPanel Grid.Row="3" x:Name="QuickRow" Visibility="Collapsed" Margin="0,5,0,0">
+            <Grid x:Name="ActionEdit" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="ActionValue" Style="{StaticResource ToolInput}" Padding="8,5" TextChanged="ActionValue_Changed"/>
+                <ContentControl x:Name="ActionDateHost" Visibility="Collapsed" HorizontalAlignment="Left"/>
+                <Button x:Name="ConfirmAction" Grid.Column="1" Style="{StaticResource AddBtn}" Margin="8,0" Padding="10,4"
+                        Click="ApplyAction_Click"/>
+                <Button Grid.Column="2" Style="{StaticResource ChipBtn}" Padding="9,4" Click="DismissAction_Click"
+                        Content="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}"/>
+            </Grid>
+            <views:SchedulePreview x:Name="ActionSchedule" Visibility="Collapsed"/>
+            <WrapPanel x:Name="RowActions" MinHeight="30" VerticalAlignment="Center">
+                <Button x:Name="PrimaryQuick" Style="{StaticResource ChipBtn}" Click="PrimaryQuick_Click" Padding="10,5"
+                        ToolTip="{Binding [Actions.Accel], Source={x:Static svc:Loc.Instance}}"
+                        AutomationProperties.AcceleratorKey="Ctrl+Enter" Margin="0,0,6,0"/>
+                <Button x:Name="TomorrowQuick" Style="{StaticResource ChipBtn}" Click="TomorrowQuick_Click" Padding="10,5"
+                        Content="{Binding [Actions.Later], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
+                <Button x:Name="DateQuick" Style="{StaticResource ChipBtn}" Click="DateQuick_Click" Padding="10,5"
+                        Content="{Binding [Actions.Date], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
+                <Button x:Name="SaveQuery" Style="{StaticResource ChipBtn}" Click="SaveQuery_Click" Padding="10,5"
+                        Content="{Binding [Lists.QuickSave], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
+            </WrapPanel>
+        </StackPanel>
+        <DockPanel Grid.Row="4" MinHeight="29" Margin="0,8,0,0">
+            <Button x:Name="UndoAction" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Padding="9,4" Margin="6,0,0,0"
+                    Content="{Binding [Actions.Undo], Source={x:Static svc:Loc.Instance}}" Visibility="Collapsed"
+                    Click="UndoAction_Click"/>
+            <Button x:Name="MoreResults" DockPanel.Dock="Right" Visibility="Collapsed" Margin="6,0,0,0" Padding="9,4"
+                    Style="{StaticResource ChipBtn}" Click="MoreResults_Click" VerticalAlignment="Center"
+                    Content="{Binding [Palette.More], Source={x:Static svc:Loc.Instance}}"
+                    ToolTip="{Binding [Palette.MoreTip], Source={x:Static svc:Loc.Instance}}"
+                    AutomationProperties.AcceleratorKey="Ctrl+Down"/>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="IndexStatus" Foreground="{DynamicResource TextSub}" FontSize="11.5" TextWrapping="Wrap" />
+                <TextBlock x:Name="ActionStatus" Text="{Binding [Palette.Keys], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextFaint}" FontSize="11.5"
+                           AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

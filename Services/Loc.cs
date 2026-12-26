@@ -433,6 +433,10 @@ public sealed partial class Loc : INotifyPropertyChanged
             LauncherStrings(),
             ControlsStrings(),
             BackupStrings(),
+            ToolStrings(),
+            DesktopStrings(),
+            ActionStrings(),
+            LayoutStrings(),
         })
         {
             foreach (var kv in src)

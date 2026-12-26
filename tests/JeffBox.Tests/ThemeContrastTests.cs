@@ -364,7 +364,7 @@ public class ThemeContrastTests
 
         try
         {
-            Assert.Equal(5, Theme.AccentPresets.Count);
+            Assert.Equal(8, Theme.AccentPresets.Count);
             Assert.Contains(Theme.AccentBlue, Theme.AccentPresets);
             Assert.Contains(Theme.AccentSystem, Theme.AccentPresets);
             Assert.Contains(Theme.AccentEmerald, Theme.AccentPresets);

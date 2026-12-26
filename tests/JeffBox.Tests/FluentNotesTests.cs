@@ -10,7 +10,7 @@ using TodoApp;
 using TodoApp.Services;
 using TodoApp.Views;
 using Button = System.Windows.Controls.Button;
-using Clipboard = System.Windows.Clipboard;
+using Clipboard = JeffBox.Tests.TestClipboard;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -236,7 +236,7 @@ public class FluentNotesTests
             var editor = (TextBox)view.FindName("Editor")!;
             var outlineBtn = (Button)view.FindName("OutlineToggleBtn")!;
             var outlinePanel = (Border)view.FindName("OutlinePanel")!;
-            var outlineList = (StackPanel)view.FindName("OutlineList")!;
+            var outlineList = (ListBox)view.FindName("OutlineList")!;
 
             // Empty / heading-less document: OutlineToggleBtn disabled
             editor.Text = "Plain paragraph without headings";
@@ -254,7 +254,7 @@ public class FluentNotesTests
             outlineBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WpfStaHost.Pump();
             Assert.Equal(Visibility.Visible, outlinePanel.Visibility);
-            Assert.Equal(2, outlineList.Children.Count);
+            Assert.Equal(2, outlineList.Items.Count);
 
             outlineBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WpfStaHost.Pump();
@@ -781,7 +781,7 @@ public class FluentNotesTests
             var moreBtn = (Button)view.FindName("MoreCommandsBtn")!;
             var popup = (Popup)view.FindName("MoreCommandsPopup")!;
             var recentBtn = (Button)view.FindName("RecentBtn")!;
-            var outlineList = (StackPanel)view.FindName("OutlineList")!;
+            var outlineList = (ListBox)view.FindName("OutlineList")!;
             var findBar = (Border)view.FindName("FindBar")!;
             var summaryTb = (TextBlock)view.FindName("StatusSummaryTb")!;
 
@@ -804,10 +804,11 @@ public class FluentNotesTests
             // 2) OutlineList items create TextBlock with CharacterEllipsis and full-title ToolTip
             const string longHeading = "Section 1: CommandBar Layout And Responsive Ellipsis Verification Heading";
             editor.Text = $"# {longHeading}\n## Subheading Two";
+            ((Button)view.FindName("OutlineToggleBtn")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WpfStaHost.Pump();
-            Assert.Equal(2, outlineList.Children.Count);
+            Assert.Equal(2, outlineList.Items.Count);
 
-            var firstOutlineBtn = Assert.IsType<Button>(outlineList.Children[0]);
+            var firstOutlineBtn = FindVisualChildren<Button>(outlineList).First(b => Equals(b.ToolTip, longHeading));
             var outlineTb = Assert.IsType<TextBlock>(firstOutlineBtn.Content);
             Assert.Equal(TextTrimming.CharacterEllipsis, outlineTb.TextTrimming);
             Assert.Equal(longHeading, outlineTb.ToolTip);

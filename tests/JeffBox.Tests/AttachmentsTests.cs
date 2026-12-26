@@ -91,6 +91,7 @@ public class AttachmentsTests
         var childId = Guid.NewGuid();
         var childName = Attachments.AddCopyBytes(childId, [3], ".png")!;
         File.Delete(sb.PathInData("todos.json"));
+        TodoStorage.Load(); // Re-evaluate protection after the corrupt test fixture is removed.
         var rootWithChild = new TodoItem
         {
             Id = liveId,

@@ -112,6 +112,31 @@ public static class MdFileIo
         return true;
     }
 
+    internal static string DiskDigest(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return "missing";
+        }
+    }
+
+    internal static string WriteVersion(string path, string text, Encoding encoding, string? expected)
+    {
+        string? saved = null;
+        AtomicFile.WriteChecked(path, text, encoding, temp =>
+        {
+            saved ??= DiskDigest(temp);
+            if (expected == null || DiskDigest(path) != expected)
+                throw new MdConflictException();
+        }, createOnly: expected == "missing");
+        return saved!;
+    }
+
     public static void WriteSmart(string path, string contents, Encoding? encoding)
     {
         AtomicFile.WriteAllText(path, contents, encoding ?? Utf8NoBom);

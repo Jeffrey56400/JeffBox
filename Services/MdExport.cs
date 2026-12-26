@@ -18,7 +18,9 @@ using PrintDialog = System.Windows.Controls.PrintDialog;
 
 namespace TodoApp.Services;
 
-public sealed record MdBatchExportResult(int Succeeded, int Failed, string OutputDir);
+public enum MdExportConflict { Skip, Rename, Replace, Cancel }
+
+public sealed record MdBatchExportResult(int Succeeded, int Failed, string OutputDir, int Skipped = 0, bool Cancelled = false);
 
 /// <summary>
 /// Markdown 导出与打印服务：
@@ -706,22 +708,53 @@ public static partial class MdExport
         string sourceDir,
         string outputDir,
         bool darkTheme,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<IReadOnlyList<string>, Task<MdExportConflict>>? resolve = null)
     {
-        return Task.Run(() =>
+        return Task.Run(async () =>
         {
             var srcRoot = Path.GetFullPath(sourceDir).TrimEnd('\\', '/');
             var outRoot = Path.GetFullPath(outputDir).TrimEnd('\\', '/');
-            int ok = 0;
-            int fail = 0;
-            var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // 流式枚举边导出：每个文件检查一次取消令牌，不再先 ToList 全量物化
-            // （否则环状目录或超大目录会让枚举永不返回且完全无法取消）
+            int ok = 0, fail = 0, skipped = 0;
+            var plan = new List<(string File, string Target, bool Existed)>();
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in EnumerateMarkdownFiles(srcRoot, outRoot))
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = Path.GetFullPath(Path.Combine(outRoot,
+                    Path.ChangeExtension(Path.GetRelativePath(srcRoot, file), ".html")));
+                if (!used.Add(target))
+                {
+                    var prefix = Path.Combine(Path.GetDirectoryName(target)!,
+                        $"{Path.GetFileNameWithoutExtension(target)}-{Path.GetExtension(file)[1..].ToLowerInvariant()}");
+                    target = prefix + ".html";
+                    for (int n = 2; !used.Add(target); n++) target = $"{prefix}-{n}.html";
+                }
+                plan.Add((file, target, File.Exists(target)));
+            }
+            var conflicts = plan.Where(x => x.Existed).Select(x => x.Target).ToArray();
+            var policy = conflicts.Length > 0 && resolve != null
+                ? await resolve(conflicts).ConfigureAwait(false) : MdExportConflict.Skip;
+            if (policy == MdExportConflict.Cancel) return new MdBatchExportResult(0, 0, outRoot, Cancelled: true);
+            foreach (var (file, target, existed) in plan)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
+                    var dst = target;
+                    if (existed && policy == MdExportConflict.Skip) { skipped++; continue; }
+                    if (existed && policy == MdExportConflict.Rename)
+                    {
+                        var prefix = Path.Combine(Path.GetDirectoryName(dst)!, Path.GetFileNameWithoutExtension(dst));
+                        int suffix = 2;
+                        do { dst = $"{prefix}-{suffix++}.html"; } while (File.Exists(dst) || !used.Add(dst));
+                    }
+                    for (var parent = Path.GetDirectoryName(dst); parent != null; parent = Path.GetDirectoryName(parent))
+                    {
+                        if (FsWalk.IsExistingLink(parent)) throw new IOException("Linked export destination.");
+                        if (parent.Equals(outRoot, StringComparison.OrdinalIgnoreCase)) break;
+                    }
+                    if (FsWalk.IsExistingLink(dst)) throw new IOException("Linked output file.");
                     var (md, _) = MdFileIo.ReadSmart(file);
                     var docDir = Path.GetDirectoryName(file) ?? srcRoot;
                     string? Resolver(string name)
@@ -743,26 +776,9 @@ public static partial class MdExport
                         return null;
                     }
 
-                    var rel = Path.GetRelativePath(srcRoot, file);
-                    var relHtml = Path.ChangeExtension(rel, ".html");
-                    var dst = Path.GetFullPath(Path.Combine(outRoot, relHtml));
-                    if (!usedTargets.Add(dst))
-                    {
-                        // 同目录下存在 note.md 与 note.markdown 等同名不同扩展名文档时自动消歧，避免静默互相覆盖
-                        var dstDir = Path.GetDirectoryName(dst) ?? outRoot;
-                        var stem = Path.GetFileNameWithoutExtension(dst);
-                        var extTag = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
-                        var candidate = Path.Combine(dstDir, $"{stem}-{extTag}.html");
-                        int suffix = 2;
-                        while (!usedTargets.Add(candidate))
-                        {
-                            candidate = Path.Combine(dstDir, $"{stem}-{extTag}-{suffix}.html");
-                            suffix++;
-                        }
-                        dst = candidate;
-                    }
                     var html = ToHtml(md, Resolver, Path.GetFileNameWithoutExtension(file), darkTheme);
-                    MdFileIo.WriteSmart(dst, html, MdFileIo.Utf8NoBom);
+                    AtomicFile.WriteChecked(dst, html, MdFileIo.Utf8NoBom,
+                        createOnly: !existed || policy != MdExportConflict.Replace);
                     ok++;
                 }
                 catch (Exception ex)
@@ -771,7 +787,7 @@ public static partial class MdExport
                     fail++;
                 }
             }
-            return new MdBatchExportResult(ok, fail, outRoot);
+            return new MdBatchExportResult(ok, fail, outRoot, skipped);
         }, ct);
     }
 

@@ -1,0 +1,22 @@
+<UserControl x:Class="TodoApp.Views.SchedulePreview"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:svc="clr-namespace:TodoApp.Services"
+             Focusable="False" Visibility="Collapsed" SnapsToDevicePixels="True">
+    <DockPanel Margin="4,4,0,2">
+        <Button DockPanel.Dock="Right" x:Name="LiteralButton" Style="{StaticResource GhostBtn}"
+                Padding="8,4" Click="Literal_Click" ToolTip="{Binding [Entry.LiteralHint], Source={x:Static svc:Loc.Instance}}"/>
+        <Button DockPanel.Dock="Right" x:Name="ReminderButton" Style="{StaticResource GhostBtn}"
+                Click="Reminder_Click" Padding="7,4" ToolTip="{Binding [Entry.ReminderHint], Source={x:Static svc:Loc.Instance}}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock FontFamily="{DynamicResource IconFont}" x:Name="ReminderIcon" FontSize="12" Margin="0,0,5,0"
+                           VerticalAlignment="Center"/>
+                <TextBlock x:Name="ReminderText" FontSize="11.5"/>
+            </StackPanel>
+        </Button>
+        <TextBlock x:Name="PlanIcon" Text="&#xE787;" FontFamily="{DynamicResource IconFont}" FontSize="13"
+                   Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+        <TextBlock x:Name="PlanLabel" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextSub}" Margin="0,0,5,0"/>
+    </DockPanel>
+</UserControl>

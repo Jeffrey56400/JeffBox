@@ -68,7 +68,9 @@ public partial class MainWindow
     bool _saveSuppressedByRestore;
 
     // 删除后 5 秒撤销
-    sealed record DeletedEntry(TodoViewModel Vm, TodoViewModel? Parent, int Index, List<Guid> TreeIds);
+    sealed record DeletedEntry(TodoViewModel Vm, TodoViewModel? Parent, int Index, List<Guid> TreeIds,
+        TrashEntry? Recovery, Guid? SourceId);
+    bool _batchingTodos;
     readonly DispatcherTimer _undoTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     List<DeletedEntry>? _pendingUndo;
 
@@ -85,7 +87,7 @@ public partial class MainWindow
     void InitTodo()
     {
         ListItems.ItemsSource = _view;
-        _all.CollectionChanged += (_, _) => UpdateStats();
+        _all.CollectionChanged += (_, _) => { if (!_batchingTodos && !_suppressSave) UpdateStats(); };
         _undoTimer.Tick += (_, _) => CommitPendingUndo();
         Services.Theme.Changed += OnTodoThemeChanged;
     }
@@ -93,6 +95,7 @@ public partial class MainWindow
     void OnTodoThemeChanged(string _)
     {
         ApplyWindowBackdrop();
+        _mdView?.ApplyReadingAppearance(_settings.Appearance);
         SyncAccentSwatchColors();
         UpdateDetailDrawerShadow();
         if (_ready && _calMode)
@@ -195,6 +198,13 @@ public partial class MainWindow
         NewMinCombo.SelectedIndex = 0;
         NewSubList.ItemsSource = _newSubs;
         NewDatePicker.DatePicked += NewDatePicker_DatePicked;
+        InputBox.TextChanged += (_, _) => UpdateEntryPreview();
+        NewHourCombo.SelectionChanged += (_, _) => UpdateEntryPreview();
+        NewMinCombo.SelectionChanged += (_, _) => UpdateEntryPreview();
+        NewRemindToggle.Checked += (_, _) => UpdateEntryPreview();
+        NewRemindToggle.Unchecked += (_, _) => UpdateEntryPreview();
+        EntryPreview.ManualReminderChanged += on => NewRemindToggle.IsChecked = on;
+        EntryPreview.Changed += () => { UpdateEntryPreview(); InputBox.Focus(); };
         UpdateNewRemindEnabled();
 
         DataObject.AddPastingHandler(NewDetailsBox, OnNotesPaste);
@@ -220,24 +230,37 @@ public partial class MainWindow
 
     void LoadTodosOnInit()
     {
-        foreach (var item in TodoStorage.Load())
+        _batchingTodos = true;
+        try
         {
-            var vm = new TodoViewModel(item);
-            Attach(vm);
-            _all.Add(vm);
+            foreach (var item in TodoStorage.Load())
+            {
+                var vm = new TodoViewModel(item);
+                Attach(vm);
+                _all.Add(vm);
+            }
+            TodoView.IsEnabled = !TodoStorage.LastLoadFailed;
+            MarkInitialOverdueReminders();
+            RestoreTodoViewState();
         }
-
-        MarkInitialOverdueReminders();
-        RestoreTodoViewState();
+        finally { _batchingTodos = false; }
 
         _ready = true;
-        if (_settings.TodoCalendarView)
+        if (_settings.TodoTimelineView)
+            SetTodoPresentation(calendar: false, timeline: true, save: false);
+        else if (_settings.TodoCalendarView)
+        {
             SetCalendarMode(true, save: false);
+            UpdateStats();
+        }
         else
             ApplyFilter();
         StartReminderTimer();
-        if (!TodoStorage.LastLoadFailed)
+        if (TodoStorage.CanCleanAttachments)
+        {
             Attachments.CleanupOrphans(_all.Select(v => v.Item));
+            _ = TodoTrash.Read(DateTime.UtcNow);
+        }
     }
 
     void RestoreTodoViewState()
@@ -388,7 +411,7 @@ public partial class MainWindow
         }
         if (mods == ModifierKeys.Control && e.Key == Key.F)
         {
-            if (_calMode) ToggleCalendar();
+            if (_calMode || _timelineMode) SetCalendarMode(false, true);
             SearchBox.Focus();
             SearchBox.SelectAll();
             e.Handled = true;
@@ -428,6 +451,8 @@ public partial class MainWindow
             e.Handled = true;
             return true;
         }
+
+        if (_timelineMode) return HandleTimelineKey(e);
 
         if (ReferenceEquals(Keyboard.FocusedElement, InputBox) &&
             e.Key == Key.Down && !_calMode && _view.Count > 0)
@@ -500,7 +525,8 @@ public partial class MainWindow
 
     void FocusTodoListOrInput()
     {
-        if (_view.Count > 0 && !_calMode)
+        if (_timelineMode) FocusTimelineTask(null);
+        else if (_view.Count > 0 && !_calMode)
             SelectAndFocusTodoIndex(ListItems.SelectedIndex >= 0 ? ListItems.SelectedIndex : 0);
         else
             InputBox.Focus();
@@ -552,6 +578,11 @@ public partial class MainWindow
 
     void FocusTaskItem(Guid todoId)
     {
+        if (_timelineMode)
+        {
+            FocusTimelineTask(todoId);
+            return;
+        }
         if (_calMode)
         {
             foreach (var cb in FindChildren<CheckBox>(CalTaskList))
@@ -714,6 +745,7 @@ public partial class MainWindow
             DateText.Text = DateTime.Now.ToString("dddd, MMM d", System.Globalization.CultureInfo.InvariantCulture);
         else
             DateText.Text = $"{DateTime.Now.Month}月{DateTime.Now.Day}日 · {DateTime.Now.ToString("dddd", new System.Globalization.CultureInfo("zh-CN"))}";
+        ApplyTimelineLanguage();
         NewDatePicker.RefreshLocale();
 
         foreach (var vm in _all)
@@ -778,6 +810,7 @@ public partial class MainWindow
         switch (e.PropertyName)
         {
             case nameof(TodoViewModel.IsDone):
+                RememberCompletion(vm);
                 if (vm.IsDone && vm.Recurrence != TodoRecurrence.None && !vm.Item.RecurrenceSpawned)
                     SpawnNextOccurrence(vm);
                 else if (!vm.IsDone && vm.Item.RecurrenceSpawned)
@@ -796,6 +829,7 @@ public partial class MainWindow
             case nameof(TodoViewModel.DueAt):
             case nameof(TodoViewModel.Remind):
             case nameof(TodoViewModel.RemindAdvanceMinutes):
+                if (ReferenceEquals(vm, _detailVm)) UpdateDetailRemindEnabled(vm.DueAt != null);
                 _notified.Remove(vm.Id);
                 if (_reminderShowing && _bannerVm != null && _bannerVm.Id == vm.Id &&
                     !TodoQuery.IsReminderDue(vm.Item, DateTime.Now))
@@ -812,16 +846,20 @@ public partial class MainWindow
                 break;
             case nameof(TodoViewModel.Text):
             case nameof(TodoViewModel.Details):
+                RequestTimelineRefresh();
                 ScheduleTodoSave(refreshCalendar: e.PropertyName == nameof(TodoViewModel.Text));
                 if (!string.IsNullOrEmpty(_searchQuery))
                     ApplyFilter();
+                else if (e.PropertyName == nameof(TodoViewModel.Text)) RenderFocus();
                 break;
             case nameof(TodoViewModel.Priority):
                 ScheduleTodoSave();
                 if (_sortMode is TodoSortMode.Priority or TodoSortMode.DueAt || !string.IsNullOrEmpty(_searchQuery))
                     ApplyFilter();
+                else RefreshFocus();
                 break;
             case nameof(TodoViewModel.Recurrence):
+                RequestTimelineRefresh();
                 ScheduleTodoSave();
                 break;
         }
@@ -832,15 +870,22 @@ public partial class MainWindow
         ScheduleTodoSave();
         if (!string.IsNullOrEmpty(_searchQuery))
             ApplyFilter();
+        else RefreshFocus();
         RescheduleReminderTimer();
     }
 
     void SpawnNextOccurrence(TodoViewModel completedVm)
     {
+        if (_pendingUndo?.Any(entry => entry.SourceId == completedVm.Id) == true)
+        {
+            UndoPendingDelete();
+            return;
+        }
         completedVm.Item.RecurrenceSpawned = true;
         var nextItem = TodoQuery.CreateNextOccurrence(completedVm.Item, DateTime.Today);
         completedVm.Item.SpawnedNextId = nextItem.Id;
         CopyTodoAttachments(completedVm.Item, nextItem);
+        completedVm.Item.NextOccurrenceBaseline = OccurrenceSignature(nextItem);
 
         var nextVm = new TodoViewModel(nextItem, completedVm.Parent, completedVm.Level);
         Attach(nextVm);
@@ -870,23 +915,39 @@ public partial class MainWindow
         {
             completedVm.Item.RecurrenceSpawned = false;
             completedVm.Item.SpawnedNextId = null;
+            completedVm.Item.NextOccurrenceBaseline = null;
             return;
         }
 
-        completedVm.Item.RecurrenceSpawned = false;
-        completedVm.Item.SpawnedNextId = null;
-        if (spawned == null) return;
+        if (spawned == null)
+        {
+            completedVm.Item.RecurrenceSpawned = false;
+            completedVm.Item.SpawnedNextId = null;
+            completedVm.Item.NextOccurrenceBaseline = null;
+            return;
+        }
 
         foreach (var node in spawned.Flatten())
             _previewLoader.InvalidateTodo(node.Id);
 
         // 若下一期已被用户编辑过（标题/详情/子任务/附件新增或修改），走 5s 可撤销删除而不直接物理销毁
-        if (WasSpawnedOccurrenceEdited(completedVm.Item, spawned.Item))
+        if (spawned.Parent != completedVm.Parent ||
+            completedVm.Item.NextOccurrenceBaseline is not { } baseline ||
+            OccurrenceSignature(spawned.Item) != baseline ||
+            WasSpawnedOccurrenceEdited(completedVm.Item, spawned.Item))
         {
             DeleteWithUndo([spawned]);
+            if (IsPendingUndo(spawned.Id))
+            {
+                completedVm.Item.RecurrenceSpawned = false;
+                completedVm.Item.SpawnedNextId = null;
+            }
             return;
         }
 
+        completedVm.Item.RecurrenceSpawned = false;
+        completedVm.Item.SpawnedNextId = null;
+        completedVm.Item.NextOccurrenceBaseline = null;
         if (_detailVm != null && spawned.Flatten().Any(d => ReferenceEquals(d, _detailVm)))
             CloseDetail();
 
@@ -897,7 +958,7 @@ public partial class MainWindow
             {
                 Detach(node);
                 _notified.Remove(node.Id);
-                Attachments.DeleteAll(node.Id);
+                // A successful subsequent load reclaims unreferenced copies.
             }
 
             var list = spawned.Parent != null ? spawned.Parent.Children : _all;
@@ -912,6 +973,10 @@ public partial class MainWindow
         RescheduleReminderTimer();
         ForgetReminders(new[] { spawned });
     }
+
+    static string OccurrenceSignature(TodoItem item) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(item, TodoJsonContext.Default.TodoItem)));
 
     static bool WasSpawnedOccurrenceEdited(TodoItem source, TodoItem spawned)
     {
@@ -998,6 +1063,21 @@ public partial class MainWindow
 
     // ---------- 添加（一步创建 + 自然语言快输解析） ----------
 
+    DateTime? ManualEntryDate()
+    {
+        if (NewDatePicker.SelectedDate is not DateTime date) return null;
+        int hours = NewHourCombo.SelectedIndex >= 0 ? NewHourCombo.SelectedIndex : 9;
+        int minutes = NewMinCombo.SelectedIndex >= 0 ? NewMinCombo.SelectedIndex * 5 : 0;
+        return DateTime.SpecifyKind(date.Date.AddHours(hours).AddMinutes(minutes), DateTimeKind.Unspecified);
+    }
+
+    void UpdateEntryPreview()
+    {
+        if (EntryPreview == null || NewDatePicker == null) return;
+        EntryPreview.Refresh(InputBox.Text, _timelineMode ? _timelineDate : DateTime.Today,
+            ManualEntryDate(), NewRemindToggle.IsChecked == true);
+    }
+
     void AddTodo()
     {
         var rawText = InputBox.Text.Trim();
@@ -1006,7 +1086,10 @@ public partial class MainWindow
         foreach (var tb in FindChildren<TextBox>(NewSubList))
             tb.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
 
-        var parsed = TodoQuickParse.Parse(rawText, DateTime.Now);
+        var now = DateTime.Now;
+        var manual = ManualEntryDate();
+        var parsed = EntryPlan.Parse(rawText, now, _timelineMode ? _timelineDate : now.Date,
+            manual.HasValue ? EntryChoice.Auto : EntryPreview.Choice);
         var finalTitle = parsed.Title.Length > 0 ? parsed.Title : rawText;
         int finalPriority = _newPriority != 0 ? _newPriority : (parsed.Priority ?? 0);
         var finalRecurrence = _newRecurrence != TodoRecurrence.None ? _newRecurrence : (parsed.Recurrence ?? TodoRecurrence.None);
@@ -1020,11 +1103,9 @@ public partial class MainWindow
             Recurrence = finalRecurrence,
         };
 
-        if (NewDatePicker.SelectedDate is DateTime dd)
+        if (manual.HasValue)
         {
-            int h = NewHourCombo.SelectedIndex >= 0 ? NewHourCombo.SelectedIndex : 9;
-            int m = NewMinCombo.SelectedIndex >= 0 ? NewMinCombo.SelectedIndex * 5 : 0;
-            item.DueAt = DateTime.SpecifyKind(dd.Date.AddHours(h).AddMinutes(m), DateTimeKind.Unspecified);
+            item.DueAt = manual;
             item.Remind = NewRemindToggle.IsChecked == true;
         }
         else if (parsed.DueAt is DateTime parsedDue)
@@ -1035,7 +1116,11 @@ public partial class MainWindow
 
         TodoQuery.SyncMonthlyAnchorDay(item, forceFromDue: true);
         foreach (var s in _newSubs)
-            item.Children.Add(new TodoItem { Text = s.Text.Trim(), IsDone = s.IsDone });
+            item.Children.Add(new TodoItem
+            {
+                Text = s.Text.Trim(), IsDone = s.IsDone,
+                CompletedAt = s.IsDone ? s.CompletedAt ?? DateTime.Now : null
+            });
 
         var vm = new TodoViewModel(item);
         Attach(vm);
@@ -1070,6 +1155,11 @@ public partial class MainWindow
 
     void RevealNewlyCreated(TodoViewModel vm)
     {
+        if (_timelineMode)
+        {
+            RevealTimelineTask(vm);
+            return;
+        }
         if (_calMode || _view.Contains(vm)) return;
 
         if (SearchBox.Text.Length > 0) SearchBox.Clear();
@@ -1147,6 +1237,7 @@ public partial class MainWindow
         NewRemindToggle.IsEnabled = hasDue;
         NewRemindToggle.Opacity = hasDue ? 1.0 : 0.45;
         if (!hasDue) NewRemindToggle.IsChecked = false;
+        UpdateEntryPreview();
     }
 
     void NewRecurrenceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1546,6 +1637,12 @@ public partial class MainWindow
         var miToggle = new MenuItem { Header = Loc.Get(vm.IsDone ? "Todo.CtxMarkActive" : "Todo.CtxMarkDone") };
         miToggle.Click += (_, _) => vm.IsDone = !vm.IsDone;
         menu.Items.Add(miToggle);
+        if (!vm.IsDone)
+        {
+            var focus = new MenuItem { Header = Loc.F("Focus.For", _settings.FocusMinutes), IsEnabled = !_focusClock.Active };
+            focus.Click += (_, _) => StartFocus(vm);
+            menu.Items.Add(focus);
+        }
 
         var miAddSub = new MenuItem
         {
@@ -1678,11 +1775,10 @@ public partial class MainWindow
         MoveSearchBox.Clear();
         RebuildMoveTargets("");
         MoveOverlay.Visibility = Visibility.Visible;
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160));
-        var scale = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
+        MoveMask.Opacity = MoveCard.Opacity = 1;
+        MoveScale.ScaleX = MoveScale.ScaleY = 1;
+        var fade = Motion.Enabled ? Motion.Transition(0, 1,160) : null;
+        var scale = Motion.Enabled ? Motion.Transition(.96, 1,180) : null;
         MoveMask.BeginAnimation(UIElement.OpacityProperty, fade);
         MoveCard.BeginAnimation(UIElement.OpacityProperty, fade);
         MoveScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
@@ -1846,7 +1942,7 @@ public partial class MainWindow
     void UpdateToggleAllBtn()
     {
         var anySubs = _all.SelectMany(v => v.Flatten()).Any(v => v.HasSubs);
-        ToggleAllBtn.Visibility = anySubs ? Visibility.Visible : Visibility.Collapsed;
+        ToggleAllBtn.Visibility = anySubs && !_timelineMode ? Visibility.Visible : Visibility.Collapsed;
         ToggleAllBtn.Content = Loc.Get(AllExpanded() ? "CollapseAll" : "ExpandAll");
     }
 
@@ -1889,13 +1985,9 @@ public partial class MainWindow
         {
             var markdown = TodoQuery.BuildReviewMarkdown(_all.Select(v => v.Item), DateTime.Now, weekly);
             var view = EnsureMdView();
-            if (view.IsDirty && !await view.ConfirmDiscardAsync())
-                return false;
-
+            if (!await view.OpenGeneratedAsync(markdown)) return false;
             CloseOverlaysBeforeToolSwitch();
-            MdDraftStore.Save(null, MdFileIo.Utf8NoBom, markdown);
             SwitchTool(ToolTab.Md);
-            await view.RecoverPendingDraftAsync(promptConfirm: false);
             view.FocusEditor();
             return true;
         }
@@ -1911,7 +2003,7 @@ public partial class MainWindow
         try
         {
             var markdown = TodoQuery.BuildReviewMarkdown(_all.Select(v => v.Item), DateTime.Now, weekly);
-            System.Windows.Clipboard.SetText(markdown);
+            AppClipboard.SetText(markdown);
             ShowTrayInfo(Loc.Get("Todo.ReviewBtn"), Loc.Get("Todo.ReviewCopied"));
         }
         catch (Exception ex)
@@ -1930,7 +2022,10 @@ public partial class MainWindow
 
     void ClearDoneBtn_Click(object sender, RoutedEventArgs e)
     {
-        var doneRoots = _all.Where(v => v.IsDone).ToList();
+        var doneRoots = _all.Where(v => v.IsDone && v.Flatten().All(t => t.IsDone)).ToList();
+        var skipped = _all.Count(v => v.IsDone) - doneRoots.Count;
+        if (skipped > 0)
+            ShowTrayInfo(Loc.Get("ClearDone"), Loc.F("Todo.MixedSkipped", skipped));
         if (doneRoots.Count == 0) return;
         DeleteWithUndo(doneRoots);
     }
@@ -1938,19 +2033,39 @@ public partial class MainWindow
     internal void DeleteWithUndo(IReadOnlyList<TodoViewModel> targets)
     {
         if (targets.Count == 0) return;
+        if (TodoStorage.LastLoadFailed || _saveSuppressedByRestore) return;
         if (_pendingUndo != null) CommitPendingUndo();
+        if (_pendingUndo != null) return;
 
         bool restoreListFocus = IsFocusOnTodoList(Keyboard.FocusedElement as DependencyObject);
         int preferredViewIdx = ListItems.SelectedIndex;
 
         var entries = new List<DeletedEntry>(targets.Count);
-        foreach (var vm in targets)
+        var links = new Dictionary<Guid, Guid>();
+        foreach (var node in _all.SelectMany(root => root.Flatten()))
+            if (node.Item.SpawnedNextId is Guid child) links[child] = node.Id;
+        if (_detailVm != null) CommitDetailEdits();
+        try
         {
-            var list = vm.Parent != null ? vm.Parent.Children : _all;
-            int idx = list.IndexOf(vm);
-            if (idx < 0) continue;
-            var ids = vm.Flatten().Select(d => d.Id).ToList();
-            entries.Add(new DeletedEntry(vm, vm.Parent, idx, ids));
+            foreach (var vm in targets)
+            {
+                var list = vm.Parent?.Children ?? _all;
+                int idx = list.IndexOf(vm);
+                if (idx < 0) continue;
+                var ids = vm.Flatten().Select(d => d.Id).ToList();
+                Guid? owner = links.TryGetValue(vm.Id, out var id) ? id : null;
+                var copy = _settings.TrashRetentionDays > 0
+                    ? TodoTrash.Stage(vm.Item, vm.Parent?.Id, idx, owner, DateTime.UtcNow, _settings.TrashRetentionDays)
+                    : null;
+                entries.Add(new DeletedEntry(vm, vm.Parent, idx, ids, copy, owner));
+            }
+        }
+        catch (Exception ex)
+        {
+            foreach (var entry in entries) if (entry.Recovery != null) TodoTrash.Remove(entry.Recovery.Key);
+            AppLog.Error("TodoTrash.Stage", ex);
+            _ = Views.ThemeDialog.AlertAsync(Loc.Get("Delete"), Loc.Get("Todo.TrashFailed"));
+            return;
         }
         if (entries.Count == 0) return;
 
@@ -1959,11 +2074,8 @@ public partial class MainWindow
         {
             if (_detailVm != null && entry.Vm.Flatten().Any(d => ReferenceEquals(d, _detailVm)))
                 CloseDetail();
-            foreach (var d in entry.Vm.Flatten())
-            {
-                Detach(d);
-                _notified.Remove(d.Id);
-            }
+            Detach(entry.Vm);
+            foreach (var id in entry.TreeIds) _notified.Remove(id);
             if (entry.Parent != null)
                 entry.Parent.Children.Remove(entry.Vm);
             else
@@ -1976,7 +2088,7 @@ public partial class MainWindow
         ApplyFilter();
         ScheduleTodoSave();
         RescheduleReminderTimer();
-        if (restoreListFocus && !_calMode)
+        if (restoreListFocus && !_calMode && !_timelineMode)
         {
             if (_view.Count > 0)
                 SelectAndFocusTodoIndex(Math.Clamp(preferredViewIdx, 0, _view.Count - 1));
@@ -2008,6 +2120,8 @@ public partial class MainWindow
         {
             var liveParent = entry.Parent != null ? FindLiveAncestor(entry.Parent) : null;
             if (FindVmById(entry.Vm.Id) != null) continue;
+            while (liveParent != null && !CanMoveSubtreeTo(entry.Vm, liveParent))
+                liveParent = liveParent.Parent;
             var vm = entry.Vm;
             if (!ReferenceEquals(liveParent, entry.Parent))
             {
@@ -2024,6 +2138,7 @@ public partial class MainWindow
                 int idx = Math.Clamp(entry.Index, 0, _all.Count);
                 _all.Insert(idx, vm);
             }
+            RelinkRestoredTask(entry.SourceId, vm);
         }
         _suppressSave = false;
 
@@ -2033,6 +2148,9 @@ public partial class MainWindow
         ApplyFilter();
         ScheduleTodoSave();
         RescheduleReminderTimer();
+        if (entries.Any(e => e.Recovery != null) && TodoStorage.TryFlush().Success)
+            foreach (var e in entries)
+                if (e.Recovery != null) TodoTrash.Remove(e.Recovery.Key);
     }
 
     TodoViewModel? FindLiveAncestor(TodoViewModel recordedParent)
@@ -2050,6 +2168,12 @@ public partial class MainWindow
         _undoTimer.Stop();
         if (UndoToast != null) UndoToast.Visibility = Visibility.Collapsed;
         if (_pendingUndo is not { } entries) return;
+        if (!TodoStorage.TryFlush().Success)
+        {
+            if (UndoToast != null) UndoToast.Visibility = Visibility.Visible;
+            PresentStorageSaveFailure();
+            return;
+        }
         _pendingUndo = null;
 
         var committedIds = new HashSet<Guid>();
@@ -2079,6 +2203,7 @@ public partial class MainWindow
             {
                 node.Item.RecurrenceSpawned = false;
                 node.Item.SpawnedNextId = null;
+                node.Item.NextOccurrenceBaseline = null;
                 changed = true;
             }
         }
@@ -2169,6 +2294,7 @@ public partial class MainWindow
     void ApplyFilter()
     {
         var options = new TodoQueryOptions(_filter, _quickFilter, _searchQuery, _sortMode);
+        RefreshSmartBar(options);
         var desired = TodoQuery.Apply(_all, static vm => vm.Item, options, DateTime.Now);
         ReconcileView(desired);
         UpdateStats();
@@ -2184,6 +2310,7 @@ public partial class MainWindow
         if (_view.Count == desired.Count && _view.SequenceEqual(desired))
             return;
 
+        var animate = Motion.CaptureRows(ListItems);
         var selected = ListItems.SelectedItem as TodoViewModel;
         var keepSet = desired.ToHashSet();
 
@@ -2216,12 +2343,14 @@ public partial class MainWindow
 
         if (selected != null && keepSet.Contains(selected) && !ReferenceEquals(ListItems.SelectedItem, selected))
             ListItems.SelectedItem = selected;
+        animate?.Invoke();
     }
 
     // ---------- 状态刷新 ----------
 
     void UpdateStats()
     {
+        if (_batchingTodos || _suppressSave) return;
         var counts = TodoQuery.CountStats(_all, static vm => vm.Item, _quickFilter, _searchQuery, DateTime.Now);
 
         FilterAll.Content = $"{Loc.Get("FilterAll")} {counts.All}";
@@ -2229,11 +2358,13 @@ public partial class MainWindow
         FilterDone.Content = $"{Loc.Get("FilterDone")} {counts.Done}";
 
         DoneText.Text = Loc.F("DoneFmt", counts.RootDone, counts.RootTotal);
+        AllProgressHint.ToolTip = Loc.F("Timeline.Roots", counts.RootDone, counts.RootTotal);
         DoneBar.Value = counts.RootTotal == 0 ? 0 : counts.RootDone * 100.0 / counts.RootTotal;
         ClearDoneBtn.Visibility = counts.RootDone > 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyState.Visibility = !_calMode && _view.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyState.Visibility = !_calMode && !_timelineMode && _view.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateToggleAllBtn();
         NotifyShellPendingCount(counts.RootTotal - counts.RootDone);
+        RefreshFocus();
         if (ListToolbar?.ActualWidth > 0)
             UpdateTodoToolbarResponsiveLayout();
     }

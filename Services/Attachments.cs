@@ -84,7 +84,8 @@ public static class Attachments
         try
         {
             var dir = Path.Combine(Root, todoId.ToString("N"));
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            if (Directory.Exists(dir) && !FsWalk.IsExistingLink(Root) && !FsWalk.IsLink(dir))
+                Directory.Delete(dir, true);
         }
         catch (Exception ex)
         {
@@ -106,9 +107,9 @@ public static class Attachments
     {
         try
         {
-            if (TodoStorage.LastLoadFailed) return;
+            if (TodoStorage.LastLoadFailed || !TodoStorage.CanCleanAttachments) return;
             if (roots == null) return;
-            if (!Directory.Exists(Root)) return;
+            if (!Directory.Exists(Root) || FsWalk.IsExistingLink(Root)) return;
 
             static IEnumerable<Models.TodoItem> Walk(IEnumerable<Models.TodoItem> items)
             {
@@ -130,6 +131,7 @@ public static class Attachments
 
             foreach (var d in Directory.GetDirectories(Root))
             {
+                if (!Guid.TryParseExact(Path.GetFileName(d), "N", out _) || FsWalk.IsLink(d)) continue;
                 if (keep.Contains(Path.GetFileName(d))) continue;
                 if (emptyList && Directory.GetLastWriteTimeUtc(d) >= cutoffUtc) continue;
                 Directory.Delete(d, true);

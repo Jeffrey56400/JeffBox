@@ -312,6 +312,8 @@ public class Fix1130ReviewRemindersTests
         AddTask(win, all, alpha);
         AddTask(win, all, beta);
         win.WindowState = WindowState.Minimized;
+        // These cases inject CheckReminders explicitly after positioning the balloon.
+        GetField<DispatcherTimer>(win, "_reminderTimer").Stop();
         WpfStaHost.Pump();
         return (alpha, beta, GetField<Queue<TodoViewModel>>(win, "_pendingReminders"));
     }

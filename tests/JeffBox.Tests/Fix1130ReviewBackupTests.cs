@@ -474,6 +474,7 @@ public class Fix1130ReviewBackupTests
         using var sb = new SandboxScope();
         var cloud = sb.PathInData("cloud");
         Directory.CreateDirectory(cloud);
+        TodoStorage.Save([]); // Include a valid task index for restore validation.
         File.WriteAllText(sb.PathInData("plain.txt"), "plain");
         File.WriteAllText(Path.Combine(cloud, "a.txt"), "cloud file");
         var pic = Path.Combine(cloud, "pic.png");

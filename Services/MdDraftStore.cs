@@ -5,9 +5,12 @@ using System.Text.Json.Serialization;
 
 namespace TodoApp.Services;
 
+internal sealed class MdConflictException : IOException { }
+
 public sealed class MdDraftData
 {
     public string? FilePath { get; set; }
+    public string? BaseDigest { get; set; }
     public string EncodingWebName { get; set; } = "utf-8";
     public bool HasBom { get; set; }
     public long SavedAtUtcTicks { get; set; }
@@ -26,7 +29,7 @@ internal partial class MdDraftJsonContext : JsonSerializerContext
 /// 过期（超过 30 天）草稿及孤儿 assets 在每次读取草稿（TryLoad）时自动清理，
 /// draft.json 损坏时按 .corrupt 策略备份后清理。
 /// </summary>
-public static class MdDraftStore
+public static partial class MdDraftStore
 {
     public const int MaxDraftAgeDays = 30;
     public static readonly TimeSpan MaxDraftAge = TimeSpan.FromDays(MaxDraftAgeDays);
@@ -51,7 +54,10 @@ public static class MdDraftStore
         return DraftLinkExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
     }
 
-    public static void Save(string? filePath, Encoding encoding, string content)
+    public static void Save(string? filePath, Encoding encoding, string content) =>
+        TrySave(filePath, encoding, content);
+
+    internal static SaveResult TrySave(string? filePath, Encoding encoding, string content, string? baseDigest = null)
     {
         try
         {
@@ -59,6 +65,7 @@ public static class MdDraftStore
             var data = new MdDraftData
             {
                 FilePath = filePath,
+                BaseDigest = baseDigest,
                 EncodingWebName = encoding.WebName,
                 HasBom = MdFileIo.HasUtf8Bom(encoding),
                 SavedAtUtcTicks = DateTime.UtcNow.Ticks,
@@ -66,11 +73,12 @@ public static class MdDraftStore
             };
             var json = JsonSerializer.Serialize(data, MdDraftJsonContext.Default.MdDraftData);
             AtomicFile.WriteAllText(DraftFilePath, json, MdFileIo.Utf8NoBom);
-            PruneUnreferencedDraftAssets(content);
+            return new(SaveOutcome.Saved, DataChanges.Record(AppPaths.DataDir));
         }
         catch (Exception ex)
         {
             AppLog.Error("MdDraftSave", ex);
+            return SaveResult.Failed;
         }
     }
 
@@ -212,7 +220,7 @@ public static class MdDraftStore
         int removed = 0;
         try
         {
-            foreach (var f in Directory.EnumerateFiles(DraftAssetsDir, "*", SearchOption.AllDirectories))
+            foreach (var f in FsWalk.EnumerateFiles(DraftAssetsDir))
             {
                 try
                 {
@@ -236,12 +244,13 @@ public static class MdDraftStore
         return removed;
     }
 
+    // Only explicit maintenance may prune images. Autosave must preserve the undo history.
     public static void PruneUnreferencedDraftAssets(string? content)
     {
         if (!Directory.Exists(DraftAssetsDir)) return;
         try
         {
-            foreach (var f in Directory.EnumerateFiles(DraftAssetsDir, "*", SearchOption.AllDirectories))
+            foreach (var f in FsWalk.EnumerateFiles(DraftAssetsDir))
             {
                 try
                 {

@@ -224,8 +224,8 @@ public class FluentLauncherTests
                 Assert.Equal(1, Grid.GetRow(cmdBar));
                 Assert.Equal(new CornerRadius(8), searchBorder.CornerRadius);
                 Assert.Equal(new Thickness(1), searchBorder.BorderThickness);
-                Assert.Equal(new CornerRadius(8), cmdBar.CornerRadius);
-                Assert.Equal(new Thickness(1), cmdBar.BorderThickness);
+                Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(cmdBar.Background).Color);
+                Assert.Equal(new Thickness(0), cmdBar.BorderThickness);
 
                 // Unfocused SearchFocusBar is Transparent; focusing SearchBox lights up 2px Accent bar & Accent search glyph
                 Assert.True(addBtn.Focus());
@@ -396,11 +396,13 @@ public class FluentLauncherTests
 
                 var vm0 = (LaunchToolView.TileVm)tiles.Items[0];
                 var vm1 = (LaunchToolView.TileVm)tiles.Items[1];
+                // Freeze asynchronous icon discovery before installing the test images.
+                view.Field<CancellationTokenSource?>("_renderCts")?.Cancel();
                 vm0.Icon = iconBmp;
                 vm1.Icon = null;
                 WpfStaHost.Pump();
 
-                // 1. Default mode is "grid": 106x100 Fluent card, 1px CardBorderBrush, CornerRadius 8, no DropShadowEffect
+                // Grid items share a responsive hit area without adding idle chrome.
                 Assert.Equal("grid", view.ViewMode);
                 Assert.False(view.IsListView);
                 Assert.Equal("Active", gridBtn.Tag);
@@ -409,10 +411,10 @@ public class FluentLauncherTests
                 var gridLbi0 = (ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(0);
                 gridLbi0.ApplyTemplate();
                 var gridCard0 = FindDescendantByName<Border>(gridLbi0, "Tile")!;
-                Assert.Equal(106.0, gridCard0.Width);
+                Assert.InRange(gridCard0.ActualWidth, 96, 150);
                 Assert.Equal(100.0, gridCard0.Height);
-                Assert.Equal(new CornerRadius(8), gridCard0.CornerRadius);
-                Assert.Equal(new Thickness(1), gridCard0.BorderThickness);
+                Assert.Equal(new Thickness(0), gridCard0.BorderThickness);
+                Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(gridCard0.Background).Color);
                 Assert.Null(gridCard0.Effect);
 
                 // Select 2nd item, then switch live to "list" mode via ViewListBtn
@@ -429,7 +431,7 @@ public class FluentLauncherTests
                 Assert.Equal("list", AppSettings.Current.LauncherViewMode);
                 Assert.Equal("list", AppSettings.Load().LauncherViewMode);
 
-                // 2. Verify Compact List row anatomy: 44px height, full-width horizontal row, 26x26 icon frame, title + target summary
+                // List rows share accessible names, source icons and the same shortcut order.
                 var listLbi0 = (ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(0);
                 var listLbi1 = (ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(1);
                 listLbi0.ApplyTemplate();
@@ -437,32 +439,30 @@ public class FluentLauncherTests
                 WpfStaHost.Pump();
 
                 var listRow0 = FindDescendantByName<Border>(listLbi0, "Tile")!;
-                var iconFrame0 = FindDescendantByName<Border>(listLbi0, "TileIconFrame")!;
-                var iconFrame1 = FindDescendantByName<Border>(listLbi1, "TileIconFrame")!;
+                var artwork = FindDescendantByName<LauncherIcon>(listLbi0, "TileIcon")!;
+                var placeholder = FindDescendantByName<TextBlock>(listLbi1, "TilePlaceholder")!;
                 var titleTb0 = FindDescendantByName<TextBlock>(listLbi0, "TileTitleText")!;
                 var targetTb0 = FindDescendantByName<TextBlock>(listLbi0, "TileTargetText")!;
 
                 Assert.Equal(44.0, listRow0.Height);
                 Assert.Equal(new CornerRadius(7), listRow0.CornerRadius);
-                Assert.Equal(new Thickness(1), listRow0.BorderThickness);
-                Assert.Equal(new Thickness(12, 6, 12, 6), listRow0.Padding);
-                Assert.Equal(new Thickness(0, 0, 0, 5), listLbi0.Margin);
+                Assert.Equal(new Thickness(0), listRow0.BorderThickness);
+                Assert.Equal(new Thickness(0, 0, 0, 2), listLbi0.Margin);
                 Assert.True(listRow0.ActualWidth > 450, $"Expected full-width list row, got {listRow0.ActualWidth}");
                 Assert.Null(listRow0.Effect);
 
-                Assert.Equal(26.0, iconFrame0.Width);
-                Assert.Equal(26.0, iconFrame0.Height);
+                Assert.Equal(24.0, artwork.Width);
+                Assert.Equal(24.0, artwork.Height);
                 Assert.Equal("VS Code", titleTb0.Text);
                 Assert.Equal(@"C:\Tools\Code.exe --reuse-window", targetTb0.Text);
                 Assert.Equal(TextTrimming.CharacterEllipsis, targetTb0.TextTrimming);
 
-                // Dark theme icon backing works identically in Compact List mode
-                Assert.Equal(Colors.Transparent, ((SolidColorBrush)iconFrame0.Background).Color);
+                Assert.False(artwork.DarkSurface);
                 Theme.Apply(Theme.Dark);
                 WpfStaHost.Pump();
-                var darkBacking = ((SolidColorBrush)iconFrame0.Background).Color;
-                Assert.True(darkBacking.A == 255 && Theme.RelativeLuminance(darkBacking) > 0.7);
-                Assert.Equal(Colors.Transparent, ((SolidColorBrush)iconFrame1.Background).Color);
+                Assert.True(artwork.DarkSurface);
+                Assert.Same(iconBmp, artwork.Source);
+                Assert.Equal(Visibility.Visible, placeholder.Visibility);
                 Theme.Apply(Theme.Light);
                 WpfStaHost.Pump();
             }
@@ -537,6 +537,7 @@ public class FluentLauncherTests
 
                 void AssertVisibleBadgesMatchOrder(string modeName)
                 {
+                    RaiseKey(tiles, UIElement.PreviewKeyDownEvent, Key.LeftAlt);
                     view.UpdateLayout();
                     WpfStaHost.Pump();
                     for (int i = 0; i < tiles.Items.Count; i++)
@@ -544,16 +545,19 @@ public class FluentLauncherTests
                         var vm = (LaunchToolView.TileVm)tiles.Items[i];
                         var lbi = (ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(i);
                         lbi.ApplyTemplate();
-                        var badge = FindDescendantByName<Border>(lbi, "HotkeyBadge")!;
-                        var badgeTb = FindDescendantByName<TextBlock>(lbi, "HotkeyBadgeText")!;
+                        var badge = FindDescendantByName<TextBlock>(lbi, "HotkeyBadge")!;
 
+                        Assert.Equal(vm.Name, System.Windows.Automation.AutomationProperties.GetName(lbi));
+                        Assert.Equal(vm.Name, FindDescendantByName<TextBlock>(lbi, "TileTitleText")!.Text);
+                        Assert.Equal(vm.ShortcutBadge, System.Windows.Automation.AutomationProperties.GetAcceleratorKey(lbi));
                         if (i < 9)
                         {
                             Assert.True(vm.HasShortcutBadge, $"[{modeName}] index {i} should have badge");
                             Assert.Equal(i + 1, vm.ShortcutIndex);
                             Assert.Equal($"Alt+{i + 1}", vm.ShortcutBadge);
                             Assert.Equal(Visibility.Visible, badge.Visibility);
-                            Assert.Equal($"Alt+{i + 1}", badgeTb.Text);
+                            Assert.Equal(1, badge.Opacity);
+                            Assert.Equal($"Alt+{i + 1}", badge.Text);
                         }
                         else
                         {
@@ -562,6 +566,15 @@ public class FluentLauncherTests
                             Assert.Equal("", vm.ShortcutBadge);
                             Assert.Equal(Visibility.Collapsed, badge.Visibility);
                         }
+                    }
+                    RaiseKey(tiles, UIElement.PreviewKeyUpEvent, Key.LeftAlt);
+                    WpfStaHost.Pump();
+                    Assert.False(view.ShowKeyHints);
+                    for (int i = 0; i < Math.Min(9, tiles.Items.Count); i++)
+                    {
+                        var item = (ListBoxItem)tiles.ItemContainerGenerator.ContainerFromIndex(i);
+                        var hint = FindDescendantByName<TextBlock>(item, "HotkeyBadge")!;
+                        Assert.Equal(item.IsSelected || item.IsMouseOver ? 1d : 0d, hint.Opacity);
                     }
                 }
 

@@ -37,7 +37,7 @@ public partial class MainWindow : Window
     static string AppVersion =>
         typeof(MainWindow).Assembly.GetName().Version is { } v
             ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.3.0";
+            : "1.4.0";
 
     bool _mdCloseConfirmed;
 
@@ -50,6 +50,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _settings = AppSettings.Current;
+        Application.Current.Resources["DisableDecoration"] = _settings.LowPowerMode || SystemParameters.HighContrast;
         Loc.Init(_settings.Language);
         Theme.Apply(_settings.Theme, _settings.AccentColor);
 
@@ -58,6 +59,7 @@ public partial class MainWindow : Window
         SwitchLaunchCommand = new RelayCommand(() => SwitchTool(ToolTab.Launch));
 
         InitializeComponent();
+        ApplyTaskDensity();
         ApplyWindowBackdrop();
         UpdateSettingsResponsiveLayout();
         UpdateDetailDrawerLayout();
@@ -67,6 +69,7 @@ public partial class MainWindow : Window
             app.SessionEnding += App_SessionEnding;
 
         InitTodo();
+        InitFocus();
 
         if (App.PendingOpenFiles.Count > 0)
         {
@@ -155,7 +158,8 @@ public partial class MainWindow : Window
         };
         CaptureNormalPhysicalBounds();
 
-        SystemIntegration.HealOnStartup(_settings.AutoStart, _settings.MdAssociate);
+        SystemIntegration.HealOnStartup(_settings.AutoStart, _settings.MdAssociate,
+            registerOpenWith: _settings.RegisterOpenWith);
         InitTray();
         if (AppSettings.LastLoadFailed)
         {
@@ -165,7 +169,7 @@ public partial class MainWindow : Window
         if (TodoStorage.LastLoadFailed)
         {
             _trayTipShown = true;
-            ShowTrayWarning(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint"));
+            ShowTrayWarning(Loc.Get("DataCorruptTitle"), Loc.Get(TodoStorage.MissingIndex ? "Recovery.Missing" : "DataCorruptHint"));
         }
         InitHotkeyBoxes();
         ApplyAllHotkeys();
@@ -179,15 +183,15 @@ public partial class MainWindow : Window
             _ = Dispatcher.BeginInvoke(() => _ = RunStartupPromptsIfReadyAsync(), DispatcherPriority.Loaded);
 
         ScheduleStartupAutoBackup();
+        ConfigureUpdateChecks();
     }
 
-    static readonly TimeSpan StartupAutoBackupDelay = TimeSpan.FromSeconds(10);
+    DailyBackupScheduler? _dailyBackup;
 
     void ScheduleStartupAutoBackup()
     {
-        var expectedDataDir = AppPaths.DataDir;
-        var token = _lifecycleCts.Token;
-        _ = RunScheduledAutoBackupAsync(StartupAutoBackupDelay, expectedDataDir, token);
+        if (!App.SkipStartupForTests)
+            _dailyBackup ??= new DailyBackupScheduler();
     }
 
     internal async Task<bool> RunScheduledAutoBackupAsync(TimeSpan delay, string expectedDataDir, CancellationToken ct)
@@ -233,7 +237,7 @@ public partial class MainWindow : Window
                 await HandleSettingsCorruptionPromptAsync();
 
             if (TodoStorage.LastLoadFailed)
-                await Views.ThemeDialog.AlertAsync(Loc.Get("DataCorruptTitle"), Loc.Get("DataCorruptHint"));
+                await Views.ThemeDialog.AlertAsync(Loc.Get("DataCorruptTitle"), Loc.Get(TodoStorage.MissingIndex ? "Recovery.Missing" : "DataCorruptHint"));
 
             if (!_launchedWithExternalFiles && _mdView == null && _tab != ToolTab.Md && MdDraftStore.HasPendingDraft())
             {
@@ -292,6 +296,7 @@ public partial class MainWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
+        if (e.Cancel) return;
         _shutdown.ForceExit = _forceExit;
         _shutdown.MdCloseConfirmed = _mdCloseConfirmed;
 
@@ -344,7 +349,22 @@ public partial class MainWindow : Window
 
             case CloseAction.AllowClose:
                 if (!_suppressSaveOnClose)
+                {
                     SaveWindowBounds();
+                    if (!TrySaveSession(allowProtected: true))
+                    {
+                        e.Cancel = true;
+                        _forceExit = _mdCloseConfirmed = false;
+                        _shutdown.ResetAfterBackupFailure();
+                        PresentStorageSaveFailure();
+                        // A hidden owner cannot be shown until WPF returns from the cancelled Close.
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_shutdown.IsClosingCommitted || _lifecycleCts.IsCancellationRequested) return;
+                            _ = Views.ThemeDialog.AlertAsync(Loc.Get("Shell.SaveFailedTitle"), Loc.Get("Shell.SaveFailedMsg"));
+                        });
+                    }
+                }
                 return;
         }
     }
@@ -354,14 +374,17 @@ public partial class MainWindow : Window
         _shutdown.ForceExit = _forceExit;
         _shutdown.MdCloseConfirmed = _mdCloseConfirmed;
         bool hasDirtyMd = _mdView is { IsDirty: true };
-        if (hasDirtyMd)
-            _mdView!.FlushDraft();
         if (!_suppressSaveOnClose)
         {
             SaveWindowBounds();
+            if (!TrySaveSession(allowProtected: true))
+            {
+                e.Cancel = true;
+                ShowFromTray();
+                PresentStorageSaveFailure();
+                return;
+            }
             FlushTodoOnClose();
-            LauncherStorage.Flush();
-            SaveHwSettingsNow();
         }
         var action = _shutdown.BeginSessionEnding(hasDirtyMd);
         _forceExit = _shutdown.ForceExit;
@@ -396,6 +419,13 @@ public partial class MainWindow : Window
             LauncherStorage.SaveFailed -= OnStorageSaveFailed;
             Services.Theme.Changed -= OnTodoThemeChanged;
 
+            _updateTimer?.Stop();
+            ClearSearchCache();
+            if (_activePalette is { IsVisible: true } palette) palette.Close();
+            _capture?.EndSession();
+            DismissFocusBar();
+            _focusTick?.Stop();
+            _dailyBackup?.Dispose();
             try { _lifecycleCts.Cancel(); }
             catch (ObjectDisposedException) { }
             _lifecycleCts.Dispose();
@@ -487,6 +517,13 @@ public partial class MainWindow : Window
         if (SettingsOverlay.Visibility == Visibility.Visible)
         {
             HandleSettingsOverlayPreviewKeyDown(e);
+            return;
+        }
+
+        if (e.KeyboardDevice.Modifiers == ModifierKeys.Control && e.Key == Key.K)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) OpenPalette();
             return;
         }
 
@@ -801,7 +838,8 @@ public partial class MainWindow : Window
 
     internal BackdropTier ApplyWindowBackdrop()
     {
-        var tier = Win11Backdrop.Apply(this, _hwnd, Theme.IsDark);
+        if (ThemeFlipIcon != null) ThemeFlipIcon.Text = Theme.IsDark ? "\uE706" : "\uE708";
+        var tier = Win11Backdrop.Apply(this, _hwnd, Theme.IsDark, _settings.LowPowerMode);
         CurrentBackdropTier = tier;
 
         if (tier == BackdropTier.Win11Mica)
@@ -856,13 +894,7 @@ public partial class MainWindow : Window
             RootGrid.Margin = new Thickness(0);
             return;
         }
-        var dpi = dpiOverride ?? VisualTreeHelper.GetDpi(this);
-        uint dpiX = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchX));
-        uint dpiY = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchY));
-        int cxFrame = Native.GetSystemMetricsForDpiSafe(32, dpiX);   // SM_CXSIZEFRAME
-        int cyFrame = Native.GetSystemMetricsForDpiSafe(33, dpiY);   // SM_CYSIZEFRAME
-        int padded = Native.GetSystemMetricsForDpiSafe(92, dpiX);    // SM_CXPADDEDBORDER
-        RootGrid.Margin = WindowBounds.ComputeMaximizedMargin(cxFrame, cyFrame, padded, dpi.DpiScaleX, dpi.DpiScaleY);
+        RootGrid.Margin = Win11Backdrop.MaximizedMargin(dpiOverride ?? VisualTreeHelper.GetDpi(this));
     }
 
     // ---------- 工具切换 ----------

@@ -36,6 +36,8 @@ public partial class MainWindow
 
     void OnSystemResumeOrTimeChanged()
     {
+        ScheduleFocusClock();
+        _dailyBackup?.Resume();
         if (!_ready) return;
         CheckReminders();
     }
@@ -119,7 +121,7 @@ public partial class MainWindow
             for (int i = 0; i < list.Count; i++)
             {
                 var vm = list[i];
-                if (vm.Remind && vm.DueAt is DateTime d && d <= now)
+                if (vm.Remind && vm.DueAt is DateTime d && (vm.Item.SnoozedUntil ?? d) <= now)
                     _notified.Add(vm.Id);
                 if (vm.Children.Count > 0)
                     MarkList(vm.Children);
@@ -269,6 +271,7 @@ public partial class MainWindow
         if (!changed) return;
 
         UpdateHeaderDateText();
+        UpdateEntryPreview();
         ApplyFilter();
         if (_calMode)
             BuildCalendar();
@@ -307,6 +310,8 @@ public partial class MainWindow
         }
 
         Scan(_all);
+        if (_detailVm?.Item.SnoozedUntil != null)
+            UpdateDetailRemindEnabled(_detailVm.DueAt != null);
 
         // 到点/跨零点唤醒：与上次唤醒相比，若日期翻页或任一任务逾期状态翻转，
         // 则重算筛选视图、日历模式下重建日历，并刷新待办页顶部日期文案
@@ -431,13 +436,10 @@ public partial class MainWindow
         BannerMsg.Text = msg;
         BannerHost.Visibility = Visibility.Visible;
 
-        var slide = new DoubleAnimation(-70, 0, TimeSpan.FromMilliseconds(300))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300));
-        BannerShift.BeginAnimation(TranslateTransform.YProperty, slide);
-        BannerCard.BeginAnimation(UIElement.OpacityProperty, fade);
+        BannerShift.Y = 0;
+        BannerCard.Opacity = 1;
+        BannerShift.BeginAnimation(TranslateTransform.YProperty, Motion.Enabled ? Motion.Transition(-24, 0, 180) : null);
+        BannerCard.BeginAnimation(UIElement.OpacityProperty, Motion.Enabled ? Motion.Transition(0, 1) : null);
         _bannerTimer.Stop();
         if (!_bannerHovering)
             _bannerTimer.Start();
@@ -473,7 +475,12 @@ public partial class MainWindow
         }
 
         var gen = _bannerGen;
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220));
+        if (!Motion.Enabled)
+        {
+            BannerHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var fade = Motion.Transition(1, 0);
         fade.Completed += (_, _) =>
         {
             if (gen == _bannerGen)
@@ -536,11 +543,17 @@ public partial class MainWindow
             return;
         }
         var normalizedDue = TodoItem.NormalizeWallClock(newDue);
-        if (live.RemindAdvanceMinutes > 0 &&
-            TodoQuery.GetReminderTriggerAt(normalizedDue, live.RemindAdvanceMinutes) <= DateTime.Now)
+        if (live.Remind && live.DueAt != null)
         {
-            live.RemindAdvanceMinutes = 0;
+            live.Snooze(normalizedDue);
+            if (ReferenceEquals(_detailVm, live)) UpdateDetailRemindEnabled(true);
+            _notified.Remove(live.Id);
+            if (ReferenceEquals(live, _bannerVm) && _reminderShowing) HideBanner();
+            ScheduleTodoSave(refreshCalendar: false);
+            RescheduleReminderTimer();
+            return;
         }
+        // A task without a reminder retains the existing reschedule-only behavior.
         live.DueAt = normalizedDue;
         if (_detailVm != null && ReferenceEquals(_detailVm, live))
         {

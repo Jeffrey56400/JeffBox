@@ -23,10 +23,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 9
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Restore
         run: |
@@ -39,32 +39,35 @@ jobs:
           dotnet build tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --no-restore --disable-build-servers -nologo
 
       - name: Test
-        run: dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --no-build --disable-build-servers --blame-hang-timeout 25s -nologo
+        env:
+          JEFFBOX_TEST_REAL_CLIPBOARD: '1'
+        run: dotnet test tests/JeffBox.Tests/JeffBox.Tests.csproj -c Release --no-build --disable-build-servers --blame-hang-timeout 90s --blame-hang-dump-type none -nologo
 
       - name: "Publish release artifacts (PublishProfile: FrameworkDependent, SelfContained, SelfContainedFast)"
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP "jeffbox-release"
-          & ./scripts/publish.ps1 -OutputDir $outDir
           $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
           $isccExe = if ($null -ne $isccCmd) { $isccCmd.Source } else { $null }
           if (-not $isccExe -and ${env:ProgramFiles(x86)}) {
               $candidate = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
               if (Test-Path -LiteralPath $candidate) { $isccExe = $candidate }
           }
-          if ($isccExe) {
-              Get-ChildItem -Path $outDir -Filter "JeffBox-Setup-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-              & $isccExe "/DSourceDir=$outDir" "/DOutputDir=$outDir" installer/JeffBox.iss
-              if ($LASTEXITCODE -ne 0) {
-                  throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
-              }
-              $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
-              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-              foreach ($installer in (Get-ChildItem -Path $outDir -Filter "JeffBox-Setup-*.exe" | Sort-Object Name)) {
-                  $hash = (Get-FileHash -Path $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-                  [System.IO.File]::AppendAllText($sumsPath, "$hash  $($installer.Name)`n", $utf8NoBom)
-              }
+          if (-not $isccExe) {
+              $candidate = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
+              if (Test-Path -LiteralPath $candidate) { $isccExe = $candidate }
           }
+          if (-not $isccExe -and $env:GITHUB_REF_TYPE -eq 'tag') {
+              throw 'Inno Setup is required for a tagged release.'
+          }
+          if ($isccExe) {
+              & ./scripts/publish.ps1 -OutputDir $outDir -InstallerCompiler $isccExe
+          } else {
+              & ./scripts/publish.ps1 -OutputDir $outDir
+          }
+
+          $releaseTag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "" }
+          & ./scripts/New-UpdateFeed.ps1 -OutputDir $outDir -Tag $releaseTag
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -88,7 +91,7 @@ jobs:
           }
 
           $assets = New-Object System.Collections.Generic.List[string]
-          foreach ($name in @("JeffBox.exe", "JeffBox-SelfContained.exe", "JeffBox-SelfContainedFast.exe")) {
+          foreach ($name in @("JeffBox.exe", "JeffBox-SelfContained.exe", "JeffBox-SelfContainedFast.exe", "JeffBox-SelfContainedFast.zip")) {
               $p = Join-Path $outDir $name
               if (-not (Test-Path -LiteralPath $p)) {
                   throw "Required release asset missing: $p"
@@ -103,6 +106,7 @@ jobs:
               throw "Required checksum file missing: $sumsPath"
           }
           $assets.Add($sumsPath)
+          $assets.Add((Join-Path $outDir "latest.json"))
 
           $notesFile = "docs/release-notes-$tag.md"
           $hasNotesFile = Test-Path -LiteralPath $notesFile
@@ -142,3 +146,38 @@ jobs:
                   throw "gh release create failed with exit code $LASTEXITCODE"
               }
           }
+
+      - name: Publish stable update metadata
+        if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'Jeffrey56400/JeffBox'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE) { throw "Cannot confirm latest release" }
+          if ($latest -cne $tag) { Write-Host "Skip non-latest tag $tag"; exit 0 }
+          $feed = Join-Path $env:RUNNER_TEMP "jeffbox-release/latest.json"
+          $ref = git ls-remote --heads origin refs/heads/updates
+          if ($LASTEXITCODE) { throw "Cannot read update branch" }
+          $parentArgs = @()
+          if ($ref) {
+              git fetch --depth=1 origin refs/heads/updates
+              if ($LASTEXITCODE) { throw "Cannot fetch update branch" }
+              $previous = git show FETCH_HEAD:latest.json | ConvertFrom-Json
+              if ($LASTEXITCODE) { throw "Existing branch does not contain a JeffBox feed" }
+              if ([version]$previous.tag_name.Substring(1) -gt [version]$tag.Substring(1)) { exit 0 }
+              $parentArgs = @("-p", "FETCH_HEAD")
+          }
+          $env:GIT_INDEX_FILE = Join-Path $env:RUNNER_TEMP "jeffbox-update-index"
+          $blob = git hash-object -w --no-filters $feed
+          if ($LASTEXITCODE) { throw "Cannot store update metadata" }
+          git update-index --add --cacheinfo "100644,$blob,latest.json"
+          if ($LASTEXITCODE) { throw "Cannot stage update metadata" }
+          $tree = git write-tree
+          if ($LASTEXITCODE) { throw "Cannot build update tree" }
+          $commit = git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit-tree $tree @parentArgs -m "Publish JeffBox $tag update feed"
+          if ($LASTEXITCODE) { throw "Cannot commit update metadata" }
+          git push origin "$($commit):refs/heads/updates"
+          if ($LASTEXITCODE) { throw "Cannot publish update metadata" }

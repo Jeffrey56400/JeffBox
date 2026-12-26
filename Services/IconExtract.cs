@@ -48,6 +48,31 @@ public static class IconExtract
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern uint PrivateExtractIconsW(string path, int index, int width, int height,
+        out IntPtr icon, out uint resource, uint count, uint flags);
+
+    static BitmapSource? TryLargeArtwork(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\",StringComparison.Ordinal) ||
+            !(path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ico",StringComparison.OrdinalIgnoreCase)))
+            return null;
+        IntPtr handle = IntPtr.Zero;
+        try
+        {
+            if (PrivateExtractIconsW(path,0,64,64,out handle,out _,1,0) != 1 || handle == IntPtr.Zero) return null;
+            var source = Imaging.CreateBitmapSourceFromHIcon(handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+            source.Freeze();
+            return source;
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or NotSupportedException or
+            ArgumentException or InvalidOperationException or ExternalException)
+        {
+            return null;
+        }
+        finally { if (handle != IntPtr.Zero) DestroyIcon(handle); }
+    }
+
     // 并发安全有界 LRU 缓存（只存已 Freeze 的 BitmapSource）
     private static readonly object CacheLock = new();
     private static readonly Dictionary<string, LinkedListNode<(string Key, BitmapSource Icon)>> CacheMap = new(StringComparer.Ordinal);
@@ -161,7 +186,7 @@ public static class IconExtract
         }
     }
 
-    /// <summary>取 32x32 图标；folder=true 时 path 为目录。文件不存在时回退为按扩展名的通用图标。</summary>
+    /// <summary>Prefer larger artwork on local executables and icons. Shell handles folders and fallback artwork.</summary>
     public static BitmapSource? Get(string path, bool folder = false)
     {
         try
@@ -169,7 +194,7 @@ public static class IconExtract
             if (folder)
                 return ExtractShellIcon(path, FILE_ATTRIBUTE_DIRECTORY, SHGFI_USEFILEATTRIBUTES);
 
-            return ExtractShellIcon(path, 0u, 0u)
+            return TryLargeArtwork(path) ?? ExtractShellIcon(path, 0u, 0u)
                    ?? ExtractShellIcon(NormalizeExtensionToken(Path.GetExtension(path)), 0u, SHGFI_USEFILEATTRIBUTES);
         }
         catch (Exception ex)

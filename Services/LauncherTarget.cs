@@ -109,7 +109,7 @@ public static class LauncherTarget
         return true;
     }
 
-    static bool IsValidScheme(string s)
+    internal static bool IsValidScheme(ReadOnlySpan<char> s)
     {
         if (s.Length < 2 || !char.IsAsciiLetter(s[0])) return false;
         for (int i = 1; i < s.Length; i++)

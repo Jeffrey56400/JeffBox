@@ -22,12 +22,10 @@ public partial class MainWindow
     IntPtr _hwnd;
     HwndSource? _hookSource;
 
-    // ---------- 全局快捷键：主热键 + 三工具直达 + 硬件监控开关，共五槽位 ----------
+    internal enum HkSlot { Main = 0, Todo = 1, Md = 2, Launch = 3, HwMonitor = 4, Search = 5, Capture = 6 }
 
-    internal enum HkSlot { Main = 0, Todo = 1, Md = 2, Launch = 3, HwMonitor = 4 }
-
-    static readonly int[] HkIds = { 0x3230, 0x3231, 0x3232, 0x3233, 0x3234 };
-    readonly bool[] _slotOk = new bool[5];
+    static readonly int[] HkIds = { 0x3230, 0x3231, 0x3232, 0x3233, 0x3234, 0x3235, 0x3236 };
+    readonly bool[] _slotOk = new bool[HkIds.Length];
 
     internal string SlotText(HkSlot s) => s switch
     {
@@ -36,6 +34,8 @@ public partial class MainWindow
         HkSlot.Md => _settings.HotkeyMd,
         HkSlot.Launch => _settings.HotkeyLaunch,
         HkSlot.HwMonitor => _settings.HotkeyHwMonitor,
+        HkSlot.Search => _settings.HotkeySearch,
+        HkSlot.Capture => _settings.HotkeyCapture,
         _ => "",
     };
 
@@ -48,6 +48,8 @@ public partial class MainWindow
             case HkSlot.Md: _settings.HotkeyMd = v; break;
             case HkSlot.Launch: _settings.HotkeyLaunch = v; break;
             case HkSlot.HwMonitor: _settings.HotkeyHwMonitor = v; break;
+            case HkSlot.Search: _settings.HotkeySearch = v; break;
+            case HkSlot.Capture: _settings.HotkeyCapture = v; break;
         }
     }
 
@@ -57,6 +59,8 @@ public partial class MainWindow
         HkSlot.Todo => "HotkeyTodoLabel",
         HkSlot.Md => "HotkeyMdLabel",
         HkSlot.Launch => "HotkeyLaunchLabel",
+        HkSlot.Search => "Palette.Hotkey",
+        HkSlot.Capture => "Capture.Hotkey",
         _ => "HotkeyHwMonitorLabel",
     });
 
@@ -68,6 +72,8 @@ public partial class MainWindow
         HkSlot.Md => HkMd?.IsCapturing == true,
         HkSlot.Launch => HkLaunch?.IsCapturing == true,
         HkSlot.HwMonitor => HkHwMonitor?.IsCapturing == true,
+        HkSlot.Search => HkSearch?.IsCapturing == true,
+        HkSlot.Capture => HkCapture?.IsCapturing == true,
         _ => false,
     };
 
@@ -76,7 +82,24 @@ public partial class MainWindow
         if (msg == WM_HOTKEY)
         {
             var id = (int)wParam.ToInt64();
-            if (id == HkIds[(int)HkSlot.Main])
+            if (!IsEnabled)
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
+            if (id == HkIds[(int)HkSlot.Capture])
+            {
+                if (!IsSlotCapturing(HkSlot.Capture))
+                    Dispatcher.BeginInvoke(OpenCapture);
+                handled = true;
+            }
+            else if (id == HkIds[(int)HkSlot.Search])
+            {
+                if (!IsSlotCapturing(HkSlot.Search))
+                    Dispatcher.BeginInvoke(OpenGlobalPalette);
+                handled = true;
+            }
+            else if (id == HkIds[(int)HkSlot.Main])
             {
                 if (!IsSlotCapturing(HkSlot.Main)) ToggleWindow();
                 handled = true;
@@ -194,6 +217,12 @@ public partial class MainWindow
         HkTodo.Apply += t => TrySetSlot(HkSlot.Todo, t);
         HkMd.Apply += t => TrySetSlot(HkSlot.Md, t);
         HkLaunch.Apply += t => TrySetSlot(HkSlot.Launch, t);
+        HkSearch.Apply += t => TrySetSlot(HkSlot.Search, t);
+        HkSearch.Disable += () => TrySetSlot(HkSlot.Search, "");
+        HkSearch.ShouldSwallow = t => DupInOtherSlot(HkSlot.Search, t);
+        HkCapture.Apply += t => TrySetSlot(HkSlot.Capture, t);
+        HkCapture.Disable += () => TrySetSlot(HkSlot.Capture, "");
+        HkCapture.ShouldSwallow = t => DupInOtherSlot(HkSlot.Capture, t);
         HkHwMonitor.Apply += t => TrySetSlot(HkSlot.HwMonitor, t);
         HkMain.Disable += () => TrySetSlot(HkSlot.Main, "");
         HkTodo.Disable += () => TrySetSlot(HkSlot.Todo, "");
@@ -309,6 +338,10 @@ public partial class MainWindow
         HkTodo?.SetHotkey(SlotText(HkSlot.Todo), _slotOk[(int)HkSlot.Todo]);
         HkMd?.SetHotkey(SlotText(HkSlot.Md), _slotOk[(int)HkSlot.Md]);
         HkLaunch?.SetHotkey(SlotText(HkSlot.Launch), _slotOk[(int)HkSlot.Launch]);
+        HkSearch?.SetHotkey(SlotText(HkSlot.Search), _slotOk[(int)HkSlot.Search]);
+        HkCapture?.SetHotkey(SlotText(HkSlot.Capture), _slotOk[(int)HkSlot.Capture]);
+        CaptureBtn.ToolTip = Loc.Get("Capture.Title") +
+            (_slotOk[(int)HkSlot.Capture] ? "  " + _settings.HotkeyCapture : "");
         HkHwMonitor?.SetHotkey(SlotText(HkSlot.HwMonitor), _slotOk[(int)HkSlot.HwMonitor]);
     }
 

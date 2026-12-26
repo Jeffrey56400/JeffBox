@@ -16,6 +16,8 @@ using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
 using TextBox = System.Windows.Controls.TextBox;
 
+using Clipboard = JeffBox.Tests.TestClipboard;
+
 namespace JeffBox.Tests;
 
 /// <summary>

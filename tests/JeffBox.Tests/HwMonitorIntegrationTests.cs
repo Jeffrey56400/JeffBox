@@ -635,7 +635,14 @@ public class HwMonitorIntegrationTests
                 Assert.Null(win.HwMonitorWindow);
                 Assert.Null(win.HwMonitorService);
                 Assert.False(extSvc.IsRunning);
+                Assert.False(AppSettings.Current.HwMonitorEnabled);
                 Assert.True(win.PendingHwMonitorDisposeTask.Wait(TimeSpan.FromSeconds(5)));
+                win.ToggleHwMonitor();
+                var reopened = Assert.IsType<HardwareMonitorWindow>(win.HwMonitorWindow);
+                reopened.UpdateMetrics(null, null, null, null, null, null, diskUsage: 80, diskSource: "DriveSpace");
+                Assert.Equal("USED", ((TextBlock)reopened.FindName("HLblDisk")).Text);
+                reopened.UpdateMetrics(null, null, null, null, null, null, diskUsage: 2, diskSource: "PDH");
+                Assert.Equal("DISK", ((TextBlock)reopened.FindName("VLblDisk")).Text);
             }
             finally
             {

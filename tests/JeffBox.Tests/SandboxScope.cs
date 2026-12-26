@@ -13,6 +13,7 @@ internal static class TestModuleInit
     [ModuleInitializer]
     internal static void InitSandboxGuard()
     {
+        TestClipboard.Initialize();
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JEFFBOX_DATA")))
         {
             _guardDir = Path.Combine(Path.GetTempPath(), $"jb-test-guard-{Environment.ProcessId}");

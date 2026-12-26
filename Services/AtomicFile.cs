@@ -69,7 +69,11 @@ public static class AtomicFile
         return removed;
     }
 
-    public static void WriteAllText(string path, string contents, Encoding? encoding = null)
+    public static void WriteAllText(string path, string contents, Encoding? encoding = null) =>
+        WriteChecked(path, contents, encoding);
+
+    internal static void WriteChecked(string path, string contents, Encoding? encoding, Action<string>? beforeCommit = null,
+        bool createOnly = false)
     {
         var enc = encoding ?? Utf8NoBom;
         WriteTempAndCommit(path, fs =>
@@ -77,8 +81,11 @@ public static class AtomicFile
             using var sw = new StreamWriter(fs, enc, bufferSize: 4096, leaveOpen: true);
             sw.Write(contents);
             sw.Flush();
-        });
+        }, beforeCommit, createOnly);
     }
+
+    internal static void WriteStream(string path, Stream source) =>
+        WriteTempAndCommit(path, stream => source.CopyTo(stream));
 
     public static void WriteAllBytes(string path, byte[] data)
     {
@@ -114,7 +121,7 @@ public static class AtomicFile
         ex is not PathTooLongException &&
         ex is not DriveNotFoundException;
 
-    static void WriteTempAndCommit(string path, Action<FileStream> write)
+    static void WriteTempAndCommit(string path, Action<FileStream> write, Action<string>? beforeCommit = null, bool createOnly = false)
     {
         var fullPath = Path.GetFullPath(path);
         var dir = Path.GetDirectoryName(fullPath);
@@ -133,7 +140,12 @@ public static class AtomicFile
                 fs.Flush(true);
             }
 
-            CommitWithRetry(tmp, fullPath);
+            if (createOnly)
+            {
+                beforeCommit?.Invoke(tmp);
+                File.Move(tmp, fullPath, overwrite: false);
+            }
+            else CommitWithRetry(tmp, fullPath, beforeCommit);
         }
         catch
         {
@@ -149,11 +161,12 @@ public static class AtomicFile
         }
     }
 
-    static void CommitWithRetry(string tmp, string target)
+    static void CommitWithRetry(string tmp, string target, Action<string>? beforeCommit)
     {
         var skipReplace = false;
         for (var i = 0; ; i++)
         {
+            beforeCommit?.Invoke(tmp);
             var attemptedReplace = !skipReplace && File.Exists(target);
             try
             {
@@ -167,6 +180,7 @@ public static class AtomicFile
                     catch (FileNotFoundException)
                     {
                         // 目标在替换瞬间被外部并发删除：退回带覆盖的 Move
+                        beforeCommit?.Invoke(tmp);
                         File.Move(tmp, target, overwrite: true);
                     }
                 }

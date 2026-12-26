@@ -211,6 +211,15 @@ public partial class MainWindow
                 _trayHwMonitorItem.IsChecked = _settings.HwMonitorEnabled;
         };
         menu.Items.Add(open);
+        var search = new MenuItem { Header = Loc.Get("Palette.Title") };
+        search.Click += (_, _) => OpenGlobalPalette();
+        menu.Items.Add(search);
+        var capture = new MenuItem { Header = Loc.Get("Capture.Title") };
+        capture.Click += (_, _) => OpenCapture();
+        menu.Items.Add(capture);
+        var mini = new MenuItem { Header = Loc.Get("Focus.Mini") };
+        mini.Click += (_, _) => ShowFocusBar();
+        menu.Items.Add(mini);
         menu.Items.Add(new Separator());
         menu.Items.Add(tabTodo);
         menu.Items.Add(tabMd);
@@ -227,6 +236,7 @@ public partial class MainWindow
 
     public void ShowFromTray()
     {
+        DismissFocusBar();
         bool firstShow = !_shownOnce;
         _shownOnce = true;
         bool wasHiddenOrMinimized = !IsVisible || WindowState == WindowState.Minimized;

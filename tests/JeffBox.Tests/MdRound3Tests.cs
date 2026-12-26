@@ -257,7 +257,7 @@ public class MdRound3Tests
     }
 
     [Fact]
-    public void DraftStore_HasPendingDraft_PrunesUnusedAssets_AndCleansAfter30Days()
+    public void DraftStore_HasPendingDraft_KeepsUndoAssets_AndCleansAfter30Days()
     {
         using var sb = new SandboxScope();
         Assert.False(MdDraftStore.HasPendingDraft());
@@ -271,7 +271,7 @@ public class MdRound3Tests
         MdDraftStore.Save(null, MdFileIo.Utf8NoBom, "![keep](assets/img-used.png)\nDraft text");
         Assert.True(MdDraftStore.HasPendingDraft());
         Assert.True(File.Exists(usedAsset));
-        Assert.False(File.Exists(unusedAsset));
+        Assert.True(File.Exists(unusedAsset));
 
         // 29 days old -> still kept
         var draftFile = Path.Combine(MdDraftStore.DraftDir, "draft.json");

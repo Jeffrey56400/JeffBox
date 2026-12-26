@@ -1,6 +1,7 @@
 <UserControl x:Class="TodoApp.Views.DateField"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:svc="clr-namespace:TodoApp.Services"
              FontFamily="Segoe UI, Microsoft YaHei UI"
              SnapsToDevicePixels="True" UseLayoutRounding="True">
     <UserControl.Resources>
@@ -88,7 +89,7 @@
         <Popup x:Name="CalPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                Placement="Bottom" Margin="0,4,0,0"
                PreviewKeyDown="CalPopup_PreviewKeyDown">
-            <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorderBrush}"
+            <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,8,8"
                     SnapsToDevicePixels="True"
                     KeyboardNavigation.TabNavigation="Cycle">

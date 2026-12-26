@@ -17,46 +17,63 @@ public partial class MainWindow
     /// 刷回详情浮层未失焦编辑、笔记防抖草稿、待办与启动器挂起保存以及窗口位置/设置，
     /// 跳过交互式未保存弹窗（脏笔记已持久化至草稿库供下次启动恢复），关闭托盘与主窗并释放单实例互斥体退出进程。
     /// </summary>
-    public void HandleExternalQuitRequest(bool shutdownApplication = true)
+    public void HandleExternalQuitRequest(bool shutdownApplication = true) =>
+        TryHandleExternalQuitRequest(shutdownApplication);
+
+    void PrepareSavedExit()
     {
+        // Never start a second, unchecked save from Closing or Closed after the last verified flush.
+        _suppressSaveOnClose = _forceExit = _mdCloseConfirmed = true;
+        _mdView?.LeaveDraftOnDiskAtClose();
+        _shutdown.PrepareForBackupRestart();
+    }
+
+    void CancelSavedExit()
+    {
+        _suppressSaveOnClose = _forceExit = _mdCloseConfirmed = false;
+        _mdView?.ResetLeaveDraftOnDisk();
+        _shutdown.ResetAfterBackupFailure();
+    }
+
+    internal bool TryHandleExternalQuitRequest(bool shutdownApplication)
+    {
+        if (_shutdown.IsClosingCommitted || _shutdown.IsConfirming || _suppressSaveOnClose) return false;
         try
         {
-            while (Views.ThemeDialog.TryHandleEscape()) { }
-
-            if (!_suppressSaveOnClose)
+            if (IsVisible && WindowState != WindowState.Minimized) SaveWindowBounds();
+            if (!TrySaveSession(allowProtected: true))
             {
-                if (IsVisible && WindowState != WindowState.Minimized)
-                    SaveWindowBounds();
-                FlushTodoOnClose();
-                _mdView?.FlushDraft();
-                LauncherStorage.Flush();
-                SaveHwSettingsNow();
+                PresentStorageSaveFailure();
+                return false;
             }
+            CommitPendingUndo();
+            if (!TodoStorage.LastLoadFailed && !TodoStorage.TryFlush().Success) return false;
 
-            _forceExit = true;
-            _mdCloseConfirmed = true;
-            _shutdown.PrepareForBackupRestart();
-            ShutdownHwMonitor();
-
+            // Do not dismiss open dialogs until the recovery draft has reached disk.
+            while (Views.ThemeDialog.TryHandleEscape()) { }
+            PrepareSavedExit();
             if (IsLoaded || _hwnd != IntPtr.Zero)
+            {
                 Close();
+                if (!_lifecycleCts.IsCancellationRequested)
+                {
+                    CancelSavedExit();
+                    return false;
+                }
+            }
+            else ShutdownHwMonitor();
+            if (shutdownApplication && Application.Current is { } app)
+            {
+                if (ShutdownAppForTests is { } shutdownForTests) shutdownForTests();
+                else app.Shutdown(0);
+            }
+            return true;
         }
         catch (Exception ex)
         {
+            if (_suppressSaveOnClose && !_lifecycleCts.IsCancellationRequested) CancelSavedExit();
             AppLog.Error("MainWindow.QuitRequested", ex);
-        }
-        finally
-        {
-            try { ShutdownHwMonitor(); } catch { }
-            if (shutdownApplication && System.Windows.Application.Current is { } app)
-            {
-                if (app is App jbApp)
-                    jbApp.ReleaseSingleInstanceForRestart();
-                if (ShutdownAppForTests is { } shutdownForTests)
-                    shutdownForTests();
-                else
-                    app.Shutdown(0);
-            }
+            return false;
         }
     }
 

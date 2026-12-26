@@ -376,7 +376,7 @@
                            PopupAnimation="Fade"
                            Closed="MoreCommandsPopup_Closed"
                            PreviewKeyDown="MoreCommandsPopup_PreviewKeyDown">
-                        <Border Margin="10,4,10,12"
+                        <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" Margin="10,4,10,12"
                                 Padding="5"
                                 MinWidth="216"
                                 Background="{DynamicResource Card}"
@@ -406,6 +406,10 @@
                                         ToolTip="{Binding [Md.SearchDocsTip], Source={x:Static svc:Loc.Instance}}"
                                         Click="SearchDocsBtn_Click" />
                                 <Border Height="1" Background="{DynamicResource Line}" Margin="8,4" />
+                                <Button x:Name="ToTaskBtn" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE73A;" Uid="Ctrl+Shift+Enter"
+                                        Content="{Binding [Notes.ToTask], Source={x:Static svc:Loc.Instance}}"
+                                        AutomationProperties.Name="{Binding [Notes.ToTask], Source={x:Static svc:Loc.Instance}}"
+                                        Click="ToTaskBtn_Click" />
                                 <Button x:Name="CleanAssetsBtn" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE74D;"
                                         Content="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
                                         AutomationProperties.Name="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
@@ -424,9 +428,10 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <DockPanel Grid.Column="0" VerticalAlignment="Center">
                     <Border x:Name="DirtyDot" Width="7" Height="7" CornerRadius="3.5"
                             Background="{DynamicResource Accent}"
                             VerticalAlignment="Center"
@@ -437,8 +442,31 @@
                                Foreground="{DynamicResource TextSub}"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                </DockPanel>
 
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="6,0,0,0">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Visibility, ElementName=FindBar}" Value="Visible">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
+                    <TextBlock x:Name="ReadingPercent" VerticalAlignment="Center" Visibility="Collapsed" Margin="2,0,6,0" FontSize="11.5" Foreground="{DynamicResource Accent}"
+                               ToolTip="{Binding [Reader.Position], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="ReadingStyleButton" Click="ReadingStyle_Click" Style="{StaticResource GhostBtn}" Visibility="Collapsed"
+                            Content="Aa" ToolTip="{Binding [Look.Title], Source={x:Static svc:Loc.Instance}}" Padding="6,4"
+                            AutomationProperties.Name="{Binding [Look.Title], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="ReaderChapters" Click="OutlineToggleBtn_Click" Style="{StaticResource GhostBtn}" Visibility="Collapsed" Padding="7,5"
+                            FontFamily="{StaticResource IconFont}" Content="&#xE8FD;" ToolTip="{Binding [Reader.Outline], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Reader.Outline], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="RelatedTasksBtn" Click="RelatedTasks_Click" Style="{StaticResource GhostBtn}" Padding="7,5"
+                            FontFamily="{StaticResource IconFont}" Content="&#xE73A;" ToolTip="{Binding [Reader.Links], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Reader.Links], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="ReadingBtn" Click="Reading_Click" Style="{StaticResource GhostBtn}" Padding="7,5" FontFamily="{StaticResource IconFont}" Content="&#xE736;"/>
+                </StackPanel>
                 <TextBlock x:Name="StatusSummaryTb" Grid.Column="1" FontSize="11"
                            Foreground="{DynamicResource TextFaint}"
                            VerticalAlignment="Center"
@@ -447,6 +475,9 @@
                         <Style TargetType="TextBlock">
                             <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
+                                <DataTrigger Binding="{Binding Visibility, ElementName=CommandBarBorder}" Value="Collapsed">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding Visibility, ElementName=FindBar}" Value="Visible">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
@@ -517,6 +548,10 @@
                     BorderThickness="1" CornerRadius="8" Padding="10,6">
                 <DockPanel LastChildFill="True">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="CompareBtn" Style="{StaticResource MdToolBarBtn}" Padding="8,3"
+                                Content="{Binding [Md.Compare], Source={x:Static svc:Loc.Instance}}"
+                                AutomationProperties.Name="{Binding [Md.Compare], Source={x:Static svc:Loc.Instance}}"
+                                Click="CompareBtn_Click" />
                         <Button x:Name="ExternalReloadBtn" Style="{StaticResource MdToolBarBtn}" Margin="6,0,4,0" Padding="8,3"
                                 Content="{Binding [Md.Reload], Source={x:Static svc:Loc.Instance}}"
                                 AutomationProperties.Name="{Binding [Md.Reload], Source={x:Static svc:Loc.Instance}}"
@@ -564,10 +599,44 @@
                                        Text="{Binding [MdOutlineTitle], Source={x:Static svc:Loc.Instance}}" />
                         </StackPanel>
                     </Border>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled" Margin="0,4,2,6">
-                        <StackPanel x:Name="OutlineList" />
-                    </ScrollViewer>
+                    <ListBox x:Name="OutlineList" Grid.Row="1" BorderThickness="0" Background="Transparent"
+                             Margin="0,4,2,6" ScrollViewer.CanContentScroll="True"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             HorizontalContentAlignment="Stretch" IsTabStop="False"
+                             AutomationProperties.Name="{Binding [MdOutlineTitle], Source={x:Static svc:Loc.Instance}}">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Focusable" Value="False" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Section" CornerRadius="5" BorderThickness="2,0,0,0">
+                                                <ContentPresenter />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Section" Property="Background" Value="{DynamicResource Pill}"/>
+                                                    <Setter TargetName="Section" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Button Padding="7,4" Margin="{Binding Indent}" Height="26"
+                                        Template="{StaticResource OutlineBtnTemplate}" Click="OutlineEntry_Click"
+                                        FocusVisualStyle="{StaticResource MdBtnFocusVisual}"
+                                        AutomationProperties.Name="{Binding Title}" ToolTip="{Binding Title}">
+                                    <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{DynamicResource TextBody}"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" />
+                                </Button>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                 </Grid>
             </Border>
 
@@ -611,6 +680,10 @@
                     </GridSplitter.Template>
                 </GridSplitter>
 
+                <Border x:Name="ReadingTrack" Grid.Column="2" Panel.ZIndex="2" Height="3" VerticalAlignment="Top"
+                        IsHitTestVisible="False" Background="{DynamicResource Accent}" Visibility="Collapsed" CornerRadius="1.5">
+                    <Border.RenderTransform><ScaleTransform x:Name="ReadingFill" ScaleX="0"/></Border.RenderTransform>
+                </Border>
                 <ItemsControl x:Name="PreviewList" Grid.Column="2"
                               Visibility="Collapsed"
                               Focusable="True"
@@ -671,6 +744,11 @@
                             <Setter Property="MaxWidth"
                                     Value="{Binding PreviewColumnMaxWidth, RelativeSource={RelativeSource AncestorType=views:MdToolView}}" />
                             <Setter Property="HorizontalAlignment" Value="Stretch" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Kind}" Value="{x:Static local:MdBlockKind.Paragraph}">
+                                    <Setter Property="Margin" Value="{DynamicResource ReaderGap}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
                         </Style>
                     </ItemsControl.ItemContainerStyle>
                     <ItemsControl.ItemsPanel>

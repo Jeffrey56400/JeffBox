@@ -1,0 +1,59 @@
+<Window x:Class="TodoApp.Views.FocusBar"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Width="470" Height="76" WindowStyle="None" ResizeMode="NoResize"
+        Background="{DynamicResource Card}" Title="{Binding [Focus.Mini], Source={x:Static svc:Loc.Instance}}"
+        FontFamily="Segoe UI, Microsoft YaHei UI" ShowInTaskbar="True" UseLayoutRounding="True"
+        SnapsToDevicePixels="True" PreviewKeyDown="Window_Key">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Border BorderThickness="1" BorderBrush="{DynamicResource CardBorderBrush}" Background="{DynamicResource Card}">
+        <Grid>
+            <Grid Margin="11,6,9,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="DoneBtn" Click="Complete" Style="{StaticResource AddBtn}" Padding="9" VerticalAlignment="Center"
+                        AutomationProperties.Name="{Binding [Focus.Done], Source={x:Static svc:Loc.Instance}}" ToolTip="{Binding [Focus.Done], Source={x:Static svc:Loc.Instance}}">
+                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE73E;" FontSize="16"/>
+                </Button>
+                <Grid Grid.Column="1" Margin="11,0,4,0" Background="Transparent" MouseLeftButtonDown="MoveBar">
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="Meta" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" FontSize="11.5"/>
+                        <TextBlock x:Name="TaskTitle" Foreground="{DynamicResource TextMain}" FontWeight="SemiBold" FontSize="14.5"
+                                   TextTrimming="CharacterEllipsis" Margin="0,3,0,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    </StackPanel>
+                </Grid>
+                <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal">
+                    <Button x:Name="UndoBtn" Style="{StaticResource GhostBtn}" Click="Undo" Padding="7,8"
+                            AutomationProperties.Name="{Binding [Focus.Undo], Source={x:Static svc:Loc.Instance}}" ToolTip="{Binding [Focus.Undo], Source={x:Static svc:Loc.Instance}}">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE7A7;"/>
+                    </Button>
+                    <Button x:Name="TimerBtn" Style="{StaticResource ChipBtn}" Click="Clock" Padding="8,6" Margin="2,0,4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="TimerGlyph" FontFamily="{StaticResource IconFont}" FontSize="13" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="Remaining" Margin="5,0,0,0" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="StopBtn" Style="{StaticResource GhostBtn}" Click="Stop" Padding="6,8"
+                            AutomationProperties.Name="{Binding [Focus.Stop], Source={x:Static svc:Loc.Instance}}" ToolTip="{Binding [Focus.Stop], Source={x:Static svc:Loc.Instance}}">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE71A;"/>
+                    </Button>
+                    <Button x:Name="Pin" Style="{StaticResource GhostBtn}" Click="Pin_Click" Padding="7,8"
+                            AutomationProperties.Name="{Binding [Focus.Pin], Source={x:Static svc:Loc.Instance}}" ToolTip="{Binding [Focus.Pin], Source={x:Static svc:Loc.Instance}}">
+                        <TextBlock x:Name="PinGlyph" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                    </Button>
+                    <Button x:Name="ExpandBtn" Style="{StaticResource GhostBtn}" Click="Expand" Padding="7,8"
+                            AutomationProperties.Name="{Binding [Focus.Expand], Source={x:Static svc:Loc.Instance}}" ToolTip="{Binding [Focus.Expand], Source={x:Static svc:Loc.Instance}}">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE740;" FontSize="15"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+            <Border Height="3" Background="{DynamicResource Accent}" VerticalAlignment="Bottom">
+                <Border.RenderTransform><ScaleTransform x:Name="Fill" ScaleX="0"/></Border.RenderTransform>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

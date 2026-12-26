@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using TodoApp.Models;
 using TodoApp.Services;
 
@@ -244,6 +246,11 @@ public class Fix1130BackupCoreTests
 
     // ---------- 修复项 5：空目录删除失败不再触发全量回滚 ----------
 
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode,
+        ExactSpelling = true, SetLastError = true)]
+    static extern SafeFileHandle OpenDirectoryHandle(string path, uint access, FileShare share, nint security,
+        FileMode mode, uint flags, nint template);
+
     [Fact]
     public void Restore_EmptyDirDeleteFailure_ImportsSuccessfully()
     {
@@ -256,33 +263,21 @@ public class Fix1130BackupCoreTests
             using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
                 WriteEntry(z, "todos.json", File.ReadAllText(sb.PathInData("todos.json")));
 
-            // 多余文件放在一个会被外部进程占用的目录里：文件被隔离后目录变空，删除必然失败
+            // Acquire the lock before restoring. A freshly launched child may not yet own its working directory.
             var lockedDir = sb.PathInData("locked-empty");
             Directory.CreateDirectory(lockedDir);
+            const uint genericRead = 0x80000000, backupSemantics = 0x02000000;
+            using var handle = OpenDirectoryHandle(lockedDir, genericRead, FileShare.ReadWrite, 0,
+                FileMode.Open, backupSemantics, 0);
+            Assert.False(handle.IsInvalid, $"Failed to lock test directory: {Marshal.GetLastWin32Error()}");
+            Assert.ThrowsAny<IOException>(() => Directory.Delete(lockedDir));
             File.WriteAllText(Path.Combine(lockedDir, "extra.txt"), "remove me");
 
-            using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = "/c ping -n 60 127.0.0.1 > nul",
-                WorkingDirectory = lockedDir, // 子进程的工作目录句柄会让 Directory.Delete 失败
-                CreateNoWindow = true,
-                UseShellExecute = false,
-            })!;
-            try
-            {
-                // 修复前：Directory.Delete 抛 IOException 会把整个导入回滚并抛出
-                DataBackup.Restore(zipPath);
+            DataBackup.Restore(zipPath);
 
-                Assert.Equal("Keep", TodoStorage.Load()[0].Text); // 导入成功
-                Assert.True(Directory.Exists(lockedDir)); // 删除失败被跳过，目录保留
-                Assert.False(File.Exists(Path.Combine(lockedDir, "extra.txt"))); // 多余文件仍被正常清理
-            }
-            finally
-            {
-                child.Kill(entireProcessTree: true);
-                child.WaitForExit(5000);
-            }
+            Assert.Equal("Keep", TodoStorage.Load()[0].Text);
+            Assert.True(Directory.Exists(lockedDir));
+            Assert.False(File.Exists(Path.Combine(lockedDir, "extra.txt")));
         }
         finally
         {

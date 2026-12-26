@@ -69,6 +69,8 @@ public partial class LocTests
             "MdStrings",
             "LauncherStrings",
             "ControlsStrings",
+            "BackupStrings",
+            "ToolStrings",
         };
 
         foreach (var methodName in methodNames)

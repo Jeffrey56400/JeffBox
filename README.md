@@ -2,13 +2,23 @@
 
 **[中文说明](README.zh-CN.md)**
 
-> A ~3.2 MB single-file Windows desktop toolbox — Todo · Markdown Notes · App Launcher, three tools in one exe.
+> A local Windows toolbox for tasks, Markdown notes and shortcuts.
 
-![.NET 9](https://img.shields.io/badge/.NET-9-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
+
+**[Download v1.4.0](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.4.0)** · [Release notes](docs/release-notes-v1.4.0.md) · [Upgrade and recovery guide](docs/upgrade-1.4.0.md) · [Verification report](docs/verification-v1.4.0.md)
+
+Press `Ctrl+K` to search tasks, notes, shortcuts and workspaces. Click a search filter to keep your query and narrow the results. Click it again to search everything. You can also type `t:`, `n:`, `a:`, `w:` or `>`.
+
+Right-click the tray icon and choose Quick search to open the compact window. The global binding is optional. In the main window, `Ctrl+K` still opens full search. Use `Ctrl+Enter` for the selected item's quick action. Save task filters as smart lists, drag a timeline entry to a weekday or the time ruler, and preview launcher spacing or reading styles before applying changes.
+
+| Compact search | Smart lists |
+|:-:|:-:|
+| ![Compact search](docs/screenshots/v1.4-actions-mini.png) | ![A saved task filter](docs/screenshots/v1.4-actions-filtered.png) |
 
 | Todo (light) | Launcher |
 |:-:|:-:|
-| ![Todo](docs/screenshots/todo-light.png) | ![Launcher](docs/screenshots/launcher-light.png) |
+| ![Schedule preview](docs/screenshots/v1.4-refine-entry.png) | ![Launcher with duplicate shortcuts hidden](docs/screenshots/v1.4-refine-smart.png) |
 
 | Notes · reading mode | Notes · dark theme |
 |:-:|:-:|
@@ -16,15 +26,37 @@
 
 ## Why JeffBox
 
-- **One exe, double-click and go.** Built natively on .NET 9 + WPF, zero external dependencies, **3.23 MB** as a Framework-Dependent single-file publish.
-- **Your data never leaves your PC.** Stored locally in `%APPDATA%\JeffBox` (or `<exe-dir>\data\` in **portable mode**). No account, no cloud sync, no telemetry, no auto-update.
-- **Always one hotkey away.** Tray-resident with five global hotkey slots (master summon + direct hotkeys for Todo / Notes / Launcher + standalone Hardware Monitor Overlay toggle) using occlusion-aware Z-order detection.
-- **Performance first.** A 3.5 MB+ Markdown document opens instantly (streaming block-by-block rendering); long todo lists are UI-virtualized; idle private memory is **28.75 MB** (`FrameworkDependent`).
-- **Native Windows 11 Fluent UI (with seamless Win10 fallback)**: native DWM Mica backdrop & rounded corners on Win11 with crisp 3-tier solid layering & `1px` window border on Win10; **Dark / Light / Follow System** themes + **5 WCAG-verified accent color presets (including live Follow System DWM accent)**, **Win11 two-column Settings Center**, English / 简体中文 UI, and titlebar **Always-on-Top pin (`Ctrl+Shift+T`)**.
+- **Single-file builds.** Native WPF on .NET 10, including self-contained builds for offline use.
+- **Local storage.** Tasks and preferences live in `%APPDATA%\JeffBox` or the `data\` directory beside the portable executable. No account, cloud sync or telemetry. Automatic update checks are off by default.
+- **Tray access.** Assign separate hotkeys to the main window, Todo, Notes, Launcher, Quick search and the hardware overlay.
+- **Batch loading and virtualization.** Task statistics are computed in batches. Notes render visible preview blocks and outline rows on demand.
+- **Windows appearance.** A Mica backdrop and rounded corners on supported Windows 11 systems, solid surfaces on Windows 10, eight accent options and a custom hex color. Light, dark and system modes are supported.
+
+## Highlights in 1.4.0
+
+- Check workspace targets, relink a missing step, skip it for a run, or opt into reusing a matching local application window.
+- In Recovery, restore a copy of one task tree, a shortcut category or a saved draft. Review transfer and verification events under update settings.
+
+- Use `Ctrl+Alt+J` to capture a task or an independent local Markdown note. Enter saves, Shift+Enter adds a line and Esc preserves the input for later.
+- Complete the next task from the progress card or floating focus bar. Right-click the timer to set a duration. The activity calendar shows recorded completions by day.
+- Preview the selected search result, press `F11` in Notes for reading progress and current section highlighting, or jump back to linked tasks.
+- The quick bar on the Tabs page hides duplicates by default. You can keep pins visible, show the full bar, or hide it. Right-click a pin to reorder it. Numbers in Focus stay put while you launch apps.
+- Type `14:35 Project review` to preview the date, toggle a reminder or keep the original text. A time without a date uses today in the list and Quick capture, or the selected day in Timeline.
+- Quick search prioritizes exact matches, shows one result per indexed note and supports `Ctrl+Down` to load more. In the sidebar, search within Pinned or Recent and expand to all apps without retyping.
+- Track individual workspace steps. Optional 60-second hardware charts reuse the existing samples.
+- Settings includes compact tasks and a low-power mode that turns off animations, Mica and trend charts.
+
+- The recovery center in Settings previews snapshots, exports copies, retries pending saves and restores deferred drafts or deleted tasks. Task trash defaults to seven days and can be disabled.
+- Select text in the Notes editor and press `Ctrl+Shift+Enter` to create a task. Open its source note from task details or relink a moved file.
+- Create a workspace in Launcher to open several shortcuts in order, set per-item delays and retry only failed steps.
+- The hardware overlay displays `DISK` for active time and `USED` when it falls back to the percentage of system drive space consumed.
+- Settings offers optional daily checks for stable updates. Download and installation each require confirmation.
 
 ## Features
 
 ### ✅ Todo
+
+- **Timeline.** Choose Timeline to browse your week, past-due work and unscheduled tasks. Enter `14:35 Project review` to schedule a task for the selected date. Click the task title to edit or the timer icon to start a focus session.
 
 - **De-nested subtask tree & responsive right detail drawer**: multi-level nested subtasks (guarded up to 16 levels deep, persisted collapse/expand, one-click collapse/expand-all) rendered as full-legibility compact hover rows with `1.5px` vertical tree guide lines (no nested card-in-card shadows); clicking a task opens a right slide-out detail drawer (**side-by-side split mode** at `≥ 860px` width, overlay drawer on narrower windows)
 - **Quick-input natural language parsing**: recognizes inline relative dates/times (`今天` / `明天 15:00` / `后天` / `下周一..日`), priority (`!高` / `!中` / `!低` / `!p3..p1`), and recurrence (`每天` / `每个工作日` / `每周` / `每月`) right from the add bar
@@ -50,7 +82,12 @@
 
 ### ⚡ Launcher
 
-- **Search-first header, keycap badges & Grid/List dual view**: top search bar paired with a persisted **`[⊞ Grid | ☰ List]` view switcher** (Fluent micro-bordered tiles or high-density `42px` Compact List rows); **single click to launch**, **`Alt+1..9` keycap badges** for instant keyboard launch of the 1st–9th visible item, **"Run as administrator"** (context menu or `Ctrl+Shift+Enter`), and **"Open file location"**; asynchronous background icon extraction (bounded on-demand STA pool with 60s idle reclamation, unreachable UNC safe), custom icons + **"reset to default icon"**
+- **Quick access.** Select Focus for up to six frequently used shortcuts, with pins first. Resume recent apps, notes or workspaces below. Pause or clear local Launcher history under Settings → General.
+- **Category sidebar.** Browse all apps, pins, recent launches and category counts. The sidebar adapts to tabs and a category menu at narrow widths. Choose Tabs to return to the original layout. JeffBox remembers your selection.
+
+- **Grid and list layouts** show the original app icons. A subtle background appears on hover or selection. The grid adapts to window width and the list includes paths and arguments. Switching layouts keeps the current selection. JeffBox remembers your layout.
+- **Keyboard launch.** Hold `Alt` to show shortcuts for the first nine visible items, then press a number from 1 to 9. Hovering or selecting a shortcut also reveals its key.
+- Click once to open an item. Use the context menu to open its file location, or press `Ctrl+Shift+Enter` to run as administrator. Icons load in the background. You can choose a custom icon or restore the default.
 - **Auto-hide & `Ctrl`-keep**: hides window to tray after launching an app by default (toggle in Settings → Launcher); **hold `Ctrl`** while clicking or pressing `Enter` to keep the window open for launching multiple items
 - **Cross-category fuzzy & Pinyin search**: start typing right away to match names/paths/Chinese Pinyin initials, `↑↓` select, `Enter` launch, `Esc` clear
 - **Rich targets**: apps, shortcuts, files, folders, environment-variable paths (`%USERNAME%`, etc.), websites (`https://`), custom protocols (`ms-settings:`), and `PATH` commands, with optional arguments & working directory
@@ -59,7 +96,7 @@
 ### 📊 Hardware Monitor Overlay
 
 - **Standalone, borderless, transparent, click-through & always-on-top**: backed by native Win32 ghost styles (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) plus `WM_NCHITTEST` / `WM_MOUSEACTIVATE` pass-through so it never steals focus, never blocks clicks or drags behind it, stays out of the taskbar and `Alt+Tab`, and remains visible even while JeffBox is hidden in the system tray; **lazy-initialized when off (zero extra windows, zero timers, 0% CPU)**
-- **Zero-NuGet native Windows telemetry (CPU / GPU / RAM / VRAM / Net / Disk)**: monitors **CPU usage & temp**, **GPU usage & temp**, **RAM usage**, **VRAM usage**, **live download/upload Network Speed (`↓ / ↑`)**, and **Disk usage %** using pure .NET 9 + Win32 / COM / PDH / NVML with safe multi-tier fallback (CPU temp: `HWiNFO SM2` → `LHM/OHM WMI` → `Intel ESIF PDH` → throttled native PDH `ThermalZone` → `ACPI`; GPU: `NVIDIA NVML` → universal `DXGI + WDDM 2.4+ D3DKMT + PDH` + optional `AMD ADL`; Network: native `iphlpapi.dll` `GetIfTable2` hardware-NIC deduplication; Disk: native `pdh.dll` active time % with `GetDiskFreeSpaceExW` fallback), requiring no admin privileges and surfacing live sensor source diagnostics in Settings
+- **Zero-NuGet native Windows telemetry (CPU / GPU / RAM / VRAM / Net / Disk)**: monitors **CPU usage & temp**, **GPU usage & temp**, **RAM usage**, **VRAM usage**, **live download/upload Network Speed (`↓ / ↑`)**, and **Disk usage %** using pure .NET 10 + Win32 / COM / PDH / NVML with safe multi-tier fallback (CPU temp: `HWiNFO SM2` → `LHM/OHM WMI` → `Intel ESIF PDH` → throttled native PDH `ThermalZone` → `ACPI`; GPU: `NVIDIA NVML` → universal `DXGI + WDDM 2.4+ D3DKMT + PDH` + optional `AMD ADL`; Network: native `iphlpapi.dll` `GetIfTable2` hardware-NIC deduplication; Disk: native `pdh.dll` active time % with `GetDiskFreeSpaceExW` fallback), requiring no admin privileges and surfacing live sensor source diagnostics in Settings
 - **Custom visible metrics, selective sampling & scalable font size**: independently toggle **CPU / GPU / RAM / VRAM / Net / Disk** in Settings (with a last-metric guard, smart horizontal separators with zero leading/trailing/double bars, and **`HwMetricMask` selective sampling so unchecked metrics perform zero probing work**); adjust **Font Size (`9–22 pt`)** live with proportional typography, padding, and column width scaling
 - **Multi-monitor mixed-DPI placement & temporary drag-unlock repositioning**: pick any connected display by stable device name (seamlessly falling back to the primary monitor if unplugged), choose from 7 anchor presets (`Top Left / Top Center / Top Right / Bottom Left / Bottom Center / Bottom Right / Custom`), fine-tune X/Y pixel offsets (`±8 px` steppers or direct input), or click **"Unlock Drag"** to temporarily lift click-through with a dashed accent outline (and a translucent grab backdrop even at `0%` opacity), drag the overlay directly to any monitor and position to auto-commit target display + custom coordinates, and immediately restore 100% click-through via **"Lock Click-Through"**, double-click / right-click on the overlay, `Esc`, closing Settings, minimizing, or hiding to tray
 - **Customizable look & instant toggle**: dial **0%–95% background opacity** (pure transparent floating text with crisp halo outline up to frosted translucent pill), switch **Horizontal bar / Vertical card** layouts and refresh interval (`1s / 1.5s / 2s / 3s`), with threshold warning colors, live Light/Dark/System theme sync, dedicated **global hotkey**, checkable tray menu item, and Settings toggle
@@ -67,32 +104,31 @@
 ### Global
 
 - Lightweight native Win32 tray icon + WPF context menu (zero WinForms dependency, single-click toggle matching master hotkey rules, double-click to open, tool tab shortcuts, Hardware Monitor toggle & Settings in menu, switchable to "exit on close"), **titlebar Always-on-Top pin (`Ctrl+Shift+T`, persisted)**, optional auto-start (synced with installer `autostart` task), named-pipe single-instance IPC (including `--quit` graceful flush & shutdown), lazy-loaded tool views
-- **Fully customizable hotkeys**: click the box and press any combo. Five slots (master summon + Todo / Notes / Launcher direct hotkeys + Hardware Monitor Overlay toggle) with three-layer conflict diagnosis (common defaults KB, **live response forensics**, and reserved-combo blocking)
-- **Portable mode, manual update check & clean unregistration**: supports `JeffBox.portable` / `data\` folder beside the exe, user-initiated **Check for updates** (SemVer 2.0 pre-release aware) in Settings → About, and **Remove integration** / `JeffBox.exe --unregister` / `JeffBox.exe --quit`
-- Date picker with **year/month 3×3 quick-jump grid**, **Win11 two-column Settings Center** (4 category anchors scroll-synced with grouped Fluent Setting Cards), queued theme-aware dialogs (`ThemeDialog`), **Light / Dark / Follow System + 5 accent presets** live switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
+- Seven configurable global hotkeys with conflict detection and registration diagnostics.
+- Portable mode, manual and optional recurring update checks, and system integration removal with `--unregister` and `--quit`.
+- Date picker with **year/month 3×3 quick-jump grid**, **Win11 two-column Settings Center** (4 category anchors scroll-synced with grouped Fluent Setting Cards), queued theme-aware dialogs (`ThemeDialog`), **Light / Dark / Follow System + 8 accent presets** live switching, full keyboard/Tab accessibility, and rotating `crash.log` diagnostics
 - Native `PerMonitorV2` + `longPathAware` application manifest, multi-monitor & mixed-DPI safe window positioning with monitor-unplug fallback, pre-validated full ZIP backup/restore, and **silent daily rolling auto-backups** (`backups\auto-yyyyMMdd.zip`, retains latest 7 snapshots when data changes)
 
 ## Getting started
 
 **Option 1 — grab a release (or installer)**
 
-Three single-file builds are defined in `Properties/PublishProfiles/` (recommended build first):
+For Windows x64, the [offline installer](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe) includes the .NET 10 desktop runtime. To run without installing, download the [Fast executable](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe).
 
-| Profile | Artifact | Size | Idle Private RAM (`t=10s`) | Cold Start Median (5 runs) | Notes |
-|---|---|---:|---:|---:|---|
-| **`FrameworkDependent`** *(Recommended)* | `JeffBox.exe` | **3.23 MB** (`3,384,458 B`) | **28.75 MB** | **508 ms** | Best for most users. Shares system .NET Desktop Runtime 9.x; lowest memory & fastest launch. |
-| **`SelfContainedFast`** | `JeffBox-SelfContainedFast.exe` | 140.40 MB (`147,224,234 B`) | 32.30 MB | 519 ms | Uncompressed single-file with bundled .NET 9 runtime. Nearly matches FD memory & warm-cache speed without runtime install. |
-| **`SelfContained`** | `JeffBox-SelfContained.exe` | 63.02 MB (`66,079,368 B`) | 145.65 MB | 1384 ms | Compressed single-file with bundled .NET 9 runtime. Smallest offline download, but decompressing assemblies into private heap uses +116.9 MB RAM and slows startup. |
+| Profile | File | When to use |
+|---|---|---|
+| Recommended installer | [`JeffBox-Setup-1.4.0.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe) | Installs the bundled Fast build. No separate runtime download. |
+| FrameworkDependent | [`JeffBox.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox.exe) | Smallest file. Requires .NET Desktop Runtime 10 x64. |
+| SelfContainedFast | [`JeffBox-SelfContainedFast.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe) | Includes the runtime, with faster startup than the compressed build. |
+| SelfContained | [`JeffBox-SelfContained.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContained.exe) | Includes a compressed runtime for smaller offline downloads. |
 
-*Benchmarked on Windows 11 x64 (`JEFFBOX_DATA` sandbox, 5 cold runs to `WaitForInputIdle`, `FD` runs: `1079.0 / 501.1 / 495.3 / 523.4 / 508.1 ms`; `SCFast` runs: `1836.7 / 494.8 / 523.1 / 518.9 / 507.2 ms`; `SC` runs: `2107.4 / 1423.5 / 1384.3 / 1321.3 / 1316.2 ms`).*
-
-- **Recommended (`JeffBox.exe`)**: Requires .NET Desktop Runtime 9.x (Windows 10/11 prompts once if missing, or install via the setup script below).
-- **Installer (`installer/JeffBox.iss`)**: Inno Setup script that installs `FrameworkDependent` `JeffBox.exe` to `%LOCALAPPDATA%\Programs\JeffBox`, adds Start Menu shortcuts, offers an optional prompt to open the .NET 9 Desktop Runtime download page if missing, gracefully shuts down any running tray instance via `JeffBox.exe --quit` before upgrade or uninstall, and runs `JeffBox.exe --unregister` (with native registry fallback cleanup) on uninstall.
-- **Checksums**: Release outputs produced by `scripts/publish.ps1` include `SHA256SUMS.txt` for verifying binaries (pass `-RefreshRepoArtifacts` to also refresh `publish\` and `publish-sc\`).
+- The per-user installer places the Fast executable in `%LOCALAPPDATA%\Programs\JeffBox` and offers optional shortcuts and sign-in startup.
+- Installed copies update with the offline installer. Standalone Fast copies prefer `JeffBox-SelfContainedFast.zip`, checking both the archive and its executable against the release digests. They can use the full EXE when the archive is unavailable.
+- Release outputs include [`SHA256SUMS.txt`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/SHA256SUMS.txt) and [`latest.json`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/latest.json) for integrity checks and update discovery. Choose just one build or the installer.
 
 **Option 2 — build & publish from source**
 
-```powershell
+```bash
 git clone https://github.com/Jeffrey56400/JeffBox.git
 cd JeffBox
 
@@ -107,17 +143,21 @@ dotnet publish TodoApp.csproj -p:PublishProfile=FrameworkDependent -o out/fd
 dotnet publish TodoApp.csproj -p:PublishProfile=SelfContained -o out/sc
 dotnet publish TodoApp.csproj -p:PublishProfile=SelfContainedFast -o out/sc-fast
 
-# Or publish all 3 profiles + SHA256SUMS.txt (defaults to $env:TEMP\jeffbox-publish)
-./scripts/publish.ps1
+# Build all profiles and generate the update feed
+powershell.exe -NoProfile -File ./scripts/publish.ps1
 ```
 
-Requires .NET SDK 9.0+, Windows 10 1809+.
+Build with the .NET 10 SDK on Windows x64. Tests use isolated data directories and an in-memory clipboard by default.
 
 ## Default shortcuts & summon rules
 
 | Action | Default | Notes |
 | --- | --- | --- |
-| Show / hide window | `Ctrl+Alt+T` | Master hotkey: brings to front if hidden, minimized, unfocused, or ≥25% occluded; hides to tray if unobstructed in front |
+| Quick capture | `Ctrl+Alt+J` | Global. Reassign or disable it in Settings. |
+| Reading view | `F11` | Toggle in Notes. |
+| Quick search | `Ctrl+K` | Use ↑ ↓ to select a result and Enter to open it. The global shortcut is optional. |
+| Notes to task | `Ctrl+Shift+Enter` | Select text in the Notes editor first. |
+| Show or hide the main window | `Ctrl+Alt+T` | Bring it forward if obscured or inactive. Otherwise hide it. |
 | Direct to Todo / Notes / Launcher | unbound | Set in Settings: brings window & tab to front if not in front; switches tab if on another tab; hides to tray if already in front on same tab |
 | Toggle Hardware Monitor Overlay | unbound | Set in Settings → Hardware Monitor Overlay (or click the tray menu toggle): instantly shows/hides the standalone click-through HUD |
 | Switch tool tabs / Pin window | `Ctrl+1 / Ctrl+2 / Ctrl+3` or `Ctrl+Tab` · `Ctrl+Shift+T` | Switches between Todo / Notes / Launcher; `Ctrl+Shift+T` toggles Always-on-Top pin |
@@ -129,7 +169,8 @@ Requires .NET SDK 9.0+, Windows 10 1809+.
 
 - **Default storage**: Data lives in `%APPDATA%\JeffBox` (`todos.json` / `tools.json` / `settings.json` / `attachments\`). On fresh install (`settings.json` absent), UI language follows Windows UI language (`zh*` → Simplified Chinese, others → English) and `.md` file association defaults to **off**.
 - **Portable mode**: Place an empty `JeffBox.portable` file or a `data\` folder in the same directory as `JeffBox.exe`. JeffBox will store all data in `<exe-dir>\data\`, skip legacy `TodoApp` migration, and display a **Portable mode** badge in Settings → About. (`JEFFBOX_DATA` env var overrides both for isolated sandboxes.)
-- **No background network calls**: Zero telemetry, no auto-update. The only network request besides links you open is clicking **Check for updates** in Settings → About (queries GitHub Releases once with a 10-second timeout).
+- **Update traffic.** Checks are manual by default. If enabled, automatic checks run at least 24 hours apart after a successful check. Sources include the GitHub API, release checksums and the repository's `updates` branch. With mirrors enabled the app may fetch the feed from jsDelivr and retry public binary downloads through gh-proxy.com and ghfast.top. The download must match an independently obtained SHA-256 digest.
+- **Backup scope.** Snapshots cover application data, including tasks, shortcuts, settings, drafts, trash and attachments. Back up external notes, their `assets` folders and launcher targets separately.
 - **System integration & removal**: Enabled auto-start, `.md` association, and "Open With" `HKCU` registry entries self-heal on startup if you move or rename `JeffBox.exe`. Click **Remove integration** in Settings or run `JeffBox.exe --unregister` to remove all `HKCU` integration entries without deleting data.
 - **Corruption guard**: Saves are atomic (`temp + replace`); corrupt files keep up to 5 rotating `.corrupt-*` backups per file and enter read-only protection until you confirm a reset, avoiding silent overwrites.
 
@@ -149,10 +190,10 @@ JeffBox/
 │   ├── TodoStorage.cs / LauncherStorage.cs # debounced async persistence & CorruptBackups guard
 │   ├── AppSettings.cs / AppPaths.cs        # settings singleton, read-only corruption guard, portable & sandbox paths
 │   ├── CorruptBackups.cs / DataBackup.cs   # rotating .corrupt-* (keep 5) & pre-validated ZIP backup/restore
-│   ├── SystemIntegration.cs / UpdateChecker.cs # HKCU self-healing / --unregister & manual GitHub Releases check
+│   ├── SystemIntegration.cs / UpdateChecker.cs # HKCU integration, release checks and verified downloads
 │   ├── ShutdownCoordinator.cs / WindowZOrder.cs # testable close state machine, Z-order summon & multi-DPI bounds
 │   ├── TrayIcon.cs / SingleInstanceIpc.cs  # Win32 Shell_NotifyIconW tray & named-pipe single-instance IPC
-│   ├── Theme.cs / Win11Backdrop.cs / Loc*.cs # Fluent tokens, 5 WCAG accent presets, Win11 Mica/Win10 fallback & split i18n dictionaries
+│   ├── Theme.cs / Win11Backdrop.cs / Loc*.cs # Fluent tokens, 8 accent presets, Win11 Mica/Win10 fallback & split i18n dictionaries
 │   ├── HotkeyInfo.cs / IconExtract.cs      # hotkey conflict KB & bounded on-demand STA icon LRU cache
 │   ├── Pinyin.cs / LauncherTarget.cs       # zero-dependency GB2312 Pinyin initials & URL/protocol/PATH resolver
 │   ├── Md*.cs                              # Markdown encoding IO, draft recovery, assets Recycle Bin cleaner, HTML/PDF export, bounded folder index
@@ -192,7 +233,7 @@ JeffBox/
 - [x] v1.2: Upcoming (7d) filter + Pinyin/`#tag` operator search, natural-language quick input, advance reminders, Daily/Weekly review Markdown, interactive preview task checkboxes & code copy, Always-on-Top pin + Follow System theme, silent daily rolling auto-backups & Launcher `Alt+1..9` / Run as administrator
 - [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM, live network speed & disk usage, custom visible metrics with selective probing, 9–22 pt font scaling, temporary drag-unlock repositioning, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
 - [x] v1.3: Windows 11 Fluent UI Overhaul & Win10 seamless fallback (adaptive Mica / 3-tier solid shell, 5 WCAG-verified accent presets with live Follow System DWM accent clamping, Win11 two-column Settings Center, de-nested Todo subtask tree & responsive split/overlay right detail drawer, Notes Fluent CommandBar + 3-state view switcher + reader typography, Launcher search-first header + `Alt+1..9` keycap badges + Grid/Compact List dual view)
-
+- [x] v1.4.0 adds the recovery center, trash, Quick search, note backlinks, workspaces, fallback update routes and .NET 10.
 Feature requests and feedback are welcome in Issues (中文/English).
 
 ## Contributing

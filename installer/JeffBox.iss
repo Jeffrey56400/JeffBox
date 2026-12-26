@@ -1,10 +1,10 @@
 ; JeffBox Inno Setup Installer Script
 ; Usage (outputs to %TEMP% by default; never writes publish/ or publish-sc/):
 ;   iscc installer\JeffBox.iss
-;   iscc /DSourceDir="C:\path\to\fd" /DOutputDir="C:\path\to\out" installer\JeffBox.iss
+;   iscc /DSourceDir="C:\path\to\release" /DOutputDir="C:\path\to\out" installer\JeffBox.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.0"
+  #define MyAppVersion "1.4.0"
 #endif
 #ifndef SourceDir
   #define SourceDir GetEnv("TEMP") + "\jeffbox-publish"
@@ -49,7 +49,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "autostart"; Description: "Start JeffBox silently in system tray on Windows sign-in"; GroupDescription: "Startup options:"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\JeffBox.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\JeffBox-SelfContainedFast.exe"; DestDir: "{app}"; DestName: "JeffBox.exe"; Flags: ignoreversion
+
+[INI]
+Filename: "{app}\JeffBox.installed"; Section: "JeffBox"; Key: "Channel"; String: "Offline"
+
+[UninstallDelete]
+Type: files; Name: "{app}\JeffBox.installed"
 
 [Icons]
 Name: "{group}\JeffBox"; Filename: "{app}\JeffBox.exe"
@@ -58,7 +64,9 @@ Name: "{autodesktop}\JeffBox"; Filename: "{app}\JeffBox.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JeffBox"; ValueData: """{app}\JeffBox.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
-; Native uninstall fallback cleanup (works even if .NET 9 Desktop Runtime was removed before uninstall)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "JeffBox"; Flags: dontcreatekey deletevalue; Tasks: not autostart
+Root: HKCU; Subkey: "Software\JeffBox\Setup"; ValueType: string; ValueName: "ApplyStartupFor"; ValueData: "{app}\JeffBox.exe"; Flags: uninsdeletevalue uninsdeletekeyifempty
+; Native fallback cleanup if the application executable is missing.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "JeffBox"; Flags: dontcreatekey uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\Applications\JeffBox.exe"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\JeffBox.Markdown"; ValueType: none; Flags: dontcreatekey uninsdeletekey
@@ -73,80 +81,6 @@ Filename: "{app}\JeffBox.exe"; Parameters: "--quit"; Flags: runhidden waituntilt
 Filename: "{app}\JeffBox.exe"; Parameters: "--unregister"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "JeffBoxUnregister"
 
 [Code]
-function HasDotNet9DesktopInReg(const RootKey: Integer): Boolean;
-var
-  Names: TArrayOfString;
-  I: Integer;
-begin
-  Result := False;
-  if RegGetValueNames(RootKey,
-    'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
-  begin
-    for I := 0 to GetArrayLength(Names) - 1 do
-    begin
-      if Pos('9.', Names[I]) = 1 then
-      begin
-        Result := True;
-        Exit;
-      end;
-    end;
-  end;
-end;
-
-function HasDotNet9DesktopInDir(const BaseDir: String): Boolean;
-var
-  FindRec: TFindRec;
-  SearchPath: String;
-begin
-  Result := False;
-  if BaseDir = '' then
-    Exit;
-  SearchPath := AddBackslash(BaseDir) + 'shared\Microsoft.WindowsDesktop.App\9.*';
-  if FindFirst(SearchPath, FindRec) then
-  begin
-    try
-      Result := True;
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
-function IsDotNet9DesktopInstalled(): Boolean;
-var
-  Dir: String;
-begin
-  Result := HasDotNet9DesktopInReg(HKLM64);
-  if not Result then
-    Result := HasDotNet9DesktopInReg(HKLM32);
-  if not Result then
-    Result := HasDotNet9DesktopInDir(GetEnv('DOTNET_ROOT'));
-  if not Result then
-  begin
-    Dir := GetEnv('ProgramW6432');
-    if Dir <> '' then
-      Result := HasDotNet9DesktopInDir(AddBackslash(Dir) + 'dotnet');
-  end;
-end;
-
-function InitializeSetup(): Boolean;
-var
-  ErrCode: Integer;
-begin
-  Result := True;
-  if (not IsDotNet9DesktopInstalled()) and (not WizardSilent()) then
-  begin
-    if SuppressibleMsgBox(
-      'JeffBox (Framework-Dependent) requires .NET 9 Desktop Runtime (x64), which was not detected on this PC.' + #13#10 + #13#10 +
-      'Would you like to open the official Microsoft .NET 9 download page in your browser?' + #13#10 +
-      '(You can still continue installing JeffBox now.)',
-      mbConfirmation, MB_YESNO, IDNO) = IDYES then
-    begin
-      ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/9.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
-    end;
-  end;
-end;
-
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExistingExe: String;
@@ -154,9 +88,10 @@ var
 begin
   Result := '';
   ExistingExe := ExpandConstant('{app}\JeffBox.exe');
-  if FileExists(ExistingExe) then
+  if FileExists(ExistingExe) and CheckForMutexes('Local\JeffBox.SingleInstance') then
   begin
-    Exec(ExistingExe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if (not Exec(ExistingExe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+      Result := 'JeffBox could not save and exit. Check your files, close JeffBox, and try again.';
   end;
 end;
 

@@ -155,8 +155,11 @@ public static class Pinyin
         var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length == 0) return 0;
 
-        var initials = nameInitials ?? GetInitials(name);
-        var pathLeaf = ExtractPathLeaf(path);
+        return ScoreTerms(terms, name, nameInitials ?? GetInitials(name), path, ExtractPathLeaf(path), arguments);
+    }
+
+    internal static int? ScoreTerms(string[] terms, string name, string initials, string path, string pathLeaf, string? arguments)
+    {
         int total = 0;
 
         foreach (var term in terms)
@@ -199,7 +202,7 @@ public static class Pinyin
     static int MaxScore(int? current, int candidate) =>
         current.HasValue ? Math.Max(current.Value, candidate) : candidate;
 
-    static string ExtractPathLeaf(string path)
+    internal static string ExtractPathLeaf(string path)
     {
         if (string.IsNullOrEmpty(path)) return "";
         if (Uri.TryCreate(path, UriKind.Absolute, out var uri) && !uri.IsFile && !uri.IsUnc)

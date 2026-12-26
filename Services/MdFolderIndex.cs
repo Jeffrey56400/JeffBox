@@ -79,6 +79,8 @@ public sealed class MdFolderIndex
     }
 
     bool _hadEnumerationErrors;
+    int _readErrorCount;
+    public int ReadErrorCount { get { lock (_gate) return _readErrorCount; } }
 
     /// <summary>测试用：替换目录枚举。返回的序列若在遍历时抛错，索引应跳过该目录而不是整次失败。</summary>
     internal static Func<string, IEnumerable<string>>? EnumerateDirectoriesOverride;
@@ -96,6 +98,7 @@ public sealed class MdFolderIndex
             _totalBytes = 0;
             _isTruncated = false;
             _hadEnumerationErrors = false;
+            _readErrorCount = 0;
         }
     }
 
@@ -125,6 +128,7 @@ public sealed class MdFolderIndex
             int keptCount = 0;
             long keptBytes = 0;
             bool truncated = false;
+            int readErrors = 0;
 
             // FileInfo 磁盘采样全部在 _gate 锁外进行，避免阻塞 UI 线程 Search / Clear；
             // 中途取消直接退出，绝不提前改写 _folder / _docs / _totalBytes
@@ -155,6 +159,7 @@ public sealed class MdFolderIndex
                 }
                 catch (Exception ex)
                 {
+                    readErrors++;
                     AppLog.Warn("MdFolderIndexStat", $"Failed to stat {f}", ex);
                 }
             }
@@ -182,6 +187,8 @@ public sealed class MdFolderIndex
                 }
                 catch (Exception ex)
                 {
+                    seen.Remove(item.Path);
+                    readErrors++;
                     AppLog.Warn("MdFolderIndexRead", $"Failed to read {item.Path}", ex);
                 }
             }
@@ -224,16 +231,32 @@ public sealed class MdFolderIndex
                 _totalBytes = _docs.Values.Sum(d => d.Length);
                 _isTruncated = truncated;
                 _hadEnumerationErrors = hadEnumErrors;
+                _readErrorCount = readErrors;
                 return _docs.Count;
             }
         }, ct);
     }
 
-    public List<MdSearchHit> Search(string query, int maxResults = 200)
+    public List<MdSearchHit> Search(string query, int maxResults = 200, CancellationToken ct = default) =>
+        SearchCore(query, maxResults, ct, documents: false);
+
+    internal List<MdSearchHit> SearchDocuments(string query, int maxResults, CancellationToken ct) =>
+        SearchCore(query, maxResults, ct, documents: true);
+
+    static int FileRank(IndexedDoc doc, string query)
+    {
+        var name = Path.GetFileName(doc.RelativePath.AsSpan());
+        if (name.Equals(query, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileNameWithoutExtension(name).Equals(query, StringComparison.OrdinalIgnoreCase)) return 3;
+        if (name.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 2;
+        return name.Contains(query, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+    }
+
+    List<MdSearchHit> SearchCore(string query, int maxResults, CancellationToken ct, bool documents)
     {
         var hits = new List<MdSearchHit>();
         var q = query.Trim();
-        if (q.Length == 0) return hits;
+        if (q.Length == 0 || maxResults <= 0) return hits;
 
         List<IndexedDoc> candidates;
         lock (_gate)
@@ -251,6 +274,7 @@ public sealed class MdFolderIndex
                         // ASCII 词表按整词建索引：查询英文/数字前缀或子串（>=2 字符）时，取所有包含该子串词键的文档并集
                         foreach (var kv in _inverted)
                         {
+                            ct.ThrowIfCancellationRequested();
                             if (kv.Key.Contains(tok, StringComparison.OrdinalIgnoreCase))
                             {
                                 posting ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -274,9 +298,20 @@ public sealed class MdFolderIndex
                         intersect.IntersectWith(posting);
                     if (intersect.Count == 0) break;
                 }
-                candidates = intersect == null
-                    ? _docs.Values.ToList()
-                    : intersect.Where(_docs.ContainsKey).Select(p => _docs[p]).ToList();
+                if (intersect == null || intersect.Count == _docs.Count)
+                    candidates = _docs.Values.ToList();
+                else if (!documents)
+                    candidates = intersect.Where(_docs.ContainsKey).Select(p => _docs[p]).ToList();
+                else
+                {
+                    // A filename match does not require a match in the body index.
+                    candidates = new List<IndexedDoc>(intersect.Count);
+                    foreach (var doc in _docs.Values)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (intersect.Contains(doc.Path) || FileRank(doc, q) > 0) candidates.Add(doc);
+                    }
+                }
             }
             else
             {
@@ -284,23 +319,62 @@ public sealed class MdFolderIndex
             }
         }
 
-        candidates.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath));
-
-        foreach (var doc in candidates)
+        // Compute filename affinity once per candidate, not once per comparison.
+        IEnumerable<IndexedDoc> ordered;
+        if (documents)
+            ordered = candidates.OrderByDescending(d => FileRank(d, q))
+                .ThenBy(d => d.RelativePath, StringComparer.OrdinalIgnoreCase);
+        else
         {
-            ScanDocLines(doc, q, hits, maxResults);
+            candidates.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath));
+            ordered = candidates;
+        }
+        foreach (var doc in ordered)
+        {
+            ct.ThrowIfCancellationRequested();
+            int before = hits.Count;
+            ScanDocLines(doc, q, hits, documents ? before + 1 : maxResults, ct);
+            if (documents && hits.Count == before && FileRank(doc, q) > 0)
+                hits.Add(new MdSearchHit(doc.Path, doc.RelativePath, doc.Title, 0, 0, 0, PreviewText(doc.Text)));
             if (hits.Count >= maxResults) break;
         }
         return hits;
     }
 
-    static void ScanDocLines(IndexedDoc doc, string query, List<MdSearchHit> hits, int maxResults)
+    static string PreviewText(string text)
+    {
+        // Filename-only hits have no matched line. Avoid showing front matter or reopening the file.
+        bool frontMatter = false;
+        int number = 0;
+        foreach (var raw in text.AsSpan().EnumerateLines())
+        {
+            if (++number > 80) break;
+            var line = raw.Trim();
+            if (number == 1 && line.SequenceEqual("---")) { frontMatter = true; continue; }
+            if (frontMatter)
+            {
+                if (line.SequenceEqual("---") || line.SequenceEqual("...")) frontMatter = false;
+                continue;
+            }
+            var heading = line.TrimStart('#');
+            if (heading.Length < line.Length && !heading.IsEmpty && char.IsWhiteSpace(heading[0]))
+                line = heading.TrimStart();
+            if (line.IsEmpty) continue;
+            if (line.Length <= 96) return line.ToString();
+            int end = char.IsHighSurrogate(line[95]) ? 95 : 96;
+            return line[..end].ToString() + "…";
+        }
+        return "";
+    }
+
+    static void ScanDocLines(IndexedDoc doc, string query, List<MdSearchHit> hits, int maxResults, CancellationToken ct)
     {
         var text = doc.Text;
         int pos = 0;
         int lineNo = 0;
         while (pos <= text.Length)
         {
+            if ((lineNo & 127) == 0) ct.ThrowIfCancellationRequested();
             int nl = text.IndexOf('\n', pos);
             int end = nl >= 0 ? nl : text.Length;
             int len = end - pos;
@@ -326,6 +400,8 @@ public sealed class MdFolderIndex
     {
         int start = Math.Max(0, col - 24);
         int end = Math.Min(line.Length, col + matchLen + 56);
+        if (start > 0 && char.IsLowSurrogate(line[start])) start--;
+        if (end < line.Length && char.IsHighSurrogate(line[end - 1])) end++;
         var slice = line[start..end].Trim().ToString();
         if (start > 0) slice = "…" + slice;
         if (end < line.Length) slice += "…";

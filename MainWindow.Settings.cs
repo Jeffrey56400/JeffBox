@@ -37,16 +37,20 @@ public partial class MainWindow
 
     // ---------- 开机自启 ----------
 
-    void SetAutoStart(bool on)
+    bool SetAutoStart(bool on)
     {
         try
         {
             SystemIntegration.SetAutoStart(on);
+            if (!AppPaths.IsSandbox && SystemIntegration.IsAutoStartRegistered() != on)
+                throw new InvalidOperationException("Autostart registration did not match the requested value.");
+            return true;
         }
         catch (Exception ex)
         {
             AppLog.Error("MainWindow.SetAutoStart", ex);
             ShowTrayWarning(Loc.Get("SettingsTitle"), Loc.Get("Shell.AutoStartFail"));
+            return false;
         }
     }
 
@@ -146,6 +150,8 @@ public partial class MainWindow
         HkTodo.RefreshLocale();
         HkMd.RefreshLocale();
         HkLaunch.RefreshLocale();
+        HkSearch.RefreshLocale();
+        HkCapture.RefreshLocale();
         ApplyHwMonitorLanguage();
         BackupLabelTb.Text = Loc.Get("BackupLabel");
         BackupExportBtn.Content = Loc.Get("BackupExport");
@@ -255,6 +261,11 @@ public partial class MainWindow
         SyncAccentSwatchColors();
         SyncCloseBehavior();
         AutoStartToggle.IsChecked = _settings.AutoStart;
+        AutoUpdateToggle.IsChecked = _settings.AutoCheckUpdates;
+        LowPowerToggle.IsChecked = _settings.LowPowerMode;
+        MiniSearchToggle.IsChecked = _settings.CompactGlobalSearch;
+        CompactTasksToggle.IsChecked = _settings.CompactTasks;
+        UpdateMirrorsToggle.IsChecked = _settings.UseUpdateMirrors;
         SyncLaunchHide();
         SyncMdAssoc();
         SyncHotkeyChecks();
@@ -273,13 +284,10 @@ public partial class MainWindow
 
         SettingsOverlay.Visibility = Visibility.Visible;
         _settingsShownAt = Environment.TickCount64;
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140));
-        var slide = new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(160))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        SettingsCard.BeginAnimation(UIElement.OpacityProperty, fade);
-        SettingsSlide.BeginAnimation(TranslateTransform.YProperty, slide);
+        SettingsCard.Opacity = 1;
+        SettingsSlide.Y = 0;
+        SettingsCard.BeginAnimation(UIElement.OpacityProperty, Motion.Enabled ? Motion.Transition(0, 1, 140) : null);
+        SettingsSlide.BeginAnimation(TranslateTransform.YProperty, Motion.Enabled ? Motion.Transition(8, 0, 160) : null);
 
         UpdateActiveSettingsCategoryFromScroll();
         FocusSettingsOnOpen();
@@ -433,6 +441,77 @@ public partial class MainWindow
         SwitchAccentColor(accent);
     }
 
+    void CustomAccent_Click(object sender, RoutedEventArgs e)
+    {
+        var normalized = AppSettings.NormalizeAccentColor(CustomAccentText.Text);
+        CustomAccentHint.Visibility = normalized.StartsWith('#') ? Visibility.Collapsed : Visibility.Visible;
+        if (normalized.StartsWith('#')) SwitchAccentColor(normalized);
+    }
+
+    void MiniSearch_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.CompactGlobalSearch = MiniSearchToggle.IsChecked == true;
+        _settings.Save();
+    }
+
+    void AppearanceSettings_Click(object sender, RoutedEventArgs e) => ShowAppearance();
+
+    internal void ShowAppearance()
+    {
+        if (!IsEnabled || Views.ThemeDialog.IsOpen || _shutdown.IsClosingCommitted) return;
+        var dialog = new Views.AppearanceWindow(this) { Owner = this };
+        dialog.ShowDialog();
+        if (!_shutdown.IsClosingCommitted)
+        {
+            SyncThemeChecks();
+            SyncAccentChecks();
+            SyncAccentSwatchColors();
+            ApplyWindowBackdrop();
+        }
+    }
+
+    internal void PreviewAppearance(AppearancePreferences look)
+    {
+        _launchView?.ApplyAppearance(look);
+        _mdView?.ApplyReadingAppearance(look);
+    }
+
+    void DisplayPreferences_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.LowPowerMode = LowPowerToggle.IsChecked == true;
+        Application.Current.Resources["DisableDecoration"] = _settings.LowPowerMode || SystemParameters.HighContrast;
+        UpdateDetailDrawerShadow();
+        if (_settings.LowPowerMode) ClearSearchCache();
+        foreach (Window window in Application.Current.Windows)
+        {
+            if (window is Views.ToolWindowBase tool) tool.RefreshChrome();
+            else if (window is Views.HardwareMonitorWindow monitor) monitor.RefreshDecoration();
+        }
+        _settings.CompactTasks = CompactTasksToggle.IsChecked == true;
+        ApplyTrendPreference();
+        _settings.Save();
+        ApplyWindowBackdrop();
+        ApplyTaskDensity();
+        UpdateStats();
+    }
+
+    void ApplyTaskDensity() => Resources["TodoPadding"] = _settings.CompactTasks
+        ? new Thickness(9, 3, 9, 3) : new Thickness(11, 8, 11, 8);
+
+    void CompletePulse_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { IsChecked: true } box) Motion.Pulse(box);
+    }
+
+    void NavIndicator_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Motion.Enabled || sender is not Control c ||
+            c.Template.FindName("ActivePill", c) is not UIElement { IsVisible: true } pill) return;
+        var scale = new ScaleTransform();
+        pill.RenderTransform = scale;
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, Motion.Transition(.35, 1, 140));
+    }
+
     void SwitchTheme(string theme)
     {
         if (string.Equals(_settings.Theme, theme, StringComparison.OrdinalIgnoreCase)) return;
@@ -482,6 +561,11 @@ public partial class MainWindow
             SetAccentEmerald.IsChecked = accent == Theme.AccentEmerald;
             SetAccentViolet.IsChecked = accent == Theme.AccentViolet;
             SetAccentAmber.IsChecked = accent == Theme.AccentAmber;
+            SetAccentAurora.IsChecked = accent == Theme.AccentAurora;
+            SetAccentForest.IsChecked = accent == Theme.AccentForest;
+            SetAccentGraphite.IsChecked = accent == Theme.AccentGraphite;
+            CustomAccentText.Text = accent.StartsWith('#') ? accent : Theme.GetAccentPreviewColor(accent).ToString().Remove(1, 2);
+            CustomAccentHint.Visibility = Visibility.Collapsed;
         }
         finally
         {
@@ -504,6 +588,9 @@ public partial class MainWindow
         AccentDotEmerald.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentEmerald));
         AccentDotViolet.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentViolet));
         AccentDotAmber.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentAmber));
+        AccentDotAurora.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentAurora));
+        AccentDotForest.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentForest));
+        AccentDotGraphite.Fill = MakeFrozen(Theme.GetAccentPreviewColor(Theme.AccentGraphite));
     }
 
     void SwitchLanguage(string lang)
@@ -533,9 +620,13 @@ public partial class MainWindow
         if (AutoStartToggle.IsChecked == null) return;
         var on = AutoStartToggle.IsChecked == true;
         if (_settings.AutoStart == on) return;
+        if (!SetAutoStart(on))
+        {
+            AutoStartToggle.IsChecked = _settings.AutoStart;
+            return;
+        }
         _settings.AutoStart = on;
         _settings.Save();
-        SetAutoStart(on);
     }
 
     // ---------- MD 文件关联 ----------
@@ -545,6 +636,7 @@ public partial class MainWindow
         if (MdAssocToggle.IsChecked == null) return;
         var on = MdAssocToggle.IsChecked == true;
         if (_settings.MdAssociate == on) return;
+        if (on) _settings.RegisterOpenWith = true;
         _settings.MdAssociate = on;
         _settings.Save();
         ApplyMdAssociation(on);
@@ -576,6 +668,7 @@ public partial class MainWindow
                 return;
 
             SystemIntegration.RemoveAllIntegration();
+            _settings.RegisterOpenWith = false;
             _settings.AutoStart = false;
             _settings.MdAssociate = false;
             _settings.Save();
@@ -614,58 +707,6 @@ public partial class MainWindow
         if (detail.Length == 0)
             return Loc.Get("Shell.UpdateFailed");
         return Loc.F("Shell.UpdateFailedDetailFmt", detail);
-    }
-
-    async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (_checkingUpdates) return;
-        _checkingUpdates = true;
-        CheckUpdateBtn.IsEnabled = false;
-        CheckUpdateBtn.Content = Loc.Get("Shell.UpdateChecking");
-        try
-        {
-            var result = await UpdateChecker.CheckLatestAsync(AppVersion, _lifecycleCts.Token);
-            if (_lifecycleCts.IsCancellationRequested) return;
-
-            switch (result.Status)
-            {
-                case UpdateStatus.UpdateAvailable:
-                    if (await Views.ThemeDialog.ConfirmAsync(
-                            Loc.F("Shell.UpdateAvailableFmt", result.LatestVersion ?? "", result.CurrentVersion),
-                            Loc.Get("Shell.UpdateDownload")))
-                    {
-                        var url = result.ReleaseUrl ?? UpdateChecker.ReleasesPageUrl;
-                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                    }
-                    break;
-                case UpdateStatus.UpToDate:
-                    await Views.ThemeDialog.AlertAsync(
-                        Loc.Get("Shell.UpdateTitle"),
-                        Loc.F("Shell.UpdateUpToDateFmt", result.CurrentVersion));
-                    break;
-                default:
-                    await Views.ThemeDialog.AlertAsync(
-                        Loc.Get("Shell.UpdateTitle"),
-                        DescribeUpdateFailure(result.ErrorMessage));
-                    break;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("MainWindow.CheckUpdate", ex);
-            await Views.ThemeDialog.AlertAsync(
-                Loc.Get("Shell.UpdateTitle"),
-                DescribeUpdateFailure(ex.Message));
-        }
-        finally
-        {
-            _checkingUpdates = false;
-            CheckUpdateBtn.IsEnabled = true;
-            CheckUpdateBtn.Content = Loc.Get("Shell.UpdateBtn");
-        }
     }
 
     internal void ShowFirstRunGuide()
@@ -709,6 +750,25 @@ public partial class MainWindow
     {
         if (LaunchHideToggle == null) return;
         LaunchHideToggle.IsChecked = AppSettings.Current.HideAfterLaunch;
+        LaunchHistoryToggle.IsChecked = AppSettings.Current.RecentLaunchesEnabled;
+        ClearLaunchHistory.IsEnabled = AppSettings.Current.LaunchVisits.Count > 0;
+    }
+
+    void LaunchHistoryToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        var settings = AppSettings.Current;
+        bool enabled = LaunchHistoryToggle.IsChecked == true;
+        if (!IsLoaded || settings.RecentLaunchesEnabled == enabled) return;
+        settings.RecentLaunchesEnabled = enabled;
+        settings.Save();
+        _launchView?.RefreshLaunchHistory();
+    }
+
+    async void ClearLaunchHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await Views.LaunchToolView.ConfirmClearHistoryAsync()) return;
+        _launchView?.RefreshLaunchHistory();
+        SyncLaunchHide();
     }
 
     void LaunchHideToggle_Changed(object sender, RoutedEventArgs e)
@@ -843,6 +903,7 @@ public partial class MainWindow
             SetHwShowVram.IsChecked = showVram;
             SetHwShowNet.IsChecked = showNet;
             SetHwShowDisk.IsChecked = showDisk;
+            ApplyTrendPreference();
 
             bool isVert = string.Equals(_settings.HwMonitorLayout, "vertical", StringComparison.OrdinalIgnoreCase);
             SetHwLayoutHoriz.IsChecked = !isVert;
@@ -1016,6 +1077,22 @@ public partial class MainWindow
 
     void SetHwFontSizeSlider_DragCompleted(object sender, DragCompletedEventArgs e) =>
         FlushPendingHwSettingsSave();
+
+    void SetTrends_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_hwMonitorUiReady || _hwUiSyncing) return;
+        _settings.HwMonitorShowTrends = SetHwTrends.IsChecked == true;
+        ApplyTrendPreference();
+        SaveHwSettingsNow();
+    }
+
+    void ApplyTrendPreference()
+    {
+        bool visible = _settings.HwMonitorShowTrends && !_settings.LowPowerMode;
+        SetHwTrends.IsChecked = visible;
+        SetHwTrends.IsEnabled = !_settings.LowPowerMode;
+        _hwMonitorWindow?.SetTrends(visible);
+    }
 
     void SetHwShowMetric_Changed(object sender, RoutedEventArgs e)
     {

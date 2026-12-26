@@ -220,7 +220,8 @@ public class Fix1130ReminderTests
                 // 点横幅「推迟1小时」：须对新 VM 生效并解除已通知标记，让提醒能再次触发
                 var snooze1h = (Button)win.FindName("BannerSnooze1hBtn");
                 snooze1h.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert.True(moved.DueAt > DateTime.Now.AddMinutes(50));
+                Assert.True(moved.Item.SnoozedUntil > DateTime.Now.AddMinutes(50));
+                Assert.True(moved.DueAt <= DateTime.Now);
                 Assert.DoesNotContain(moved.Id, notified);
                 Assert.False(GetField<bool>(win, "_reminderShowing"));
             }

@@ -2,6 +2,7 @@
 param(
     [string]$OutputDir = (Join-Path $env:TEMP "jeffbox-publish"),
     [switch]$IncludeBuildServers,
+    [string]$InstallerCompiler = "",
     [switch]$RefreshRepoArtifacts
 )
 
@@ -42,16 +43,18 @@ New-Item -ItemType Directory -Force -Path $resolvedOut | Out-Null
 
 $stageRoot = Join-Path $resolvedOut ("_stage_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $profiles = @(
-    @{ Profile = "FrameworkDependent"; OutName = "JeffBox.exe"; CleanReleaseObj = $true },
-    @{ Profile = "SelfContained"; OutName = "JeffBox-SelfContained.exe"; CleanReleaseObj = $true },
-    @{ Profile = "SelfContainedFast"; OutName = "JeffBox-SelfContainedFast.exe"; CleanReleaseObj = $false }
+    @{ Profile = "FrameworkDependent"; OutName = "JeffBox.exe" },
+    @{ Profile = "SelfContained"; OutName = "JeffBox-SelfContained.exe" },
+    @{ Profile = "SelfContainedFast"; OutName = "JeffBox-SelfContainedFast.exe" }
 )
 
 $publishedArtifacts = New-Object System.Collections.Generic.List[string]
-$releaseObjDir = Join-Path $repoRoot "obj\Release"
 
-# 本脚本自己的固定产物（三个 exe 与校验和清单）
-$fixedArtifacts = @($profiles | ForEach-Object { $_.OutName }) + @("SHA256SUMS.txt")
+
+$version = ([xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $csproj)).SelectSingleNode("/Project/PropertyGroup/Version").InnerText
+if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version." }
+$archive = "JeffBox-SelfContainedFast.zip"
+$fixedArtifacts = @($profiles | ForEach-Object { $_.OutName }) + @($archive, "JeffBox-Setup-$version.exe", "SHA256SUMS.txt", "latest.json")
 
 # 清理固定产物：脚本开始时清掉上一轮遗留，失败时清掉本轮已拷贝的半成品。
 # 否则中途失败时输出目录会新旧混装、SHA256SUMS.txt 与实际二进制不匹配
@@ -68,10 +71,6 @@ $cleanFixedArtifacts = {
 
 try {
     foreach ($entry in $profiles) {
-        if ($entry.CleanReleaseObj -and (Test-Path $releaseObjDir)) {
-            Remove-Item -Path $releaseObjDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-
         $stageDir = Join-Path $stageRoot $entry.Profile
         New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
@@ -79,6 +78,7 @@ try {
         $args = @(
             "publish", $csproj,
             "-p:PublishProfile=$($entry.Profile)",
+            "--artifacts-path", (Join-Path $stageRoot ("work-" + $entry.Profile)),
             "-m:1",
             "-p:PublishReadyToRunCrossgen2ExtraArgs=--parallelism:2",
             "-o", $stageDir,
@@ -104,6 +104,16 @@ try {
         $publishedArtifacts.Add($entry.OutName)
     }
 
+    # A portable Fast update downloads one compressed payload and verifies the inner binary too.
+    Compress-Archive -LiteralPath (Join-Path $resolvedOut "JeffBox-SelfContainedFast.exe") -DestinationPath (Join-Path $resolvedOut $archive) -CompressionLevel Optimal
+    $publishedArtifacts.Add($archive)
+
+    if ($InstallerCompiler) {
+        $iss = Join-Path $repoRoot "installer\JeffBox.iss"
+        & $InstallerCompiler "/DMyAppVersion=$version" "/DSourceDir=$resolvedOut" "/DOutputDir=$resolvedOut" $iss
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed: $LASTEXITCODE" }
+        $publishedArtifacts.Add("JeffBox-Setup-$version.exe")
+    }
     $sumLines = New-Object System.Collections.Generic.List[string]
     $summary = New-Object System.Collections.Generic.List[object]
     foreach ($name in $publishedArtifacts) {
@@ -122,6 +132,8 @@ try {
     $sumsPath = Join-Path $resolvedOut "SHA256SUMS.txt"
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+
+    & (Join-Path $PSScriptRoot 'New-UpdateFeed.ps1') -OutputDir $resolvedOut
 
     if ($RefreshRepoArtifacts) {
         function Copy-WithLockedExeFallback([string]$SourcePath, [string]$DestPath) {
@@ -147,7 +159,7 @@ try {
         $repoPublishScDir = Join-Path $repoRoot "publish-sc"
         New-Item -ItemType Directory -Force -Path $repoPublishDir | Out-Null
         New-Item -ItemType Directory -Force -Path $repoPublishScDir | Out-Null
-        Copy-WithLockedExeFallback (Join-Path $resolvedOut "JeffBox.exe") (Join-Path $repoPublishDir "JeffBox.exe")
+        Copy-WithLockedExeFallback (Join-Path $resolvedOut "JeffBox-SelfContainedFast.exe") (Join-Path $repoPublishDir "JeffBox.exe")
         Copy-WithLockedExeFallback (Join-Path $resolvedOut "JeffBox-SelfContained.exe") (Join-Path $repoPublishScDir "JeffBox.exe")
         Write-Host "Refreshed repository binaries: publish\JeffBox.exe and publish-sc\JeffBox.exe"
     }
@@ -163,7 +175,11 @@ catch {
     throw
 }
 finally {
-    if (Test-Path $stageRoot) {
-        Remove-Item -Path $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $stageRoot) {
+        $stageFull = [System.IO.Path]::GetFullPath($stageRoot)
+        if ([System.IO.Path]::GetDirectoryName($stageFull).Equals($trimmedOut, [StringComparison]::OrdinalIgnoreCase) -and
+            [System.IO.Path]::GetFileName($stageFull) -match '^_stage_[0-9a-f]{8}$') {
+            Remove-Item -LiteralPath $stageFull -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }

@@ -10,20 +10,26 @@ public enum UpdateStatus
     Failed,
 }
 
-public sealed record ReleaseInfo(string TagName, string ReleaseUrl, string? Name = null);
+public sealed record ReleaseInfo(string TagName, string ReleaseUrl, string? Name = null)
+{
+    public IReadOnlyList<ReleaseAsset> Assets { get; init; } = [];
+}
+
+public sealed record ReleaseAsset(string Name, string Sha256, long Size, long AssetId = 0);
 
 public sealed record UpdateCheckResult(
     UpdateStatus Status,
     string CurrentVersion,
     string? LatestVersion = null,
     string? ReleaseUrl = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null)
+{
+    public string? Source { get; init; }
+    public IReadOnlyList<ReleaseAsset> Assets { get; init; } = [];
+}
 
-/// <summary>
-/// 手动更新检查器：仅在用户点击触发时联网查询 GitHub Releases 最新版本，超时 10 秒。
-/// tag_name 解析与版本比较均为纯函数，可脱离网络做单元测试。
-/// </summary>
-public static class UpdateChecker
+/// <summary>Stable releases and bounded fallback routes for JeffBox.</summary>
+public static partial class UpdateChecker
 {
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/Jeffrey56400/JeffBox/releases/latest";
     public const string ReleasesPageUrl = "https://github.com/Jeffrey56400/JeffBox/releases";
@@ -32,13 +38,16 @@ public static class UpdateChecker
     static readonly string UserAgentValue =
         typeof(UpdateChecker).Assembly.GetName().Version is { } v
             ? $"JeffBox/{v.Major}.{v.Minor}.{v.Build}"
-            : "JeffBox/1.2.0";
+            : "JeffBox/1.4.0";
 
     static readonly Lazy<HttpClient> LazyClient = new(() =>
     {
-        var client = new HttpClient { Timeout = HttpTimeout };
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+        }) { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgentValue);
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     });
 
@@ -200,12 +209,16 @@ public static class UpdateChecker
             if (string.IsNullOrEmpty(tag))
                 return null;
 
+            if (root.TryGetProperty("draft", out var draft) && draft.ValueKind is JsonValueKind.True ||
+                root.TryGetProperty("prerelease", out var preview) && preview.ValueKind is JsonValueKind.True)
+                return null;
+
             string releaseUrl = ReleasesPageUrl;
             if (root.TryGetProperty("html_url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
             {
                 var rawUrl = urlEl.GetString()?.Trim();
                 if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) &&
-                    (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+                    IsStableTag(tag) && uri.AbsoluteUri == $"{ReleasesPageUrl}/tag/{tag}")
                 {
                     releaseUrl = uri.ToString();
                 }
@@ -215,7 +228,7 @@ public static class UpdateChecker
             if (root.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
                 name = nameEl.GetString()?.Trim();
 
-            return new ReleaseInfo(tag, releaseUrl, name);
+            return new ReleaseInfo(tag, releaseUrl, name) { Assets = ParseAssets(root, tag) };
         }
         catch (JsonException)
         {
@@ -223,58 +236,9 @@ public static class UpdateChecker
         }
     }
 
-    public static async Task<UpdateCheckResult> CheckLatestAsync(
-        string currentVersion,
-        CancellationToken ct = default,
-        HttpClient? httpClient = null)
-    {
-        var curDisplay = NormalizeDisplayVersion(currentVersion);
-        if (!TryParseSemVer(currentVersion, out _, out _))
-        {
-            AppLog.Warn("UpdateChecker", $"Invalid current version: {currentVersion}");
-            return new UpdateCheckResult(UpdateStatus.Failed, curDisplay, ErrorMessage: "Invalid current version");
-        }
-        try
-        {
-            var client = httpClient ?? LazyClient.Value;
-            using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
-            if (!req.Headers.UserAgent.Any())
-                req.Headers.UserAgent.ParseAdd(UserAgentValue);
-            if (!req.Headers.Accept.Any())
-                req.Headers.Accept.ParseAdd("application/vnd.github+json");
+    public static Task<UpdateCheckResult> CheckLatestAsync(string currentVersion,
+        CancellationToken ct = default, HttpClient? httpClient = null, bool useMirrors = true,
+        UpdateDiagnostics? diagnostics = null) =>
+        QueryRoutesAsync(currentVersion, httpClient ?? LazyClient.Value, useMirrors, ct, diagnostics);
 
-            using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                var err = $"HTTP {(int)resp.StatusCode}";
-                AppLog.Warn("UpdateChecker", $"Update check returned {err}");
-                return new UpdateCheckResult(UpdateStatus.Failed, curDisplay, ErrorMessage: err);
-            }
-
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var info = ParseReleaseJson(json);
-            if (info == null || !TryParseSemVer(info.TagName, out _, out _))
-            {
-                AppLog.Warn("UpdateChecker", "Invalid release metadata returned from GitHub.");
-                return new UpdateCheckResult(UpdateStatus.Failed, curDisplay, ErrorMessage: "Invalid release metadata");
-            }
-
-            var latestDisplay = NormalizeDisplayVersion(info.TagName);
-            var hasUpdate = IsNewerVersion(currentVersion, info.TagName);
-            return new UpdateCheckResult(
-                hasUpdate ? UpdateStatus.UpdateAvailable : UpdateStatus.UpToDate,
-                curDisplay,
-                latestDisplay,
-                info.ReleaseUrl);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn("UpdateChecker", "Failed to check for updates", ex);
-            return new UpdateCheckResult(UpdateStatus.Failed, curDisplay, ErrorMessage: ex.Message);
-        }
-    }
 }

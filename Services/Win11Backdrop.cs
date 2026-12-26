@@ -143,9 +143,21 @@ public static class Win11Backdrop
         return BackdropTier.Win10Solid;
     }
 
-    public static BackdropTier Apply(Window window, IntPtr hwnd, bool isDark)
+    internal static Thickness MaximizedMargin(DpiScale dpi)
+    {
+        uint x = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchX));
+        uint y = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchY));
+        int horizontal = Native.GetSystemMetricsForDpiSafe(32, x);
+        int vertical = Native.GetSystemMetricsForDpiSafe(33, y);
+        int padding = Native.GetSystemMetricsForDpiSafe(92, x);
+        return WindowBounds.ComputeMaximizedMargin(horizontal, vertical, padding, dpi.DpiScaleX, dpi.DpiScaleY);
+    }
+
+    public static BackdropTier Apply(Window window, IntPtr hwnd, bool isDark, bool solid = false)
     {
         var tier = ResolveTier();
+        if (tier == BackdropTier.Win11Mica && (solid || SystemParameters.HighContrast))
+            tier = BackdropTier.Win11RoundSolid;
         if (window == null)
             return tier;
 

@@ -19,6 +19,8 @@ public class AppSettings
     public string HotkeyTodo { get; set; } = "";
     public string HotkeyMd { get; set; } = "";
     public string HotkeyLaunch { get; set; } = "";
+    public string HotkeySearch { get; set; } = "";
+    public string HotkeyCapture { get; set; } = "Ctrl+Alt+J";
 
     /// <summary>独立硬件监控悬浮窗全局开关快捷键，空串表示停用</summary>
     public string HotkeyHwMonitor { get; set; } = "";
@@ -31,9 +33,21 @@ public class AppSettings
 
     /// <summary>强调色预设：blue / system / emerald / violet / amber</summary>
     public string AccentColor { get; set; } = Services.Theme.AccentBlue;
+    public bool LowPowerMode { get; set; }
+    public bool CompactGlobalSearch { get; set; } = true;
+    public List<SmartList> SmartLists { get; set; } = [];
+    public AppearancePreferences Appearance { get; set; } = new();
+    public bool CompactTasks { get; set; }
+    public int FocusMinutes { get; set; } = 25;
+    public bool FocusBarPinned { get; set; } = true;
 
     /// <summary>启动器视图模式：grid / list</summary>
     public string LauncherViewMode { get; set; } = "grid";
+    public string LauncherLayout { get; set; } = "tabs";
+    internal const string DefaultDockMode = "smart";
+    public string LauncherDockMode { get; set; } = DefaultDockMode;
+    public bool RecentLaunchesEnabled { get; set; } = true;
+    public List<LaunchVisit> LaunchVisits { get; set; } = [];
 
     /// <summary>窗口始终置顶（Pin / Always on Top）</summary>
     public bool AlwaysOnTop { get; set; }
@@ -59,6 +73,11 @@ public class AppSettings
 
     /// <summary>开机自启动</summary>
     public bool AutoStart { get; set; }
+    public bool RegisterOpenWith { get; set; } = true;
+
+    public bool AutoCheckUpdates { get; set; }
+    public bool UseUpdateMirrors { get; set; } = true;
+    public DateTime? LastUpdateCheckUtc { get; set; }
 
     /// <summary>启动 / 快捷方式呼出时窗口出现的位置：remember(默认) / screen(鼠标屏居中) / near(鼠标附近)</summary>
     public string OpenPosition { get; set; } = "remember";
@@ -74,6 +93,9 @@ public class AppSettings
 
     /// <summary>待办是否显示日历面板</summary>
     public bool TodoCalendarView { get; set; }
+    public bool TodoTimelineView { get; set; }
+
+    public int TrashRetentionDays { get; set; } = 7;
 
     /// <summary>MD 工具分屏实时预览开关</summary>
     public bool MdSplit { get; set; }
@@ -124,6 +146,7 @@ public class AppSettings
     public bool HwMonitorShowVram { get; set; } = true;
     public bool HwMonitorShowNet { get; set; } = true;
     public bool HwMonitorShowDisk { get; set; } = true;
+    public bool HwMonitorShowTrends { get; set; }
 
     static string Dir => AppPaths.DataDir;
     static string FilePath => Path.Combine(Dir, "settings.json");
@@ -270,6 +293,11 @@ public class AppSettings
         s.HotkeyTodo ??= "";
         s.HotkeyMd ??= "";
         s.HotkeyLaunch ??= "";
+        s.HotkeySearch = s.HotkeySearch?.Trim() ?? "";
+        s.HotkeyCapture = s.HotkeyCapture?.Trim() ?? "";
+        if (new[] { s.Hotkey, s.HotkeyTodo, s.HotkeyMd, s.HotkeyLaunch, s.HotkeySearch, s.HotkeyHwMonitor }
+            .Any(h => string.Equals(h?.Trim(), s.HotkeyCapture, StringComparison.OrdinalIgnoreCase)))
+            s.HotkeyCapture = "";
         s.HotkeyHwMonitor = string.IsNullOrWhiteSpace(s.HotkeyHwMonitor) ? "" : s.HotkeyHwMonitor.Trim();
         // Language/Theme 归一到合法常量：界面语言判断与设置页单选都用精确等值比较，
         // "zh-CN"/"en-US"/"Dark" 之类的手写值不归一会让两组单选全部落空
@@ -285,7 +313,14 @@ public class AppSettings
                     ? Services.Theme.System
                     : Services.Theme.Light;
         s.AccentColor = NormalizeAccentColor(s.AccentColor);
+        s.FocusMinutes = Math.Clamp(s.FocusMinutes, 1, 120);
         s.LauncherViewMode = NormalizeLauncherViewMode(s.LauncherViewMode);
+        s.LauncherLayout = NormalizeLauncherLayout(s.LauncherLayout);
+        s.LauncherDockMode = NormalizeDockMode(s.LauncherDockMode);
+        if (s.TodoCalendarView) s.TodoTimelineView = false;
+        LaunchHistory.Normalize(s);
+        s.SmartLists = SmartList.Normalize(s.SmartLists);
+        s.Appearance = (s.Appearance ?? new()).Normalize();
         s.RecentMd ??= "";
         s.RecentFiles ??= new List<string>();
         s.RecentFiles.RemoveAll(string.IsNullOrWhiteSpace);
@@ -295,6 +330,7 @@ public class AppSettings
         s.TodoSort = string.IsNullOrWhiteSpace(s.TodoSort) ? "manual" : s.TodoSort;
         if (!double.IsFinite(s.MdSplitRatio)) s.MdSplitRatio = 0.5;
         s.MdSearchFolder ??= "";
+        s.TrashRetentionDays = Math.Clamp(s.TrashRetentionDays, 0, 90);
 
         s.HwMonitorDevice = string.IsNullOrWhiteSpace(s.HwMonitorDevice) ? "" : s.HwMonitorDevice.Trim();
         var rawAnchor = s.HwMonitorAnchor?.Trim().ToLowerInvariant();
@@ -327,16 +363,27 @@ public class AppSettings
         var raw = value?.Trim();
         if (string.IsNullOrEmpty(raw))
             return Services.Theme.AccentBlue;
-        if (raw.Equals(Services.Theme.AccentSystem, StringComparison.OrdinalIgnoreCase))
-            return Services.Theme.AccentSystem;
-        if (raw.Equals(Services.Theme.AccentEmerald, StringComparison.OrdinalIgnoreCase))
-            return Services.Theme.AccentEmerald;
-        if (raw.Equals(Services.Theme.AccentViolet, StringComparison.OrdinalIgnoreCase))
-            return Services.Theme.AccentViolet;
-        if (raw.Equals(Services.Theme.AccentAmber, StringComparison.OrdinalIgnoreCase))
-            return Services.Theme.AccentAmber;
-        return Services.Theme.AccentBlue;
+        if (raw.Length == 7 && raw[0] == '#' && raw.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0)
+            return raw.ToUpperInvariant();
+        return Services.Theme.AccentPresets.FirstOrDefault(p => p.Equals(raw, StringComparison.OrdinalIgnoreCase))
+            ?? Services.Theme.AccentBlue;
     }
+
+    public static string NormalizeLauncherLayout(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "focus" => "focus",
+        "sidebar" => "sidebar",
+        _ => "tabs"
+    };
+
+    public static string NormalizeDockMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "smart" => "smart",
+        "pins" => "pins",
+        "full" => "full",
+        "hidden" => "hidden",
+        _ => DefaultDockMode
+    };
 
     public static string NormalizeLauncherViewMode(string? value)
     {
@@ -348,27 +395,39 @@ public class AppSettings
 
     internal void Normalize() => Normalize(this);
 
-    public void Save()
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool PendingSave { get; private set; }
+
+    public void Save() => TrySave();
+
+    internal SaveResult TrySave()
     {
-        if (LastLoadFailed || SuppressSaveForRestore) return;
+        if (LastLoadFailed || SuppressSaveForRestore) return SaveResult.Protected;
         Exception? saveFailure = null;
         lock (SyncLock)
         {
-            if (LastLoadFailed || SuppressSaveForRestore) return;
+            if (LastLoadFailed || SuppressSaveForRestore) return SaveResult.Protected;
             try
             {
                 Directory.CreateDirectory(Dir);
                 var json = JsonSerializer.Serialize(this, AppSettingsJsonContext.Default.AppSettings);
                 AtomicFile.WriteAllText(FilePath, json);
+                PendingSave = false;
             }
             catch (Exception ex)
             {
                 AppLog.Error("AppSettings.Save", ex, $"Failed to save {FilePath}");
+                PendingSave = true;
                 saveFailure = ex;
             }
         }
         // 锁外触发，避免订阅者回调再入 AppSettings 的锁导致死锁
-        if (saveFailure != null) RaiseSaveFailed(saveFailure);
+        if (saveFailure != null)
+        {
+            RaiseSaveFailed(saveFailure);
+            return SaveResult.Failed;
+        }
+        return new(SaveOutcome.Saved, DataChanges.Record(Dir));
     }
 
     /// <summary>用户确认后重置损坏的设置：解除只读保护、写入全新安装缺省设置并刷新 Current 实例</summary>

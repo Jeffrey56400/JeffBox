@@ -4,6 +4,14 @@ public sealed partial class Loc
 {
     static IEnumerable<KeyValuePair<string, (string Zh, string En)>> MdStrings() => new Dictionary<string, (string Zh, string En)>
     {
+        ["Md.Compare"] = ("对比", "Compare"),
+        ["Md.EditorVersion"] = ("当前编辑内容", "Your edits"),
+        ["Md.DiskVersion"] = ("磁盘上的内容", "On disk"),
+        ["Md.ReplaceDisk"] = ("覆盖原文件", "Replace on disk"),
+        ["Md.ConfirmReplace"] = ("确定用当前内容替换磁盘文件？\n{0}", "Replace the file with your edits?\n{0}"),
+        ["Md.Conflict"] = ("磁盘内容已变更，请对比或另存。", "File changed. Compare or save a copy."),
+        ["Md.ImageSaveFailed"] = ("有图片未能复制。已保留源图，请检查目标 assets 文件夹后重试。", "Some images could not be copied. Check the assets folder and retry."),
+        ["Md.IndexReadErrors"] = ("{0} 个文件读取失败，已从结果中排除", "{0} unreadable files omitted"),
         ["Md.ReadOnlyFile"] = ("只读", "Read-only"),
         ["Md.ErrorTitle"] = ("操作失败", "Operation Failed"),
         ["Md.OpenFailedFmt"] = ("无法打开文件：{0}", "Could not open file: {0}"),
@@ -26,6 +34,11 @@ public sealed partial class Loc
         ["Md.ExportFailedFmt"] = ("导出失败：{0}", "Export failed: {0}"),
         ["Md.BatchPickSource"] = ("选择包含 Markdown 文档的文件夹", "Select source folder with Markdown files"),
         ["Md.BatchPickOutput"] = ("选择 HTML 输出文件夹", "Select output folder for HTML files"),
+        ["Md.BatchConflicts"] = ("已有 {0} 个同名文件，如何处理？\n{1}", "{0} files already exist. How should they be handled?\n{1}"),
+        ["Md.BatchSkip"] = ("跳过同名文件", "Skip existing files"),
+        ["Md.BatchRename"] = ("为新文件自动改名", "Choose new names"),
+        ["Md.BatchReplace"] = ("覆盖已有文件", "Replace existing files"),
+        ["Md.BatchSkipped"] = ("已跳过 {0} 个文件", "Skipped {0} files"),
         ["Md.BatchEmpty"] = ("所选文件夹内没有找到 .md / .markdown 文件", "No .md / .markdown files found in the selected folder"),
         ["Md.BatchDoneFmt"] = ("批量导出完成：成功 {0} 个，失败 {1} 个\n输出位置：{2}", "Batch export complete: {0} succeeded, {1} failed\nOutput: {2}"),
         ["Md.SearchDocs"] = ("全文检索", "Search Docs"),

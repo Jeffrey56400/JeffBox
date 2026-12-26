@@ -67,6 +67,8 @@ public partial class MdToolView : UserControl
 
     MdDocument _doc = MarkdownLite.Parse("");
     long _docVersion;
+    long _editorRevision;
+    long _renderedRevision;
     ObservableCollection<MdBlock> _previewBlocks = new();
     VirtualizingStackPanel? _previewVsp;
     ScrollViewer? _previewHost;
@@ -117,6 +119,7 @@ public partial class MdToolView : UserControl
     }
 
     public bool IsDirty => _dirty;
+    internal bool DraftPending { get; private set; }
 
     string CurrentText => _readOnly ? _docText : Editor.Text;
 
@@ -197,6 +200,7 @@ public partial class MdToolView : UserControl
         // 启动提示里已拒绝过草稿恢复：本视图不再自动弹第二次恢复确认（一次性消费）
         if (_startupDraftPromptDeclined)
         {
+            _deferredDraft = true;
             _startupDraftPromptDeclined = false;
             _recoveryChecked = true;
         }
@@ -232,6 +236,7 @@ public partial class MdToolView : UserControl
         if (sender is not VirtualizingStackPanel vsp) return;
         _previewVsp = vsp;
         _previewHost = FindAncestor<ScrollViewer>(vsp);
+        QueueReadingPosition();
         _selection.AttachPanel(vsp);
         if (_pendingJumpBlock >= 0)
         {
@@ -310,6 +315,7 @@ public partial class MdToolView : UserControl
         SaveDraftNow();
     }
 
+    readonly string _draftOwner = AppPaths.DataDir;
     bool _discardUnsavedDraft;
     bool _leaveDraftOnDisk;
 
@@ -338,12 +344,12 @@ public partial class MdToolView : UserControl
         _draftTimer.Stop();
         _watcherTimer.Stop();
         _suppressRecheckTimer.Stop();
-        if (!_leaveDraftOnDisk)
+        if (!_leaveDraftOnDisk && string.Equals(_draftOwner, AppPaths.DataDir, StringComparison.OrdinalIgnoreCase))
         {
             // 仍是脏的且用户没有选择「不保存」：留给下次启动恢复。关机时窗口被关掉不能把刚写的草稿清掉。
             if (_dirty && !_discardUnsavedDraft)
                 SaveDraftNow();
-            else
+            else if (!_deferredDraft)
                 MdDraftStore.Clear();
         }
         StopWatcher();
@@ -486,6 +492,7 @@ public partial class MdToolView : UserControl
                     return false;
             }
 
+            _deferredDraft = false;
             RestoreDraft(draft);
             return true;
         }
@@ -577,9 +584,11 @@ public partial class MdToolView : UserControl
         _fileLocked = false;
         Editor.IsReadOnly = false;
         Editor.Text = draft.Content;
+        RememberImages(draft.Content, reset: true);
         _loading = false;
 
         _encoding = MdFileIo.ResolveEncoding(draft.EncodingWebName, draft.HasBom);
+        _baseDigest = draft.BaseDigest;
         // 草稿里的 FilePath 来自磁盘文件 / 备份包，不可信：只接受绝对路径的 .md / .markdown / .txt，
         // 否则按未命名文档恢复（内容不丢，但 Ctrl+S 不会把内容写进任意文件）
         var linkFile = IsAcceptableDraftFilePath(draft.FilePath) ? draft.FilePath : null;
@@ -588,6 +597,8 @@ public partial class MdToolView : UserControl
             _file = linkFile;
             RecordDiskStamp(_file);
             StartWatcher(_file);
+            try { if (_baseDigest != MdFileIo.DiskDigest(_file)) ShowConflict(); }
+            catch (IOException) { ShowConflict(); }
         }
         else
         {
@@ -613,6 +624,7 @@ public partial class MdToolView : UserControl
     {
         if (dirty) _discardUnsavedDraft = false;
         _dirty = dirty;
+        DraftPending = dirty;
         if (dirty && !_readOnly && !_fileLocked)
         {
             _draftTimer.Stop();
@@ -628,16 +640,28 @@ public partial class MdToolView : UserControl
     /// <summary>立刻把未保存笔记写入草稿。关机、注销时调用，不等 1.5 秒定时器。</summary>
     public void FlushDraft() => SaveDraftNow();
 
-    void SaveDraftNow()
+    internal SaveResult TryFlushDraft() => SaveDraftNow();
+
+    SaveResult SaveDraftNow()
     {
         // 与 HostWindow_Closed 同口径：用户已选「不保存」、或导入备份后要求保留磁盘草稿时，不把当前内容写成草稿
         // （关机 / 注销 / 失活 / 定时器都走这里，否则刚被放弃的内容会在下次启动时又弹出恢复提示）
-        if (!_dirty || _readOnly || _fileLocked || _discardUnsavedDraft || _leaveDraftOnDisk) return;
-        MdDraftStore.Save(_file, _encoding, Editor.Text);
+        if (!_dirty || _readOnly || _fileLocked || _discardUnsavedDraft || _leaveDraftOnDisk)
+            return SaveResult.Unchanged;
+        if (!string.Equals(_draftOwner, AppPaths.DataDir, StringComparison.OrdinalIgnoreCase))
+            return SaveResult.Protected;
+        if (!ProtectDeferredDraft()) return SaveResult.Failed;
+        RememberImages(Editor.Text);
+        var result = MdDraftStore.TrySave(_file, _encoding, Editor.Text, _baseDigest);
+        DraftPending = !result.Success;
+        if (result.Success) _draftTimer.Stop();
+        if (!result.Success) PathLabel.ToolTip = Loc.Get("Shell.SaveFailedMsg");
+        return result;
     }
 
     void UpdatePathLabel()
     {
+        RelatedTasksBtn.Visibility = _file == null ? Visibility.Collapsed : Visibility.Visible;
         DirtyDot.Visibility = _dirty ? Visibility.Visible : Visibility.Collapsed;
         var display = _file ?? Loc.Get("MdUntitled");
         if (_readOnly) display += " · " + Loc.Get("MdReadOnlyHint");
@@ -723,6 +747,7 @@ public partial class MdToolView : UserControl
         s.RecentFiles.RemoveAll(f => f.Equals(_file, StringComparison.OrdinalIgnoreCase));
         s.RecentFiles.Insert(0, _file);
         if (s.RecentFiles.Count > 10) s.RecentFiles.RemoveRange(10, s.RecentFiles.Count - 10);
+        LaunchHistory.RecordNote(s, _file);
         s.Save();
     }
 
@@ -807,9 +832,11 @@ public partial class MdToolView : UserControl
         _fileActionBusy = true;
         try
         {
-            if (!await ConfirmDiscardAsync()) return;
+            if (!await ConfirmDiscardAsync() || !ProtectDeferredDraft()) return;
             _loading = true;
             _file = null;
+            _baseDigest = null;
+            _undoImageLines.Clear();
             UpdateLinkBaseDir();
             _docText = "";
             _encoding = MdFileIo.Utf8NoBom;
@@ -879,7 +906,12 @@ public partial class MdToolView : UserControl
         {
             var info = new FileInfo(path);
             var isLargeReadOnly = info.Length > ReadOnlyBytes;
-            var (text, encoding) = MdFileIo.ReadSmart(path);
+            var bytes = File.ReadAllBytes(path);
+            var (text, encoding) = MdFileIo.DecodeSmart(bytes);
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            if (!ProtectDeferredDraft()) throw new IOException("Cannot preserve the previous draft.");
+            _baseDigest = digest;
+            RememberImages(text, reset: true);
 
             _loading = true;
             _readOnly = isLargeReadOnly;
@@ -974,11 +1006,10 @@ public partial class MdToolView : UserControl
 
         Dispatcher.BeginInvoke(() =>
         {
-            if (Editor.LineCount <= 0) return;
-            int clamped = Math.Clamp(lineIdx, 0, Editor.LineCount - 1);
-            int charIdx = Editor.GetCharacterIndexFromLineIndex(clamped);
-            if (charIdx >= 0) Editor.Select(charIdx, 0);
-            Editor.ScrollToLine(clamped);
+            int offset = OffsetForLine(Editor.Text, lineIdx);
+            Editor.Select(offset, 0);
+            int visual = Editor.GetLineIndexFromCharacterIndex(offset);
+            if (visual >= 0) Editor.ScrollToLine(visual);
             Editor.Focus();
         }, DispatcherPriority.Loaded);
     }
@@ -993,7 +1024,7 @@ public partial class MdToolView : UserControl
 
     bool Save()
     {
-        if (_readOnly) return true;
+        if (_readOnly || (_file != null && !_dirty)) return true;
         if (_file == null || _fileLocked) return SaveAs();
         return WriteTo(_file);
     }
@@ -1009,7 +1040,9 @@ public partial class MdToolView : UserControl
         return WriteTo(dlg.FileName);
     }
 
-    bool WriteTo(string path)
+    bool WriteTo(string path) => WriteDocument(path, null);
+
+    bool WriteDocument(string path, string? approvedDigest)
     {
         try
         {
@@ -1017,11 +1050,20 @@ public partial class MdToolView : UserControl
             var prevFile = _file;
             var wasReadOnly = _readOnly;
             var linkDirBefore = (string?)PreviewList.GetValue(MarkdownLite.LinkBaseDirProperty);
+            if (!ProtectDeferredDraft()) throw new IOException("Cannot preserve a deferred draft.");
+            var sameFile = prevFile != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(prevFile),
+                StringComparison.OrdinalIgnoreCase);
+            var expected = approvedDigest ?? (sameFile ? _baseDigest : MdFileIo.DiskDigest(path));
+            RememberImages(text);
+            var sourceAssets = MdClipboard.GetAssetsDir(prevFile, MdDraftStore.DraftAssetsDir);
+            if (!sameFile && !MdClipboard.MigrateDraftAssets(ImageReferences(text), sourceAssets, path))
+            {
+                SaveDraftNow();
+                _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.ImageSaveFailed"));
+                return false;
+            }
+            _baseDigest = MdFileIo.WriteVersion(path, text, _encoding, expected);
             _suppressWatchUntil = Environment.TickCount64 + 1500;
-            MdFileIo.WriteSmart(path, text, _encoding);
-
-            if (prevFile == null)
-                MdClipboard.MigrateDraftAssets(text, MdDraftStore.DraftAssetsDir, path);
 
             _file = path;
             var linkDir = UpdateLinkBaseDir();
@@ -1071,6 +1113,12 @@ public partial class MdToolView : UserControl
                 RenderPreviewFull();
             }
             return true;
+        }
+        catch (MdConflictException)
+        {
+            ShowConflict();
+            SaveDraftNow();
+            return false;
         }
         catch (Exception ex)
         {
@@ -1244,7 +1292,8 @@ public partial class MdToolView : UserControl
         try
         {
             var info = new FileInfo(_file);
-            if (info.LastWriteTimeUtc.Ticks == _lastDiskWriteTicks && info.Length == _lastDiskLength)
+            if (info.LastWriteTimeUtc.Ticks == _lastDiskWriteTicks && info.Length == _lastDiskLength &&
+                (_readOnly || _baseDigest == MdFileIo.DiskDigest(_file)))
                 return;
         }
         catch (Exception ex)
@@ -1283,7 +1332,7 @@ public partial class MdToolView : UserControl
                 if (!string.Equals(_file, targetFile, StringComparison.OrdinalIgnoreCase) || !File.Exists(targetFile))
                     return;
             }
-            int line = !_previewMode ? Math.Max(0, Editor.GetFirstVisibleLineIndex()) : 0;
+            int line = !_previewMode ? GetEditorAnchorLine() : 0;
             LoadFile(targetFile, line > 0 ? line : null);
         }
         catch (Exception ex)
@@ -1362,6 +1411,7 @@ public partial class MdToolView : UserControl
 
     void ToggleMode()
     {
+        if (_reading) { LeaveReading(); return; }
         if (_readOnly) return;
         if (_splitActive)
         {
@@ -1398,6 +1448,7 @@ public partial class MdToolView : UserControl
 
     void EnterEditModeCore(bool persist)
     {
+        _reading = false;
         if (_readOnly) { EnterPreviewModeCore(persist: false); return; }
         int previewLine = GetPreviewTopSourceLine();
 
@@ -1412,7 +1463,7 @@ public partial class MdToolView : UserControl
         Dispatcher.BeginInvoke(() =>
         {
             if (previewLine > 0 && Editor.LineCount > 0)
-                Editor.ScrollToLine(Math.Clamp(previewLine, 0, Editor.LineCount - 1));
+                ScrollEditorToSourceLine(previewLine);
             Editor.Focus();
         }, DispatcherPriority.Loaded);
     }
@@ -1420,7 +1471,7 @@ public partial class MdToolView : UserControl
     void UpdateSplitState()
     {
         bool canSplit = !_readOnly && ActualWidth >= SplitMinWidth;
-        bool shouldSplit = canSplit && _splitWanted;
+        bool shouldSplit = !_reading && canSplit && _splitWanted;
         SplitBtn.IsEnabled = canSplit;
         SplitBtn.ToolTip = Loc.Get(canSplit ? "Md.SplitTip" : "Md.SplitTooNarrowTip");
 
@@ -1494,6 +1545,7 @@ public partial class MdToolView : UserControl
         ApplySegmentVisual(SplitBtn, isSplit);
         ApplySegmentVisual(ModeBtn, isPreview);
         UpdateOutlineControls();
+        UpdateReadingChrome();
     }
 
     static void ApplySegmentVisual(Button btn, bool active)
@@ -1560,6 +1612,10 @@ public partial class MdToolView : UserControl
         if (shouldShow && IsNarrowSidebarWidth && FolderSearchPanel.Visibility == Visibility.Visible)
             shouldShow = false;
         OutlinePanel.Visibility = shouldShow ? Visibility.Visible : Visibility.Collapsed;
+        if (shouldShow && OutlineList.ItemsSource == null) BindOutline();
+        else if (!shouldShow) OutlineList.ItemsSource = null;
+        ReaderChapters.IsEnabled = hasHeadings;
+        QueueReadingPosition();
 
         if (shouldShow)
             OutlineToggleBtn.SetResourceReference(BackgroundProperty, "Pill");
@@ -1589,8 +1645,13 @@ public partial class MdToolView : UserControl
         _selection.ClearSelection();
         _selection.ClearFindHighlight();
         _doc = MarkdownLite.Parse(CurrentText);
+        _renderedRevision = _editorRevision;
         _docVersion++;
         _previewBlocks = new ObservableCollection<MdBlock>(_doc.Blocks);
+        var cache = _previewBlocks.Count > 1000
+            ? new VirtualizationCacheLength(.25, .5) : new VirtualizationCacheLength(1, 1);
+        if (VirtualizingPanel.GetCacheLength(PreviewList) != cache)
+            VirtualizingPanel.SetCacheLength(PreviewList, cache);
         PreviewList.ItemsSource = _previewBlocks;
         RebuildOutlineFromDoc();
         _selection.RefreshVisualTree();
@@ -1599,6 +1660,7 @@ public partial class MdToolView : UserControl
     void ApplyIncrementalPreviewUpdate()
     {
         var newDoc = MarkdownLite.Parse(CurrentText);
+        _renderedRevision = _editorRevision;
         var oldBlocks = _doc.Blocks;
         var newBlocks = newDoc.Blocks;
 
@@ -1678,42 +1740,22 @@ public partial class MdToolView : UserControl
     void RebuildOutlineFromDoc()
     {
         UpdateOutlineIndicesOnly();
-        OutlineList.Children.Clear();
+        OutlineList.ItemsSource = null;
         UpdateOutlineControls();
+    }
 
-        var tpl = (ControlTemplate)FindResource("OutlineBtnTemplate");
-        var focusStyle = TryFindResource("MdBtnFocusVisual") as Style;
-        for (int i = 0; i < _outline.Count; i++)
-        {
-            var idx = i;
-            var (level, text, _) = _outline[i];
-            var display = text.Length == 0 ? " " : text;
-            var tip = text.Length > 0 ? text : null;
-            var tb = new TextBlock
-            {
-                Text = display,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = tip,
-            };
-            var btn = new Button
-            {
-                Content = tb,
-                ToolTip = tip,
-                FontSize = level <= 1 ? 12 : 11,
-                FontWeight = level <= 1 ? FontWeights.SemiBold : FontWeights.Normal,
-                Margin = new Thickness(6 + (level - 1) * 10, 1, 6, 1),
-                Padding = new Thickness(7, 4.5, 7, 4.5),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = System.Windows.HorizontalAlignment.Left,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                Template = tpl,
-                FocusVisualStyle = focusStyle,
-            };
-            System.Windows.Automation.AutomationProperties.SetName(btn, display);
-            btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, level <= 1 ? "TextMain" : "TextSub");
-            btn.Click += (_, _) => ScrollToHeading(idx);
-            OutlineList.Children.Add(btn);
-        }
+    sealed record OutlineEntry(int Index, int Level, string Title)
+    {
+        public string Label => Title.Length > 180 ? Title[..180] + "…" : Title;
+        public Thickness Indent => new(6 + (Level - 1) * 10, 1, 6, 1);
+    }
+
+    void BindOutline() => OutlineList.ItemsSource = _outline
+        .Select((h, i) => new OutlineEntry(i, h.Level, h.Title)).ToArray();
+
+    void OutlineEntry_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: OutlineEntry row }) ScrollToHeading(row.Index);
     }
 
     /// <summary>O(1) 标题块索引跳转：预览/分屏直接 BringIndexIntoViewPublic，纯编辑态跳对应源码行</summary>
@@ -1749,9 +1791,15 @@ public partial class MdToolView : UserControl
 
     int GetEditorAnchorLine()
     {
-        int line = Editor.GetFirstVisibleLineIndex();
-        if (line >= 0) return line;
-        return Editor.CaretIndex > 0 ? Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex) : 0;
+        var visual = Editor.GetFirstVisibleLineIndex();
+        var offset = visual >= 0 ? Editor.GetCharacterIndexFromLineIndex(visual) : Editor.CaretIndex;
+        return LogicalLineAt(Editor.Text, offset);
+    }
+
+    void ScrollEditorToSourceLine(int line)
+    {
+        int visual = Editor.GetLineIndexFromCharacterIndex(OffsetForLine(Editor.Text, line));
+        if (visual >= 0) Editor.ScrollToLine(visual);
     }
 
     bool IsEditorAtBottom() =>
@@ -1857,6 +1905,7 @@ public partial class MdToolView : UserControl
 
     void PreviewHost_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
+        QueueReadingPosition();
         _selection.RefreshVisualTree();
         if (_splitActive && !_syncingScroll && Math.Abs(e.VerticalChange) >= 0.5 && Editor.LineCount > 0)
         {
@@ -1864,7 +1913,7 @@ public partial class MdToolView : UserControl
             try
             {
                 int line = GetPreviewTopSourceLine();
-                Editor.ScrollToLine(Math.Clamp(line, 0, Editor.LineCount - 1));
+                ScrollEditorToSourceLine(line);
             }
             finally
             {
@@ -2152,12 +2201,21 @@ public partial class MdToolView : UserControl
 
             try
             {
-                var res = await MdExport.BatchExportFolderAsync(srcDlg.FolderName, dstDlg.FolderName, darkTheme);
-                if (res.Succeeded == 0 && res.Failed == 0)
+                async Task<MdExportConflict> Resolve(IReadOnlyList<string> files)
+                {
+                    var message = Loc.F("Md.BatchConflicts", files.Count, string.Join("\n", files.Take(6)));
+                    var choice = await ThemeDialog.ChooseAsync(message, [Loc.Get("Md.BatchSkip"), Loc.Get("Md.BatchRename"),
+                        Loc.Get("Md.BatchReplace")], dangerIndex: 2);
+                    return choice < 0 ? MdExportConflict.Cancel : (MdExportConflict)choice;
+                }
+                var res = await MdExport.BatchExportFolderAsync(srcDlg.FolderName, dstDlg.FolderName, darkTheme, resolve: Resolve);
+                if (res.Cancelled) return;
+                if (res.Succeeded == 0 && res.Failed == 0 && res.Skipped == 0)
                     await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"), Loc.Get("Md.BatchEmpty"));
                 else
                     await ShowAlertAsync(Loc.Get("Md.ExportDoneTitle"),
-                        Loc.F("Md.BatchDoneFmt", res.Succeeded, res.Failed, res.OutputDir));
+                        Loc.F("Md.BatchDoneFmt", res.Succeeded, res.Failed, res.OutputDir) +
+                        (res.Skipped > 0 ? "\n" + Loc.F("Md.BatchSkipped", res.Skipped) : ""));
             }
             catch (Exception ex)
             {
@@ -2209,7 +2267,7 @@ public partial class MdToolView : UserControl
 
         var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            [Path.GetFullPath(_file)] = CurrentText,
+            [Path.GetFullPath(_file)] = ImageReferences(CurrentText),
         };
         var scan = MdAssetCleaner.FindOrphanImages(docDir, overrides);
         if (scan.HadReadErrors)
@@ -2240,7 +2298,15 @@ public partial class MdToolView : UserControl
 
         var owner = Window.GetWindow(this);
         IntPtr hwnd = owner != null ? new System.Windows.Interop.WindowInteropHelper(owner).Handle : IntPtr.Zero;
-        var res = MdAssetCleaner.MoveToRecycleBin(scan.OrphanFiles, hwnd);
+        if (_file == null || !overrides.ContainsKey(Path.GetFullPath(_file))) return;
+        overrides[Path.GetFullPath(_file)] = ImageReferences(CurrentText);
+        var verified = MdAssetCleaner.FindOrphanImages(docDir, overrides);
+        if (verified.HadReadErrors || !verified.OrphanFiles.SequenceEqual(scan.OrphanFiles, StringComparer.OrdinalIgnoreCase))
+        {
+            await ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.CleanOrphanScanFailed"));
+            return;
+        }
+        var res = MdAssetCleaner.MoveToRecycleBin(verified.OrphanFiles, hwnd);
         MdImageCache.Clear();
 
         if (res.FailedCount == 0)
@@ -2305,6 +2371,12 @@ public partial class MdToolView : UserControl
         FolderSearchBox.SelectAll();
     }
 
+    internal void ChooseSearchFolder()
+    {
+        if (FolderSearchPanel.Visibility != Visibility.Visible) ToggleFolderSearchPanel();
+        PickSearchFolderBtn_Click(this, new RoutedEventArgs());
+    }
+
     void PickSearchFolderBtn_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Md.PickFolder") };
@@ -2342,6 +2414,8 @@ public partial class MdToolView : UserControl
             var st = AppSettings.Current;
             if (!string.Equals(st.MdSearchFolder, folder, StringComparison.OrdinalIgnoreCase))
             {
+                if (!string.Equals(st.MdSearchFolder, folder, StringComparison.OrdinalIgnoreCase)
+                    && Window.GetWindow(this) is MainWindow host) host.ClearSearchCache();
                 st.MdSearchFolder = folder;
                 st.Save();
             }
@@ -2349,7 +2423,15 @@ public partial class MdToolView : UserControl
         try
         {
             await _folderIndex.BuildOrRefreshAsync(folder, ct);
+            ct.ThrowIfCancellationRequested();
             RunFolderQuery();
+            if (_folderIndex.ReadErrorCount > 0)
+            {
+                await Task.Delay(1200, ct);
+                await _folderIndex.BuildOrRefreshAsync(folder, ct);
+                ct.ThrowIfCancellationRequested();
+                RunFolderQuery();
+            }
             if (_folderIndex.HadEnumerationErrors && _folderIndex.DocumentCount == 0)
             {
                 _ = ShowAlertAsync(Loc.Get("Md.ErrorTitle"), Loc.Get("Md.IndexFailed"));
@@ -2425,6 +2507,8 @@ public partial class MdToolView : UserControl
         FolderSearchStatusTb.Text = _folderIndex.HadEnumerationErrors
             ? stats + " · " + Loc.Get("Md.IndexPartialHint")
             : stats;
+        if (_folderIndex.ReadErrorCount > 0)
+            FolderSearchStatusTb.Text += " · " + Loc.F("Md.IndexReadErrors", _folderIndex.ReadErrorCount);
     }
 
     void FolderSearchResults_Open(object sender, MouseButtonEventArgs e) => _ = OpenSelectedSearchHitAsync();
@@ -2501,6 +2585,13 @@ public partial class MdToolView : UserControl
     void OnPreviewTaskToggle(MdBlock block, bool isChecked)
     {
         if (_readOnly || _fileLocked || Editor.IsReadOnly) return;
+
+        if (_renderedRevision != _editorRevision || !_previewBlocks.Contains(block))
+        {
+            _splitRenderTimer.Stop();
+            RenderPreviewFull();
+            return;
+        }
 
         int prevSelStart = Editor.SelectionStart;
         int prevSelLen = Editor.SelectionLength;
@@ -2601,6 +2692,7 @@ public partial class MdToolView : UserControl
 
     bool TryHandleClipboardImagePaste()
     {
+        if (!ProtectDeferredDraft()) return false;
         if (!MdClipboard.TryPasteImages(_file, MdDraftStore.DraftAssetsDir, out var relPaths, out var blank))
             return false;
 
@@ -2610,6 +2702,7 @@ public partial class MdToolView : UserControl
             foreach (var rel in relPaths)
                 sb.Append($"![{Loc.Get("ImageAlt")}]({rel})\n");
             var insert = sb.ToString();
+            RememberImages(insert);
             var start = Editor.SelectionStart;
             var selLen = Editor.SelectionLength;
             Editor.Text = Editor.Text.Remove(start, selLen).Insert(start, insert);
@@ -2627,6 +2720,7 @@ public partial class MdToolView : UserControl
 
     void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
+        _editorRevision++;
         if (_loading) return;
         SetDirty(true);
         int len = Editor.Text.Length;
@@ -2678,6 +2772,12 @@ public partial class MdToolView : UserControl
     /// <summary>预览/编辑通用快捷键（挂在 UserControl 级）</summary>
     void View_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F11 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) ToggleReading();
+            return;
+        }
         if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
         {
             if (MoreCommandsPopup.IsOpen)
@@ -2699,6 +2799,14 @@ public partial class MdToolView : UserControl
                 CloseFolderSearchPanel();
                 return;
             }
+            if (_reading) { e.Handled = true; LeaveReading(); return; }
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) ToTaskBtn_Click(sender, e);
+            return;
         }
 
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.F)

@@ -158,16 +158,6 @@ public class LaunchViewTests
         return wb;
     }
 
-    static double RelativeLuminance(Color c)
-    {
-        static double Channel(byte v)
-        {
-            var s = v / 255.0;
-            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
-        }
-        return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
-    }
-
     [Fact]
     public async Task LaunchToolView_TypeToSearch_FocusesSearchBoxFiltersCrossCategoryAndEscClears()
     {
@@ -605,7 +595,7 @@ public class LaunchViewTests
                 Assert.Equal(2, LauncherStorage.Load().Categories[0].Items[0].LaunchCount);
                 Assert.True(File.Exists(AppLog.LogPath));
 
-                // 2) 启动成功：LaunchCount 增加、按热度重排并落盘
+                // Launch counts are immediate, but this visit keeps the same keyboard slots.
                 Assert.True(await view.LaunchCoreAsync(cmdVm, keepOpen: false));
                 Assert.Equal(2, cmdVm.Item.LaunchCount);
                 Assert.Single(launched);
@@ -613,6 +603,9 @@ public class LaunchViewTests
                 Assert.True(await view.LaunchCoreAsync(cmdVm, keepOpen: true));
                 Assert.Equal(3, cmdVm.Item.LaunchCount);
                 Assert.Equal([false, true], launched);
+                Assert.Same(missingVm,tiles.Items[0]);
+                Assert.Same(cmdVm,tiles.Items[1]);
+                view.OnShown();
                 Assert.Equal("CmdOk", ((LaunchToolView.TileVm)tiles.Items[0]).Name);
 
                 LauncherStorage.Flush();
@@ -794,7 +787,7 @@ public class LaunchViewTests
     }
 
     [Fact]
-    public async Task LaunchToolView_DarkThemeIconBacking_FocusVisuals_AndAutomationNames()
+    public async Task LaunchToolView_AdaptiveIconsPreserveArt_FocusVisuals_AndAutomationNames()
     {
         using var scope = new LaunchViewScope(theme: Theme.Light);
         var customPng = scope.PathInData("custom.png");
@@ -833,6 +826,7 @@ public class LaunchViewTests
 
                 var vmWithIcon = (LaunchToolView.TileVm)tiles.Items[0];
                 var vmNoIcon = (LaunchToolView.TileVm)tiles.Items[1];
+                view.Field<CancellationTokenSource?>("_renderCts")?.Cancel();
                 vmWithIcon.Icon = iconBmp;
                 vmNoIcon.Icon = null;
                 WpfStaHost.Pump();
@@ -842,24 +836,18 @@ public class LaunchViewTests
                 lbiWithIcon.ApplyTemplate();
                 lbiNoIcon.ApplyTemplate();
 
-                var frameWithIcon = FindDescendantByName<Border>(lbiWithIcon, "TileIconFrame");
-                var frameNoIcon = FindDescendantByName<Border>(lbiNoIcon, "TileIconFrame");
-                Assert.NotNull(frameWithIcon);
-                Assert.NotNull(frameNoIcon);
-
-                // 浅色主题下磁贴图标框保持透明
-                Assert.Equal(Colors.Transparent, ((SolidColorBrush)frameWithIcon!.Background).Color);
-
-                // 切换到深色主题：有图标磁贴垫浅色底，无图标占位保持透明
+                var artwork = FindDescendantByName<LauncherIcon>(lbiWithIcon, "TileIcon")!;
+                var placeholder = FindDescendantByName<TextBlock>(lbiNoIcon, "TilePlaceholder")!;
+                Assert.Same(iconBmp, artwork.Source);
+                Assert.False(artwork.DarkSurface);
+                Assert.Equal(Visibility.Visible, placeholder.Visibility);
                 Theme.Apply(Theme.Dark);
                 WpfStaHost.Pump();
+                Assert.True(artwork.DarkSurface);
+                Assert.Same(iconBmp, artwork.Source);
+                Assert.Null(FindDescendantByName<Border>(lbiWithIcon, "TileIconFrame"));
+                Assert.Equal(Visibility.Visible, placeholder.Visibility);
 
-                var darkTileBg = ((SolidColorBrush)frameWithIcon.Background).Color;
-                Assert.True(darkTileBg.A == 255 && RelativeLuminance(darkTileBg) > 0.7,
-                    $"Expected light backing in dark mode, got {darkTileBg}");
-                Assert.Equal(Colors.Transparent, ((SolidColorBrush)frameNoIcon!.Background).Color);
-
-                // 编辑面板图标预览在深色模式下也垫浅色底
                 var addBtn = FindControl<Button>(view, "AddBtn");
                 addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 WpfStaHost.Pump();
@@ -869,10 +857,10 @@ public class LaunchViewTests
                 refreshEditIcon.Invoke(view, null);
                 PumpUntil(() => FindControl<System.Windows.Controls.Image>(view, "IconPreview").Visibility == Visibility.Visible);
 
-                var previewFrame = FindControl<Border>(view, "IconPreviewFrame");
-                var previewDarkBg = ((SolidColorBrush)previewFrame.Background).Color;
-                Assert.True(RelativeLuminance(previewDarkBg) > 0.7,
-                    $"Expected light preview backing in dark mode, got {previewDarkBg}");
+                var preview = FindControl<LauncherIcon>(view, "IconPreview");
+                Assert.True(preview.DarkSurface);
+                Assert.NotNull(preview.Source);
+                Assert.Null(view.FindName("IconPreviewFrame"));
 
                 // 交互控件可获焦点、具备 FocusVisualStyle 与 AutomationProperties.Name
                 string[] buttons =

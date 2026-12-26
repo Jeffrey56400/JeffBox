@@ -14,7 +14,7 @@ using TodoApp.Services;
 using TodoApp.Views;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
-using Clipboard = System.Windows.Clipboard;
+using Clipboard = JeffBox.Tests.TestClipboard;
 using Cursors = System.Windows.Input.Cursors;
 using DataFormats = System.Windows.DataFormats;
 using DataObject = System.Windows.DataObject;

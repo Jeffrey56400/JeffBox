@@ -1,0 +1,127 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.AppearanceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+        Title="{Binding [Look.Title], Source={x:Static svc:Loc.Instance}}"
+        Width="750" Height="638" MinWidth="430" MinHeight="365">
+    <Grid Margin="19">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="{Binding [Look.Description], Source={x:Static svc:Loc.Instance}}" TextWrapping="Wrap"
+                   Foreground="{DynamicResource TextSub}" Margin="0,0,0,12"/>
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <Grid x:Name="Surface" SizeChanged="Surface_Changed" Margin="0,0,8,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel VerticalAlignment="Top">
+                    <TextBlock FontWeight="SemiBold" FontSize="15" Text="{Binding [Look.Mode], Source={x:Static svc:Loc.Instance}}" Margin="0,0,0,3"/>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Mode], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="ModeBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Mode], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Shell.AccentLabel], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="AccentBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Shell.AccentLabel], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,4">
+                        <TextBlock Text="{Binding [Style.Color], Source={x:Static svc:Loc.Instance}}" Width="115" VerticalAlignment="Center"/>
+                        <TextBox x:Name="Hex" MaxLength="7" Style="{StaticResource ToolInput}" Padding="8,5" TextChanged="Hex_Changed"
+                                 AutomationProperties.Name="{Binding [Style.Color], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <TextBlock FontWeight="SemiBold" FontSize="15" Text="{Binding [NavLaunch], Source={x:Static svc:Loc.Instance}}" Margin="0,12,0,3"/>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Icon], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="IconBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Icon], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Spacing], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="GapBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Spacing], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,6">
+                        <TextBlock VerticalAlignment="Center" Text="{Binding [Look.Dense], Source={x:Static svc:Loc.Instance}}" Width="115"/>
+                        <CheckBox x:Name="Dense" Click="Density_Click" Style="{StaticResource SwitchCheck}"
+                                  AutomationProperties.Name="{Binding [Look.Dense], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <TextBlock FontWeight="SemiBold" FontSize="15" Text="{Binding [Look.Reading], Source={x:Static svc:Loc.Instance}}" Margin="0,12,0,3"/>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Paper], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="PaperBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Paper], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Width], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="ColumnBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Width], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,5">
+                        <TextBlock VerticalAlignment="Center" Width="115" Text="{Binding [Look.Gap], Source={x:Static svc:Loc.Instance}}"/>
+                        <ComboBox x:Name="ParagraphBox" Style="{StaticResource FlatCombo}" MinHeight="31"
+                                  SelectionChanged="Preference_Changed" AutomationProperties.Name="{Binding [Look.Gap], Source={x:Static svc:Loc.Instance}}"/>
+                    </DockPanel>
+                </StackPanel>
+                <Border x:Name="Sample" Grid.Column="1" Width="325" Margin="24,0,0,0" Padding="14"
+                        VerticalAlignment="Top" Background="{DynamicResource Card}" CornerRadius="12">
+                    <StackPanel>
+                        <DockPanel>
+                            <Border Width="15" Height="15" CornerRadius="5" Background="{DynamicResource Accent}" Margin="0,0,8,0"/>
+                            <TextBlock FontSize="14" FontWeight="SemiBold" Text="{Binding [Look.Preview], Source={x:Static svc:Loc.Instance}}"/>
+                        </DockPanel>
+                        <Border Margin="0,12,0,0" Padding="10,8" CornerRadius="7" Background="{DynamicResource Pill}">
+                            <DockPanel>
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE73E;" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                                <TextBlock Text="{Binding [Look.Example], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            </DockPanel>
+                        </Border>
+                        <WrapPanel Margin="0,10" HorizontalAlignment="Center">
+                                    <StackPanel Margin="{DynamicResource SampleGap}">
+                                        <TextBlock Text="&#xE8B7;" FontSize="{DynamicResource SampleSize}" FontFamily="{StaticResource IconFont}"
+                                                   HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                                        <TextBlock Text="{Binding [Look.SampleFolder], Source={x:Static svc:Loc.Instance}}" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="{DynamicResource SampleGap}">
+                                        <TextBlock Text="&#xE70B;" FontSize="{DynamicResource SampleSize}" FontFamily="{StaticResource IconFont}"
+                                                   HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                                        <TextBlock Text="{Binding [Look.SampleApp], Source={x:Static svc:Loc.Instance}}" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="{DynamicResource SampleGap}">
+                                        <TextBlock Text="&#xE787;" FontSize="{DynamicResource SampleSize}" FontFamily="{StaticResource IconFont}"
+                                                   HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                                        <TextBlock Text="{Binding [Look.SampleClock], Source={x:Static svc:Loc.Instance}}" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                        </WrapPanel>
+                        <ContentControl x:Name="PaperSample" HorizontalContentAlignment="Stretch">
+                            <ContentControl.Template>
+                                <ControlTemplate TargetType="ContentControl">
+                                    <Border Background="{TemplateBinding Background}" Padding="12,14" CornerRadius="9">
+                                        <ContentPresenter/>
+                                    </Border>
+                                </ControlTemplate>
+                            </ContentControl.Template>
+                            <StackPanel x:Name="SampleParagraphs">
+                                <TextBlock Text="{Binding [Look.Example], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextMain}" FontWeight="SemiBold" FontSize="16" Margin="0,0,0,8"/>
+                                <TextBlock Text="{Binding [Look.SampleA], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextBody}" TextWrapping="Wrap" LineHeight="22"/>
+                                <TextBlock x:Name="NextParagraph" Text="{Binding [Look.SampleB], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextBody}" TextWrapping="Wrap" LineHeight="22"/>
+                            </StackPanel>
+                        </ContentControl>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock x:Name="Message" TextWrapping="Wrap" Foreground="{DynamicResource Danger}" FontSize="12"/>
+            <DockPanel>
+                <Button x:Name="SaveLook" DockPanel.Dock="Right" Click="Apply_Click" Style="{StaticResource AddBtn}" Padding="18,7"
+                        Content="{Binding [Style.Apply], Source={x:Static svc:Loc.Instance}}"/>
+                <Button IsCancel="True" DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Margin="6,0" Content="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}"/>
+                <Button Style="{StaticResource ChipBtn}" HorizontalAlignment="Left" Click="Reset_Click" Content="{Binding [Look.Restore], Source={x:Static svc:Loc.Instance}}"/>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</views:ToolWindowBase>

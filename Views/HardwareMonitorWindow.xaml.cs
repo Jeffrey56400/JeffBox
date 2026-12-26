@@ -103,6 +103,7 @@ public partial class HardwareMonitorWindow : Window
     double? _netDownBytesPerSec;
     double? _netUpBytesPerSec;
     double? _diskUsage;
+    bool _diskSpace;
 
     string? _lastNetDownSpeed;
     string _lastNetDownDisplay = "↓--";
@@ -459,7 +460,7 @@ public partial class HardwareMonitorWindow : Window
         double? vramUsage,
         double? netDownBytesPerSec = null,
         double? netUpBytesPerSec = null,
-        double? diskUsage = null)
+        double? diskUsage = null, string? diskSource = null)
     {
         if (_isClosed) return;
         if (!Dispatcher.CheckAccess())
@@ -468,7 +469,7 @@ public partial class HardwareMonitorWindow : Window
             {
                 _ = Dispatcher.BeginInvoke(() => UpdateMetrics(
                     cpuUsage, cpuTemp, gpuUsage, gpuTemp, ramUsage, vramUsage,
-                    netDownBytesPerSec, netUpBytesPerSec, diskUsage));
+                    netDownBytesPerSec, netUpBytesPerSec, diskUsage, diskSource));
             }
             return;
         }
@@ -482,8 +483,16 @@ public partial class HardwareMonitorWindow : Window
         _netDownBytesPerSec = netDownBytesPerSec;
         _netUpBytesPerSec = netUpBytesPerSec;
         _diskUsage = diskUsage;
+        var space = diskSource == "DriveSpace";
+        if (_diskSpace != space)
+        {
+            _trends?[5].Clear();
+            _diskSpace = space;
+            HLblDisk.Text = VLblDisk.Text = space ? "USED" : "DISK";
+        }
 
         ApplyMetricValuesToControls();
+        RecordTrends();
         CheckGhostAndTopmostLightly();
     }
 
@@ -969,6 +978,7 @@ public partial class HardwareMonitorWindow : Window
         HGroupVram.Visibility = groups[3] ? Visibility.Visible : Visibility.Collapsed;
         HGroupNet.Visibility = groups[4] ? Visibility.Visible : Visibility.Collapsed;
         HGroupDisk.Visibility = groups[5] ? Visibility.Visible : Visibility.Collapsed;
+        LayoutTrends(groups);
 
         HDiv1.Visibility = dividers[0] ? Visibility.Visible : Visibility.Collapsed;
         HDiv2.Visibility = dividers[1] ? Visibility.Visible : Visibility.Collapsed;
@@ -1048,8 +1058,11 @@ public partial class HardwareMonitorWindow : Window
         }
     }
 
+    internal void RefreshDecoration() => ApplyThemeAndOpacity();
+
     void ApplyThemeAndOpacity()
     {
+        if (_trends != null) foreach (var chart in _trends) chart.InvalidateVisual();
         bool dark = Theme.IsDark;
         double effectiveOpacity = (_dragUnlocked && _backgroundOpacity < DragUnlockMinBackdropOpacity)
             ? DragUnlockGrabBackdropOpacity
@@ -1132,7 +1145,7 @@ public partial class HardwareMonitorWindow : Window
             ContentHost.Effect = null;
             ContentBorder.Effect = null;
             var shadowColor = Theme.Color("ShadowColor");
-            SurfaceBorder.Effect = CreateFrozenShadow(
+            SurfaceBorder.Effect = AppSettings.Current.LowPowerMode ? null : CreateFrozenShadow(
                 shadowColor,
                 blurRadius: 7,
                 shadowDepth: 2,
@@ -1181,7 +1194,8 @@ public partial class HardwareMonitorWindow : Window
         ApplyUsagePair(HValVramUsage, VValVramUsage, _vramUsage, UsageWarnThreshold, UsageCritThreshold);
         ApplyNetPair(HValNetDown, VValNetDown, _netDownBytesPerSec, "↓", "↓--", "↓0B", ref _lastNetDownSpeed, ref _lastNetDownDisplay);
         ApplyNetPair(HValNetUp, VValNetUp, _netUpBytesPerSec, "↑", "↑--", "↑0B", ref _lastNetUpSpeed, ref _lastNetUpDisplay);
-        ApplyUsagePair(HValDiskUsage, VValDiskUsage, _diskUsage, DiskWarnThreshold, DiskCritThreshold);
+        ApplyUsagePair(HValDiskUsage, VValDiskUsage, _diskUsage,
+            _diskSpace ? 90 : DiskWarnThreshold, _diskSpace ? 97 : DiskCritThreshold);
     }
 
     void ApplyUsagePair(TextBlock hTb, TextBlock vTb, double? value, double warnThreshold, double critThreshold)

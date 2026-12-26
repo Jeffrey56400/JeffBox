@@ -25,6 +25,9 @@ public static class Theme
     public const string AccentEmerald = "emerald";
     public const string AccentViolet = "violet";
     public const string AccentAmber = "amber";
+    public const string AccentAurora = "aurora";
+    public const string AccentForest = "forest";
+    public const string AccentGraphite = "graphite";
 
     public const string CardBorderBrushKey = "CardBorderBrush";
 
@@ -41,6 +44,9 @@ public static class Theme
         AccentEmerald,
         AccentViolet,
         AccentAmber,
+        AccentAurora,
+        AccentForest,
+        AccentGraphite,
     ];
 
     /// <summary>测试注入点：覆盖系统深浅色探测（true = 系统深色，false = 系统浅色；null = 读 HKCU 注册表）</summary>
@@ -457,6 +463,10 @@ public static class Theme
             AccentEmerald => (FromHex("#0F6D4D"), FromHex("#4AD2A0")),
             AccentViolet => (FromHex("#653DC2"), FromHex("#B496FF")),
             AccentAmber => (FromHex("#945400"), FromHex("#F2B441")),
+            AccentAurora => (FromHex("#006882"), FromHex("#55D3EF")),
+            AccentForest => (FromHex("#406527"), FromHex("#A0D778")),
+            AccentGraphite => (FromHex("#414653"), FromHex("#CED2D9")),
+            { Length: 7 } hex when hex[0] == '#' => (FromHex(hex), FromHex(hex)),
             AccentSystem => ResolveSystemSeeds(),
             _ => (FromHex("#005FB8"), FromHex("#6CB0FF")),
         };

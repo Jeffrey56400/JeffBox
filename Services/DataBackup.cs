@@ -36,7 +36,7 @@ public sealed class ImportRollbackIncompleteException : InvalidOperationExceptio
 /// 全量数据备份：把 %APPDATA%\JeffBox 打包成 zip（todos / tools / settings / attachments），
 /// 导入时整目录覆盖并以重启生效。zip 用系统内置 System.IO.Compression，零外部依赖。
 /// </summary>
-public static class DataBackup
+public static partial class DataBackup
 {
     const string PreimportPrefix = "JeffBox-preimport-";
     const string PreimportPattern = "JeffBox-preimport-*.zip";
@@ -204,11 +204,16 @@ public static class DataBackup
     }
 
     /// <summary>把数据目录打包到 zipPath（已存在则原子覆盖；拒绝导出到 DataDir 内部）</summary>
-    public static void Export(string zipPath) =>
-        ExportCore(zipPath, allowAutoBackupsDir: false);
-
-    static void ExportCore(string zipPath, bool allowAutoBackupsDir)
+    public static void Export(string zipPath)
     {
+        lock (ArchiveLock) ExportCore(zipPath, false, "manual");
+    }
+
+    static void ExportCore(string zipPath, bool allowAutoBackupsDir, string kind)
+    {
+        long generation = DataChanges.Generation;
+        if (kind != "raw" && (TodoStorage.HasPendingChanges || LauncherStorage.HasPendingChanges))
+            throw new IOException("Pending changes have not been saved.");
         ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
 
         var dir = AppPaths.DataDir;
@@ -232,22 +237,20 @@ public static class DataBackup
         var tmpZip = Path.Combine(parent ?? TempRoot, $".{Path.GetFileName(zipFull)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            using (var zip = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
+            for (int attempt = 0; ; attempt++)
             {
-                if (Directory.Exists(dir))
-                {
-                    foreach (var file in FsWalk.EnumerateFiles(dir))
-                    {
-                        if (ShouldExcludeFromExport(file, dir))
-                            continue;
-
-                        var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
-                        zip.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
-                    }
-                }
+                WriteArchive(dir, tmpZip, kind, generation);
+                if (kind == "raw") break;
+                var result = ValidateBackup(tmpZip);
+                if (!result.IsValid) throw new InvalidDataException(result.ErrorMessage);
+                if (TodoStorage.HasPendingChanges || LauncherStorage.HasPendingChanges)
+                    throw new IOException("Changes still pending. Retry the backup.");
+                if (generation == DataChanges.Generation) break;
+                if (attempt >= 1) throw new IOException("Data changed while archiving. Retry the backup.");
+                File.Delete(tmpZip);
+                generation = DataChanges.Generation;
             }
-
-            File.Move(tmpZip, zipFull, overwrite: true);
+            File.Move(tmpZip, zipFull, overwrite: kind != "auto");
         }
         catch
         {
@@ -306,10 +309,17 @@ public static class DataBackup
 
     internal static bool TryCreateDailyAutoBackup(int retainCount, DateTime nowLocal, out string? createdZipPath)
     {
+        lock (ArchiveLock)
+            return CreateDailyBackup(retainCount, nowLocal, out createdZipPath);
+    }
+
+    static bool CreateDailyBackup(int retainCount, DateTime nowLocal, out string? createdZipPath)
+    {
         createdZipPath = null;
         try
         {
-            if (TodoStorage.LastLoadFailed || AppSettings.LastLoadFailed || LauncherStorage.LastLoadFailed ||
+            if (TodoStorage.HasPendingChanges || LauncherStorage.HasPendingChanges ||
+                TodoStorage.LastLoadFailed || AppSettings.LastLoadFailed || LauncherStorage.LastLoadFailed ||
                 TodoStorage.SuppressSaveForRestore || AppSettings.SuppressSaveForRestore || LauncherStorage.SuppressSaveForRestore)
                 return false;
 
@@ -326,7 +336,10 @@ public static class DataBackup
 
                 var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
                 if (rel.Equals("todos.json", StringComparison.OrdinalIgnoreCase) ||
-                    rel.Equals("tools.json", StringComparison.OrdinalIgnoreCase))
+                    rel.Equals("tools.json", StringComparison.OrdinalIgnoreCase) ||
+                    rel.Equals("md-drafts/draft.json", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("saved-drafts/", StringComparison.OrdinalIgnoreCase))
                 {
                     hasCoreData = true;
                 }
@@ -340,7 +353,8 @@ public static class DataBackup
                 return false;
 
             var backupsDir = Path.Combine(dir, BackupsSubdirName);
-            var todayZip = Path.Combine(backupsDir, $"{AutoBackupPrefix}{nowLocal:yyyyMMdd}.zip");
+            if (FsWalk.IsExistingLink(backupsDir)) return false;
+            var todayZip = Path.Combine(backupsDir, $"{AutoBackupPrefix}{nowLocal.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.zip");
             if (File.Exists(todayZip))
             {
                 CleanupOldAutoBackups(backupsDir, retainCount);
@@ -358,7 +372,7 @@ public static class DataBackup
                 }
             }
 
-            ExportCore(todayZip, allowAutoBackupsDir: true);
+            ExportCore(todayZip, true, "auto");
             if (File.GetLastWriteTimeUtc(todayZip) < latestDataWriteUtc)
                 File.SetLastWriteTimeUtc(todayZip, latestDataWriteUtc);
 
@@ -396,14 +410,14 @@ public static class DataBackup
     {
         try
         {
-            if (!Directory.Exists(backupsDir)) return;
+            if (!Directory.Exists(backupsDir) || FsWalk.IsExistingLink(backupsDir)) return;
             var keep = Math.Max(0, retainCount);
             var toDelete = OrderAutoBackupFiles(new DirectoryInfo(backupsDir).EnumerateFiles(AutoBackupPattern))
                 .Skip(keep)
                 .ToList();
             foreach (var f in toDelete)
             {
-                try { f.Delete(); }
+                try { if (IsOwned(f, "auto")) f.Delete(); }
                 catch (Exception ex)
                 {
                     AppLog.Warn("DataBackup.AutoBackup", $"Failed pruning old auto-backup {f.FullName}", ex);
@@ -417,7 +431,8 @@ public static class DataBackup
     }
 
     static IEnumerable<FileInfo> OrderAutoBackupFiles(IEnumerable<FileInfo> files) =>
-        files.OrderByDescending(f => TryParseAutoBackupDateKey(f.Name))
+        files.Where(f => TryParseAutoBackupDateKey(f.Name) != 0 && !FsWalk.IsLink(f.FullName))
+             .OrderByDescending(f => TryParseAutoBackupDateKey(f.Name))
              .ThenByDescending(f => f.LastWriteTimeUtc)
              .ThenByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase);
 
@@ -427,7 +442,8 @@ public static class DataBackup
         if (stem.StartsWith(AutoBackupPrefix, StringComparison.OrdinalIgnoreCase))
         {
             var datePart = stem[AutoBackupPrefix.Length..];
-            if (datePart.Length == 8 && int.TryParse(datePart, NumberStyles.None, CultureInfo.InvariantCulture, out var ymd))
+            if (DateTime.TryParseExact(datePart, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) &&
+                int.TryParse(datePart, NumberStyles.None, CultureInfo.InvariantCulture, out var ymd))
                 return ymd;
         }
         return 0;
@@ -437,7 +453,12 @@ public static class DataBackup
     public static string ExportToTemp() =>
         ExportToTemp(TempRoot, DefaultPreimportKeepCount);
 
-    internal static string ExportToTemp(string targetDir, int keepCount = DefaultPreimportKeepCount)
+    internal static string ExportToTemp(string targetDir, int keepCount = DefaultPreimportKeepCount, string? preserve = null)
+    {
+        lock (ArchiveLock) return CreateSafetyArchive(targetDir, keepCount, preserve);
+    }
+
+    static string CreateSafetyArchive(string targetDir, int keepCount, string? preserve)
     {
         Directory.CreateDirectory(targetDir);
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
@@ -449,9 +470,9 @@ public static class DataBackup
             path = Path.Combine(targetDir, $"{PreimportPrefix}{stamp}-{seq}.zip");
         }
 
-        Export(path);
+        ExportCore(path, false, "safety");
         CurrentPreimportCopy = path; // 导入中断标记里要记下这份安全副本的位置
-        CleanupOldPreimports(targetDir, keepCount);
+        CleanupOldPreimports(targetDir, keepCount, preserve, path);
         return path;
     }
 
@@ -459,7 +480,7 @@ public static class DataBackup
     public static void CleanupOldPreimports(int keepCount = DefaultPreimportKeepCount) =>
         CleanupOldPreimports(TempRoot, keepCount);
 
-    internal static void CleanupOldPreimports(string targetDir, int keepCount)
+    internal static void CleanupOldPreimports(string targetDir, int keepCount, string? preserve = null, string? fresh = null)
     {
         try
         {
@@ -467,7 +488,10 @@ public static class DataBackup
             var keep = Math.Max(0, keepCount);
             var files = new DirectoryInfo(targetDir)
                 .EnumerateFiles(PreimportPattern)
-                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Where(f => IsOwned(f, "safety"))
+                .OrderByDescending(f => string.Equals(f.FullName, fresh, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(f => string.Equals(f.FullName, preserve, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
                 .Skip(keep)
                 .ToList();
@@ -476,7 +500,9 @@ public static class DataBackup
             {
                 try
                 {
-                    f.Delete();
+                    if (!string.Equals(f.FullName, preserve, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(f.FullName, fresh, StringComparison.OrdinalIgnoreCase))
+                        f.Delete();
                 }
                 catch (Exception ex)
                 {
@@ -500,6 +526,7 @@ public static class DataBackup
         {
             using var zip = ZipFile.OpenRead(zipPath);
             var hasCoreFile = false;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var totalEntryBytes = 0L;
             var maxEntry = MaxEntryBytesOverride ?? MaxEntryBytes;
             var maxTotal = MaxTotalBytesOverride ?? MaxTotalBytes;
@@ -546,7 +573,14 @@ public static class DataBackup
                 // 与保留集合/保护判定同口径的归一化结果（含反斜杠转斜杠、去首尾空白与斜杠）
                 var norm = NormalizeArchivePath(entry.FullName);
 
-                // 仅校验根层配置文件（不包含子目录中可能的用户文件）
+                if (!seen.Add(norm))
+                    return new(false, "Duplicate archive entry.", norm);
+                if (norm.Equals("md-drafts/draft.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (JsonSerializer.Deserialize(ReadEntryText(entry), MdDraftJsonContext.Default.MdDraftData) == null)
+                        return new(false, "Invalid draft.", norm);
+                }
+                // Validate only application-owned JSON below the root.
                 if (norm.Contains('/')) continue;
 
                 if (norm.Equals("todos.json", StringComparison.OrdinalIgnoreCase))
@@ -573,7 +607,17 @@ public static class DataBackup
                 }
             }
 
-            if (!hasCoreFile)
+            var manifest = ReadManifest(zip);
+            if (manifest != null)
+            {
+                if (manifest.Kind == "raw" || !VerifyManifest(zip, manifest))
+                    return new(false, "Backup contents do not match the manifest.");
+                if (!hasCoreFile && !seen.Contains("settings.json") && !seen.Contains("md-drafts/draft.json") &&
+                    !seen.Any(k => k.StartsWith("saved-drafts/", StringComparison.OrdinalIgnoreCase) ||
+                        k.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase)))
+                    return new(false, "No restorable data.");
+            }
+            else if (!hasCoreFile)
                 return new BackupValidationResult(false, "Backup archive contains neither todos.json nor tools.json.");
 
             return new BackupValidationResult(true);
@@ -608,6 +652,8 @@ public static class DataBackup
         {
             if (seg.Length == 0)
                 return $"Unsafe archive entry name (empty path segment): {raw}";
+            if (seg.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return $"Invalid archive component: {raw}";
             if (seg == "..")
                 return $"Unsafe archive entry name (parent directory segment): {raw}";
             if (seg != seg.Trim() || seg.EndsWith('.'))
@@ -624,7 +670,10 @@ public static class DataBackup
             throw new InvalidDataException(
                 $"Archive entry exceeds size limit ({maxEntry / (1024 * 1024)} MB): {entry.FullName}");
         using var s = entry.Open();
-        using var sr = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var bytes = new MemoryStream();
+        CopyAndHash(s, bytes, entry.Length);
+        bytes.Position = 0;
+        using var sr = new StreamReader(bytes, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return sr.ReadToEnd();
     }
 
@@ -734,6 +783,12 @@ public static class DataBackup
     /// </summary>
     public static void Restore(string zipPath)
     {
+        lock (ArchiveLock) RestoreCore(zipPath);
+    }
+
+    static void RestoreCore(string zipPath)
+    {
+        using var sourceGuard = File.OpenRead(zipPath);
         var check = ValidateBackup(zipPath);
         if (!check.IsValid)
         {
@@ -755,7 +810,7 @@ public static class DataBackup
             foreach (var entry in zip.Entries)
             {
                 var rel = NormalizeArchivePath(entry.FullName);
-                if (rel.Length == 0 || rel.EndsWith('/')) continue;
+                if (rel.Length == 0 || entry.Name.Length == 0 || IsManifest(rel)) continue;
                 if (rel.Contains("../", StringComparison.Ordinal) || Path.IsPathRooted(rel))
                     continue;
                 keep.Add(rel);
@@ -790,7 +845,8 @@ public static class DataBackup
     {
         if (!keepRelative.Contains("todos.json") &&
             (relativePath.Equals("todos.json", StringComparison.OrdinalIgnoreCase) ||
-             relativePath.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase)))
+             relativePath.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase) ||
+             relativePath.StartsWith("trash/", StringComparison.OrdinalIgnoreCase)))
             return true;
         if (!keepRelative.Contains("tools.json") &&
             relativePath.Equals("tools.json", StringComparison.OrdinalIgnoreCase))
@@ -926,12 +982,15 @@ public static class DataBackup
         }
     }
 
-    /// <summary>
-    /// 逐条目解压到暂存目录，边解压边按实际解出的字节数执行上限（中央目录声明的长度可被伪造，不能作为依据）：
-    /// 单条目实际解出超过 MaxEntryBytes、累计超过 MaxTotalBytes 立即中止并抛 InvalidDataException。
-    /// 不用 ZipFile.ExtractToDirectory：它没有任何计量手段（.NET 9 对 Stored 条目不按声明的无压缩长度截断，
-    /// 声明 100 字节的条目实际可以解出任意多）。仍然防御性地拒绝绝对路径与越界路径。
-    /// </summary>
+    // Keep length and CRC checks independent of the runtime's ZIP stream truncation behavior.
+    static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
+    {
+        uint value = (uint)i;
+        for (int bit = 0; bit < 8; bit++)
+            value = (value >> 1) ^ ((value & 1) == 1 ? 0xEDB88320u : 0);
+        return value;
+    }).ToArray();
+
     static void ExtractToStaging(string zipPath, string stagingRoot)
     {
         var rootPrefix = Path.GetFullPath(stagingRoot)
@@ -943,7 +1002,7 @@ public static class DataBackup
         var buffer = new byte[64 * 1024];
         foreach (var entry in zip.Entries)
         {
-            if (string.IsNullOrEmpty(entry.FullName)) continue;
+            if (string.IsNullOrEmpty(entry.FullName) || IsManifest(entry.FullName)) continue;
             if (Path.IsPathRooted(entry.FullName))
                 throw new InvalidDataException($"Unsafe archive entry path: {entry.FullName}");
             var dest = Path.GetFullPath(Path.Combine(stagingRoot, entry.FullName));
@@ -960,6 +1019,7 @@ public static class DataBackup
             using var src = entry.Open();
             using var dst = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None);
             long entryBytes = 0;
+            uint crc = uint.MaxValue;
             int read;
             while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
             {
@@ -971,8 +1031,12 @@ public static class DataBackup
                 if (total > maxTotal)
                     throw new InvalidDataException(
                         $"Backup archive exceeds total size limit ({maxTotal / (1024 * 1024 * 1024)} GB).");
+                for (int i = 0; i < read; i++)
+                    crc = (crc >> 8) ^ CrcTable[(byte)(crc ^ buffer[i])];
                 dst.Write(buffer, 0, read);
             }
+            if (entryBytes != entry.Length || ~crc != entry.Crc32)
+                throw new InvalidDataException($"Archive entry failed integrity checks: {entry.FullName}");
         }
     }
 
@@ -1007,6 +1071,7 @@ public static class DataBackup
         foreach (var dir in stagingDirs)
         {
             var target = Path.Combine(dataDir, Path.GetRelativePath(stagingRoot, dir));
+            if (FsWalk.IsExistingLink(target)) throw new IOException("Linked restore destination.");
             if (!Directory.Exists(target)) createdDirs.Add(target);
             Directory.CreateDirectory(target);
         }
@@ -1018,6 +1083,7 @@ public static class DataBackup
             var targetDir = Path.GetDirectoryName(target)!;
             if (!Directory.Exists(targetDir)) createdDirs.Add(targetDir);
             Directory.CreateDirectory(targetDir);
+            if (FsWalk.IsExistingLink(target)) throw new IOException("Linked restore destination.");
             OnMovingStagedFile?.Invoke(target);
             File.Move(file, target, overwrite: true);
             written.Add(target);

@@ -19,6 +19,8 @@ public enum TodoQuickFilter
     Today = 1,
     Overdue = 2,
     Upcoming = 3,
+    Tomorrow = 4,
+    Unscheduled = 5,
 }
 
 public enum TodoSortMode
@@ -54,6 +56,12 @@ public static partial class TodoQuery
 
         switch (options.Quick)
         {
+            case TodoQuickFilter.Tomorrow:
+                if (item.DueAt is not DateTime tm || tm.Date <= now.Date || tm.Date != SafeAddDaysDate(now.Date, 1)) return false;
+                break;
+            case TodoQuickFilter.Unscheduled:
+                if (item.DueAt.HasValue) return false;
+                break;
             case TodoQuickFilter.Today:
                 if (item.DueAt is not DateTime td || td.Date != now.Date) return false;
                 break;
@@ -68,16 +76,14 @@ public static partial class TodoQuery
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(options.Search))
-        {
-            var tokens = options.Search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < tokens.Length; i++)
-            {
-                if (!MatchesSearchToken(item, tokens[i]))
-                    return false;
-            }
-        }
+        return string.IsNullOrWhiteSpace(options.Search) ||
+               MatchesTerms(item, options.Search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
 
+    internal static bool MatchesTerms(TodoItem item, string[] tokens)
+    {
+        foreach (var term in tokens)
+            if (!MatchesSearchToken(item, term)) return false;
         return true;
     }
 
@@ -118,6 +124,9 @@ public static partial class TodoQuery
             details.Contains(token, StringComparison.OrdinalIgnoreCase))
             return true;
 
+        // Initials contain only ASCII letters and digits. Avoid constructing them on a literal CJK miss.
+        foreach (char c in token)
+            if (!char.IsAsciiLetterOrDigit(char.ToLowerInvariant(c))) return false;
         var (pyInitials, wordInitials, hasCjk) = item.GetCachedSearchInitials();
         return hasCjk
             ? Pinyin.ScoreSubsequence(token, pyInitials).HasValue
@@ -358,6 +367,7 @@ public static partial class TodoQuery
             Id = Guid.NewGuid(),
             Text = completed.Text,
             Details = completed.Details,
+            SourceNote = completed.SourceNote,
             IsDone = false,
             Priority = completed.Priority,
             DueAt = ComputeNextDue(completed.DueAt, completed.Recurrence, today, completed.MonthlyAnchorDay),
@@ -377,6 +387,7 @@ public static partial class TodoQuery
         Id = Guid.NewGuid(),
         Text = src.Text,
         Details = src.Details,
+        SourceNote = src.SourceNote,
         IsDone = false,
         Priority = src.Priority,
         DueAt = null,
@@ -409,7 +420,7 @@ public static partial class TodoQuery
         !item.IsDone &&
         item.Remind &&
         item.DueAt is DateTime due &&
-        GetReminderTriggerAt(due, item.RemindAdvanceMinutes) <= now;
+        (item.SnoozedUntil ?? GetReminderTriggerAt(due, item.RemindAdvanceMinutes)) <= now;
 
     public static string RemindAdvanceLabel(int minutes) => minutes switch
     {
@@ -443,7 +454,7 @@ public static partial class TodoQuery
                 {
                     if (item.Remind && !notified.Contains(item.Id))
                     {
-                        var triggerAt = GetReminderTriggerAt(due, item.RemindAdvanceMinutes);
+                        var triggerAt = item.SnoozedUntil ?? GetReminderTriggerAt(due, item.RemindAdvanceMinutes);
                         if (nextWake == null || triggerAt < nextWake.Value)
                             nextWake = triggerAt;
                     }
@@ -500,6 +511,8 @@ public static partial class TodoQuery
                 case "today": quick = TodoQuickFilter.Today; break;
                 case "overdue": quick = TodoQuickFilter.Overdue; break;
                 case "upcoming": quick = TodoQuickFilter.Upcoming; break;
+                case "tomorrow": quick = TodoQuickFilter.Tomorrow; break;
+                case "unscheduled": quick = TodoQuickFilter.Unscheduled; break;
             }
         }
         return (status, quick);
@@ -518,6 +531,8 @@ public static partial class TodoQuery
             TodoQuickFilter.Today => "today",
             TodoQuickFilter.Overdue => "overdue",
             TodoQuickFilter.Upcoming => "upcoming",
+            TodoQuickFilter.Tomorrow => "tomorrow",
+            TodoQuickFilter.Unscheduled => "unscheduled",
             _ => null,
         };
         if (q == null) return s;
@@ -592,8 +607,15 @@ public static partial class TodoQuery
         foreach (var r in rootList) CountCompletedNodes(r);
 
         var upcomingHorizon = SafeAddDaysDate(baseDay, weekly ? 14 : 7);
-        var pendingRoots = rootList
-            .Where(r => !r.IsDone && (r.DueAt == null || r.DueAt.Value.Date <= upcomingHorizon))
+        IEnumerable<TodoItem> Pending(TodoItem task)
+        {
+            if (!task.IsDone && (task.DueAt == null || task.DueAt.Value.Date <= upcomingHorizon))
+                yield return task;
+            else
+                foreach (var child in task.Children)
+                    foreach (var next in Pending(child)) yield return next;
+        }
+        var pendingRoots = rootList.SelectMany(Pending)
             .OrderBy(r => r.DueAt ?? DateTime.MaxValue)
             .ThenByDescending(r => r.Priority)
             .ToList();
@@ -703,7 +725,11 @@ public static partial class TodoQuery
 
     static void AppendPendingReviewTree(StringBuilder sb, TodoItem item, int indent)
     {
-        if (item.IsDone) return;
+        if (item.IsDone)
+        {
+            foreach (var child in item.Children) AppendPendingReviewTree(sb, child, indent);
+            return;
+        }
         if (indent > 0) sb.Append(' ', indent * 2);
         sb.Append("- [ ] ");
         AppendPriorityPrefix(sb, item.Priority);
@@ -713,10 +739,7 @@ public static partial class TodoQuery
         sb.Append('\n');
 
         foreach (var c in item.Children)
-        {
-            if (!c.IsDone)
-                AppendPendingReviewTree(sb, c, indent + 1);
-        }
+            AppendPendingReviewTree(sb, c, indent + 1);
     }
 
     static void AppendPriorityPrefix(StringBuilder sb, int priority)

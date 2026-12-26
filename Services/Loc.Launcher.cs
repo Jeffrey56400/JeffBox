@@ -4,7 +4,7 @@ public sealed partial class Loc
 {
     static IEnumerable<KeyValuePair<string, (string Zh, string En)>> LauncherStrings() =>
     [
-        new("Launcher.SearchPlaceholder", ("搜索名称 / 拼音首字母 / 路径（直接打字，Esc 清空）", "Search name, pinyin initials, or path (type to search, Esc to clear)")),
+        new("Launcher.SearchPlaceholder", ("搜索名称 / 拼音首字母 / 路径（直接打字，Esc 清空）", "Search name, pinyin initials or path · Esc to clear")),
         new("Launcher.SearchEmpty", ("没有匹配的快捷方式", "No matching shortcuts")),
         new("Launcher.SearchScope", ("跨分类 · {0} 项", "All categories · {0}")),
         new("Launcher.IconReset", ("恢复默认图标", "Reset icon")),

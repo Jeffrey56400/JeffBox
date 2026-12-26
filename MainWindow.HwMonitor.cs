@@ -320,6 +320,7 @@ public partial class MainWindow
 
             var anchor = MonitorPlacement.ParseAnchor(_settings.HwMonitorAnchor);
             bool vertical = string.Equals(_settings.HwMonitorLayout, "vertical", StringComparison.OrdinalIgnoreCase);
+            win.SetTrends(_settings.HwMonitorShowTrends && !_settings.LowPowerMode);
             win.ApplyConfig(
                 _settings.HwMonitorDevice,
                 anchor,
@@ -397,7 +398,11 @@ public partial class MainWindow
 
         if (!_hwMonitorShutDown)
         {
-            // 外部 WM_CLOSE 关闭悬浮窗时联动停止后台采样服务，避免空转采样
+            _settings.HwMonitorEnabled = false;
+            SaveHwSettingsNow();
+            SyncHwMonitorToggleControl();
+            SyncHwMonitorTrayCheck();
+            // External closes also stop sampling.
             StopAndDisposeHwMonitorRuntime(clearSensorStatus: true, waitForExit: false);
         }
     }
@@ -431,7 +436,7 @@ public partial class MainWindow
             snapshot.VramUsagePercent,
             snapshot.NetDownBytesPerSec,
             snapshot.NetUpBytesPerSec,
-            snapshot.DiskUsagePercent);
+            snapshot.DiskUsagePercent, snapshot.DiskSource);
 
         _hwSensorStatusCustomOverride = false;
         _hwSensorStatusText = FormatHwMonitorSensorStatus(snapshot, BuildHwMonitorMetricMask(_settings));

@@ -56,19 +56,32 @@ public partial class MainWindow
 
     void ToggleCalendar() => SetCalendarMode(!_calMode, save: true);
 
-    void SetCalendarMode(bool on, bool save)
+    void SetCalendarMode(bool on, bool save) => SetTodoPresentation(on, timeline: false, save);
+
+    void SetTodoPresentation(bool calendar, bool timeline, bool save)
     {
-        if (_calMode == on) return;
-        _calMode = on;
+        if (_calMode == calendar && _timelineMode == timeline) return;
+        if (calendar && _timelineMode)
+        {
+            _calSelected = _timelineDate;
+            _calMonth = new DateTime(_timelineDate.Year, _timelineDate.Month, 1);
+        }
+        if (timeline && _calMode && _calSelected.HasValue)
+            _timelineDate = _calSelected.Value.Date;
+        _calMode = calendar;
+        _timelineMode = timeline;
+        SyncTimelineMode();
+        UpdateFocusVisibility();
         if (save && _ready)
         {
-            _settings.TodoCalendarView = on;
+            _settings.TodoCalendarView = calendar;
+            _settings.TodoTimelineView = timeline;
             _settings.Save();
         }
         CalendarPanel.Visibility = _calMode ? Visibility.Visible : Visibility.Collapsed;
-        ListItems.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
-        ListToolbar.Visibility = _calMode ? Visibility.Collapsed : Visibility.Visible;
-        if (_calMode) EmptyState.Visibility = Visibility.Collapsed;
+        ListItems.Visibility = ListToolbar.Visibility = calendar || timeline ? Visibility.Collapsed : Visibility.Visible;
+        if (calendar || timeline) EmptyState.Visibility = Visibility.Collapsed;
+        UpdateToggleAllBtn();
         CalendarViewBtn.Content = _calMode ? Loc.Get("FilterAll") : Loc.Get("CalView");
         if (_calMode)
         {

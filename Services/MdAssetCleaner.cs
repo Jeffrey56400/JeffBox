@@ -108,6 +108,7 @@ public static partial class MdAssetCleaner
             return new MdOrphanScanResult(assetsDir, Array.Empty<string>(), true);
         }
 
+        var onDisk = new HashSet<string>(mdPaths, StringComparer.OrdinalIgnoreCase);
         if (unsavedContentsByFullPath != null)
         {
             var docDirPrefix = fullDocDir.EndsWith(Path.DirectorySeparatorChar)
@@ -130,7 +131,7 @@ public static partial class MdAssetCleaner
                 TryGetOverride(unsavedContentsByFullPath, mdPath, out var overrideText))
             {
                 docs.Add((Path.GetDirectoryName(mdPath) ?? fullDocDir, overrideText));
-                continue;
+                if (!onDisk.Contains(mdPath)) continue;
             }
             try
             {
@@ -143,6 +144,19 @@ public static partial class MdAssetCleaner
                 AppLog.Error("MdOrphanScanRead", ex, mdPath);
                 return new MdOrphanScanResult(assetsDir, Array.Empty<string>(), true);
             }
+        }
+
+        try
+        {
+            foreach (var draft in MdDraftStore.RecoverySources())
+                if (draft.FilePath is { } file && Path.IsPathFullyQualified(file) &&
+                    mdPaths.Contains(Path.GetFullPath(file)))
+                    docs.Add((Path.GetDirectoryName(file) ?? fullDocDir, draft.Content));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("MdOrphanScanDrafts", "Cannot inspect saved drafts.", ex);
+            return new MdOrphanScanResult(assetsDir, Array.Empty<string>(), true);
         }
 
         var orphans = new List<string>();

@@ -164,7 +164,7 @@ public static partial class TodoQuickParse
         }
     }
 
-    static bool TryParseClockTime(string token, out TimeSpan time)
+    internal static bool TryParseClockTime(string token, out TimeSpan time)
     {
         var m = TimeOnlyRegex().Match(token);
         if (m.Success &&

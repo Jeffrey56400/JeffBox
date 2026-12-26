@@ -72,6 +72,17 @@ public static class TodoStorage
     static (string Json, string Dir, long Seq)? _readyPayload;
     static bool _pendingNeedsUiFlushOnly;
     static bool _writing;
+    static bool _capturing;
+    static int _retryCount;
+    static long _retryAt;
+    static long _committedSeq;
+
+    internal static bool CanCleanAttachments { get; private set; }
+    internal static bool MissingIndex { get; private set; }
+    internal static bool HasPendingChanges
+    {
+        get { lock (QueueLock) return _writing || _capturing || _pendingSnapshot != null || _readyPayload != null; }
+    }
 
     internal static bool IsWriterThreadAlive
     {
@@ -87,10 +98,26 @@ public static class TodoStorage
         LastLoadFailed = false;
         SuppressSaveForRestore = false;
         LastLoadBackupPath = null;
+        CanCleanAttachments = false;
+        MissingIndex = false;
         var path = FilePath;
 
         if (!File.Exists(path))
+        {
+            var attachments = Path.Combine(Dir, "attachments");
+            try
+            {
+                // A new install has no index. Old attachment folders indicate an interrupted or incomplete data set.
+                if (Directory.Exists(attachments) && !FsWalk.IsExistingLink(attachments) &&
+                    Directory.EnumerateDirectories(attachments).Any(d =>
+                        Guid.TryParseExact(Path.GetFileName(d), "N", out _) && !FsWalk.IsLink(d)
+                        && Directory.GetLastWriteTimeUtc(d) < DateTime.UtcNow.AddDays(-1)))
+                    MissingIndex = LastLoadFailed = true;
+            }
+            catch (IOException ex) { LastLoadFailed = true; AppLog.Error("TodoStorage.Index", ex); }
+            catch (UnauthorizedAccessException ex) { LastLoadFailed = true; AppLog.Error("TodoStorage.Index", ex); }
             return new List<TodoItem>();
+        }
 
         string json;
         try
@@ -118,10 +145,11 @@ public static class TodoStorage
         try
         {
             var items = JsonSerializer.Deserialize(json, TodoJsonContext.Default.ListTodoItem)
-                        ?? new List<TodoItem>();
+                        ?? throw new JsonException("Expected a task array.");
             items.RemoveAll(i => i == null);
             foreach (var item in items)
                 NormalizeAndMigrate(item);
+            CanCleanAttachments = true;
             return items;
         }
         catch (Exception ex)
@@ -142,7 +170,7 @@ public static class TodoStorage
     }
 
     /// <summary>归一化空/缺省字段并把 v2.0 扁平 SubTasks 迁移为 Children 树（递归处理所有层级）</summary>
-    static void NormalizeAndMigrate(TodoItem item)
+    internal static void NormalizeAndMigrate(TodoItem item)
     {
         if (item.Id == Guid.Empty) item.Id = Guid.NewGuid();
         item.Text ??= "";
@@ -181,13 +209,17 @@ public static class TodoStorage
         if (LastLoadFailed || SuppressSaveForRestore) return;
 
         var dir = Dir;
-        var dispatcher = Dispatcher.FromThread(Thread.CurrentThread);
+        // Thread-pool workers can have a Dispatcher object without a running UI pump.
+        var dispatcher = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+            ? Dispatcher.FromThread(Thread.CurrentThread) : null;
         var delayMs = Math.Max(0, DebounceMs);
 
         lock (QueueLock)
         {
             if (LastLoadFailed || SuppressSaveForRestore) return;
             EnsureWriterThreadStarted();
+            _readyPayload = null;
+            _retryAt = _retryCount = 0;
             _pendingSnapshot = snapshot;
             _pendingDir = dir;
             _pendingDispatcher = dispatcher;
@@ -202,85 +234,94 @@ public static class TodoStorage
     /// 同步刷盘：等待正在进行的后台写入完成，并将所有尚未写入的防抖任务立即同步落盘。
     /// 适用于窗口关闭 / 进程退出 / 备份导入前。
     /// </summary>
-    public static void Flush()
+    public static void Flush() => TryFlush();
+
+    internal static SaveResult TryFlush()
     {
+        var wrote = false;
         while (true)
         {
-            string? readyJson = null;
-            string? readyDir = null;
-            Func<IReadOnlyList<TodoItem>>? snapshot = null;
-            string? snapshotDir = null;
-
+            (string Json, string Dir, long Seq)? ready;
+            Func<IReadOnlyList<TodoItem>>? snapshot;
+            string? dir;
+            Dispatcher? owner;
+            long seq;
             lock (QueueLock)
             {
-                while (_writing)
-                    Monitor.Wait(QueueLock);
-
+                while (_writing) Monitor.Wait(QueueLock);
+                if (_capturing) return new(SaveOutcome.Failed, _scheduledSeq);
                 if (LastLoadFailed || SuppressSaveForRestore)
-                {
-                    ClearPendingLocked();
-                    return;
-                }
+                    return SaveResult.Protected;
 
-                if (_readyPayload is { } ready)
+                ready = _readyPayload;
+                snapshot = _pendingSnapshot;
+                dir = _pendingDir;
+                owner = _pendingDispatcher;
+                seq = _scheduledSeq;
+                if (ready == null && snapshot == null)
+                    return new(wrote ? SaveOutcome.Saved : SaveOutcome.Unchanged, _committedSeq);
+                if (owner != null && !owner.CheckAccess())
+                    return new(SaveOutcome.Failed, seq);
+                TakePendingLocked();
+                _writing = true;
+            }
+
+            if (!WritePending(ready?.Json, ready?.Dir ?? dir!, snapshot, owner, seq))
+                return new(SaveOutcome.Failed, seq);
+            wrote = true;
+        }
+    }
+
+    // Never retry a failed write over a newer revision. A failed explicit flush
+    // returns immediately. The worker makes up to three delayed attempts.
+    static bool WritePending(string? json, string dir, Func<IReadOnlyList<TodoItem>>? snapshot,
+        Dispatcher? owner, long seq)
+    {
+        Exception? failure = null;
+        try
+        {
+            json ??= SerializeItems(snapshot!());
+            Directory.CreateDirectory(dir);
+            AtomicFile.WriteAllText(Path.Combine(dir, "todos.json"), json);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            AppLog.Error("TodoStorage.Save", ex, dir);
+        }
+        finally
+        {
+            lock (QueueLock)
+            {
+                if (failure == null)
                 {
-                    _readyPayload = null;
-                    _writing = true;
-                    readyJson = ready.Json;
-                    readyDir = ready.Dir;
+                    _committedSeq = seq;
+                    DataChanges.Record(dir);
+                    _retryAt = _retryCount = 0;
                 }
-                else if (_pendingSnapshot != null)
+                else if (_scheduledSeq == seq && !LastLoadFailed && !SuppressSaveForRestore)
                 {
-                    if (_pendingDispatcher != null &&
-                        !ReferenceEquals(_pendingDispatcher.Thread, Thread.CurrentThread))
+                    if (json != null)
                     {
-                        if (_pendingDispatcher.HasShutdownStarted || _pendingDispatcher.HasShutdownFinished)
-                            ClearPendingLocked();
-                        return;
+                        _readyPayload = (json, dir, seq);
+                        _retryAt = ++_retryCount <= 3
+                            ? Environment.TickCount64 + (500L << (_retryCount - 1)) : long.MaxValue;
+                        EnsureWriterThreadStarted();
                     }
-
-                    snapshot = _pendingSnapshot;
-                    snapshotDir = _pendingDir;
-                    _pendingSnapshot = null;
-                    _pendingDir = null;
-                    _pendingDispatcher = null;
-                    _pendingNeedsUiFlushOnly = false;
-                    _dispatchedSeq = 0;
-                    _writing = true;
+                    else
+                    {
+                        _pendingSnapshot = snapshot;
+                        _pendingDir = dir;
+                        _pendingDispatcher = owner;
+                        _pendingNeedsUiFlushOnly = true;
+                    }
                 }
-                else
-                {
-                    return;
-                }
-            }
-
-            try
-            {
-                if (readyJson != null && readyDir != null)
-                {
-                    WriteJsonToDisk(readyDir, readyJson);
-                }
-                else if (snapshot != null && snapshotDir != null && !LastLoadFailed && !SuppressSaveForRestore)
-                {
-                    var items = snapshot();
-                    var json = SerializeItems(items);
-                    WriteJsonToDisk(snapshotDir, json);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error("TodoStorage.Flush", ex);
-                RaiseSaveFailed(ex);
-            }
-            finally
-            {
-                lock (QueueLock)
-                {
-                    _writing = false;
-                    Monitor.PulseAll(QueueLock);
-                }
+                _writing = false;
+                Monitor.PulseAll(QueueLock);
             }
         }
+        if (failure != null) RaiseSaveFailed(failure);
+        return failure == null;
     }
 
     /// <summary>
@@ -306,48 +347,17 @@ public static class TodoStorage
         if (LastLoadFailed || SuppressSaveForRestore) return;
 
         var dir = Dir;
-        string json;
-        try
-        {
-            var list = items as IReadOnlyList<TodoItem> ?? items.ToList();
-            json = SerializeItems(list);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("TodoStorage.Save", ex, $"Failed to serialize todos.json in {dir}");
-            RaiseSaveFailed(ex);
-            return;
-        }
-
+        long seq;
         lock (QueueLock)
         {
-            while (_writing)
-                Monitor.Wait(QueueLock);
-
-            if (LastLoadFailed || SuppressSaveForRestore)
-            {
-                ClearPendingLocked();
-                return;
-            }
-
-            // 同步保存已包含最新数据，作废之前排队中的防抖快照
+            while (_writing) Monitor.Wait(QueueLock);
+            if (LastLoadFailed || SuppressSaveForRestore) return;
             ClearPendingLocked();
-            _scheduledSeq++;
+            seq = ++_scheduledSeq;
             _writing = true;
         }
-
-        try
-        {
-            WriteJsonToDisk(dir, json);
-        }
-        finally
-        {
-            lock (QueueLock)
-            {
-                _writing = false;
-                Monitor.PulseAll(QueueLock);
-            }
-        }
+        WritePending(null, dir, () => items as IReadOnlyList<TodoItem> ?? items.ToList(),
+            Dispatcher.FromThread(Thread.CurrentThread), seq);
     }
 
     static void EnsureWriterThreadStarted()
@@ -371,6 +381,7 @@ public static class TodoStorage
             string? snapshotDir = null;
             Dispatcher? dispatcher = null;
             long dispatchSeq = 0;
+            long writeSeq = 0;
 
             lock (QueueLock)
             {
@@ -387,8 +398,15 @@ public static class TodoStorage
                         continue;
                     }
 
-                    if (_readyPayload is { } ready)
+                    if (_readyPayload is { } ready && _retryAt != long.MaxValue)
                     {
+                        long wait = _retryAt - Environment.TickCount64;
+                        if (wait > 0)
+                        {
+                            Monitor.Wait(QueueLock, (int)Math.Min(wait, int.MaxValue));
+                            continue;
+                        }
+                        writeSeq = ready.Seq;
                         _readyPayload = null;
                         _writing = true;
                         readyJson = ready.Json;
@@ -428,6 +446,7 @@ public static class TodoStorage
                         else
                         {
                             // 非 Dispatcher 线程调度的快照可直接由后台线程采集落盘
+                            writeSeq = _scheduledSeq;
                             snapshot = _pendingSnapshot;
                             snapshotDir = _pendingDir;
                             _pendingSnapshot = null;
@@ -471,32 +490,7 @@ public static class TodoStorage
                 continue;
             }
 
-            try
-            {
-                if (readyJson != null && readyDir != null)
-                {
-                    WriteJsonToDisk(readyDir, readyJson);
-                }
-                else if (snapshot != null && snapshotDir != null && !LastLoadFailed && !SuppressSaveForRestore)
-                {
-                    var items = snapshot();
-                    var json = SerializeItems(items);
-                    WriteJsonToDisk(snapshotDir, json);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error("TodoStorage.WriterLoop", ex);
-                RaiseSaveFailed(ex);
-            }
-            finally
-            {
-                lock (QueueLock)
-                {
-                    _writing = false;
-                    Monitor.PulseAll(QueueLock);
-                }
-            }
+            WritePending(readyJson, readyDir ?? snapshotDir!, snapshot, null, writeSeq);
         }
     }
 
@@ -523,6 +517,7 @@ public static class TodoStorage
             if (_pendingSnapshot == null || _scheduledSeq != seq || LastLoadFailed || SuppressSaveForRestore)
                 return;
 
+            _capturing = true;
             snapshot = _pendingSnapshot;
             dir = _pendingDir;
             _pendingSnapshot = null;
@@ -549,12 +544,36 @@ public static class TodoStorage
         }
         catch (Exception ex)
         {
+            lock (QueueLock)
+            {
+                if (_scheduledSeq == seq && !LastLoadFailed && !SuppressSaveForRestore)
+                {
+                    _pendingSnapshot = snapshot;
+                    _pendingDir = dir;
+                    _pendingDispatcher = Dispatcher.CurrentDispatcher;
+                    _pendingNeedsUiFlushOnly = true;
+                }
+            }
             AppLog.Error("TodoStorage.Snapshot", ex);
             RaiseSaveFailed(ex);
+        }
+        finally
+        {
+            lock (QueueLock)
+            {
+                _capturing = false;
+                Monitor.PulseAll(QueueLock);
+            }
         }
     }
 
     static void ClearPendingLocked()
+    {
+        TakePendingLocked();
+        _retryAt = _retryCount = 0;
+    }
+
+    static void TakePendingLocked()
     {
         _pendingSnapshot = null;
         _pendingDir = null;
@@ -566,20 +585,6 @@ public static class TodoStorage
 
     static string SerializeItems(IReadOnlyList<TodoItem> items) =>
         JsonSerializer.Serialize(items, TodoJsonContext.Default.IReadOnlyListTodoItem);
-
-    static void WriteJsonToDisk(string dir, string json)
-    {
-        try
-        {
-            Directory.CreateDirectory(dir);
-            AtomicFile.WriteAllText(Path.Combine(dir, "todos.json"), json);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("TodoStorage.Save", ex, $"Failed to write todos.json in {dir}");
-            RaiseSaveFailed(ex);
-        }
-    }
 
     internal static void ResetForTests()
     {
@@ -593,6 +598,8 @@ public static class TodoStorage
         LastLoadFailed = false;
         SuppressSaveForRestore = false;
         LastLoadBackupPath = null;
+        CanCleanAttachments = false;
+        MissingIndex = false;
         Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 }

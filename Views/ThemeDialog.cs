@@ -272,6 +272,35 @@ public static class ThemeDialog
         return tcs.Task;
     }
 
+    internal static Task<int> ChooseAsync(string message, IReadOnlyList<string> choices, int dangerIndex = -1)
+    {
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(() =>
+        {
+            var panel = new StackPanel();
+            panel.Children.Add(new ScrollViewer
+            {
+                Content = MessageBlock(message), MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false
+            });
+            var buttons = new List<Button>();
+            var actions = new List<Action>();
+            for (int i = 0; i <= choices.Count; i++)
+            {
+                int index = i;
+                var label = index == choices.Count ? Loc.Get("Cancel") : choices[index];
+                var button = index == dangerIndex ? PrimaryButton(label, true) : SecondaryButton(label);
+                button.Margin = new Thickness(0, 8, 0, 0);
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                buttons.Add(button);
+                actions.Add(() => tcs.TrySetResult(index == choices.Count ? -1 : index));
+                panel.Children.Add(button);
+            }
+            Mount(panel, buttons, actions, buttons[0]);
+        }, () => tcs.TrySetResult(-1));
+        return tcs.Task;
+    }
+
     // ---------- 组装与排队 ----------
 
     static TextBlock MessageBlock(string message)
@@ -430,7 +459,7 @@ public static class ThemeDialog
             Child = card,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = new ScaleTransform(0.97, 0.97),
-            Effect = shadow,
+            Effect = AppSettings.Current.LowPowerMode || SystemParameters.HighContrast ? null : shadow,
         };
         cardBorder.SetResourceReference(Border.BackgroundProperty, "Card");
         cardBorder.SetResourceReference(Border.BorderBrushProperty, Theme.CardBorderBrushKey);
@@ -472,10 +501,14 @@ public static class ThemeDialog
             overlay.IsEnabled = false;
             actions[resultIndex]();
 
-            var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140));
-            fade.Completed += (_, _) => root.Children.Remove(overlay);
-            mask.BeginAnimation(UIElement.OpacityProperty, fade);
-            cardBorder.BeginAnimation(UIElement.OpacityProperty, fade);
+            if (!Motion.Enabled) root.Children.Remove(overlay);
+            else
+            {
+                var fade = Motion.Transition(1, 0, 140);
+                fade.Completed += (_, _) => root.Children.Remove(overlay);
+                mask.BeginAnimation(UIElement.OpacityProperty, fade);
+                cardBorder.BeginAnimation(UIElement.OpacityProperty, fade);
+            }
 
             var toRestore = Pending.Count == 0 ? _restoreFocus : null;
             if (Pending.Count == 0) _restoreFocus = null;
@@ -510,15 +543,18 @@ public static class ThemeDialog
             buttons[i].Click += (_, _) => Close(idx);
         }
 
-        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
-        var scale = new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(180))
+        mask.Opacity = cardBorder.Opacity = 1;
+        var transform = (ScaleTransform)cardBorder.RenderTransform;
+        transform.ScaleX = transform.ScaleY = 1;
+        if (Motion.Enabled)
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        mask.BeginAnimation(UIElement.OpacityProperty, fadeIn);
-        cardBorder.BeginAnimation(UIElement.OpacityProperty, fadeIn);
-        ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, scale);
-        ((ScaleTransform)cardBorder.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+            var fadeIn = Motion.Transition(0, 1);
+            var scale = Motion.Transition(.97, 1, 180);
+            mask.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            cardBorder.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            transform.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+            transform.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        }
 
         focus.Focus();
         win.Dispatcher.BeginInvoke(() =>

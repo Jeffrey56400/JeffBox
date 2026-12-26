@@ -34,6 +34,9 @@ public class TodoItem
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Text { get; set; } = "";
     public string Details { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NoteLink? SourceNote { get; set; }
     public bool IsDone { get; set; }
     public int Priority { get; set; }
 
@@ -48,6 +51,17 @@ public class TodoItem
     }
 
     public bool Remind { get; set; }
+
+    DateTime? _snoozedUntil;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? SnoozedUntil
+    {
+        get => _snoozedUntil;
+        set => _snoozedUntil = NormalizeWallClock(value);
+    }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextOccurrenceBaseline { get; set; }
 
     /// <summary>提前提醒分钟数（0=准点，支持 5 / 15 / 30 / 60 等；默认 0 不写入旧版 JSON）</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

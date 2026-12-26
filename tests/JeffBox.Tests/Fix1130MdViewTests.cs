@@ -13,6 +13,8 @@ using TodoApp.Views;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 
+using Clipboard = JeffBox.Tests.TestClipboard;
+
 namespace JeffBox.Tests;
 
 /// <summary>

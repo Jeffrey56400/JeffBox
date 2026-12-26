@@ -213,6 +213,9 @@ public class Fix1130LauncherTests
                 Assert.False((bool?)GetField(view, "_tilePressActive"));
                 Assert.Empty(launched);
 
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi);
+                Assert.Empty(launched);
+
                 // 3) 单击磁贴正常启动：启动一次且抬起后状态同样复位
                 RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonDownEvent, MouseButton.Left, lbi);
                 RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi);
@@ -319,11 +322,13 @@ public class Fix1130LauncherTests
                 var searchBox = FindControl<TextBox>(view, "SearchBox");
 
                 // 1) 双击磁贴：第二次抬起（ClickCount=2）不再发起启动
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonDownEvent, MouseButton.Left, lbi, 1);
                 RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi, 1);
                 Assert.True(TryPumpDialog(), "第一次单击应尝试启动并弹出失败提示");
                 Assert.True(ThemeDialog.TryHandleEscape());
                 WpfStaHost.Pump();
 
+                RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonDownEvent, MouseButton.Left, lbi, 2);
                 RaiseMouseButton(tiles, UIElement.PreviewMouseLeftButtonUpEvent, MouseButton.Left, lbi, 2);
                 Assert.False(TryPumpDialog(), "双击的第二次抬起不应再次启动");
                 WpfStaHost.Pump();
@@ -908,10 +913,20 @@ public class Fix1130LauncherTests
 
                 // 等待被启动进程写出自身镜像路径（powershell 启动约 1~2 秒）；上限 10 秒，不占满 CI 的挂起预算
                 var deadline = Environment.TickCount64 + 10000;
-                while (!System.IO.File.Exists(marker) && Environment.TickCount64 < deadline)
+                string? launchedFrom = null;
+                while (Environment.TickCount64 < deadline)
+                {
+                    try
+                    {
+                        using var stream = System.IO.File.Open(marker, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None);
+                        using var reader = new System.IO.StreamReader(stream);
+                        launchedFrom = reader.ReadToEnd().Trim().Trim('\'', '"');
+                        if (!string.IsNullOrEmpty(launchedFrom)) break;
+                    }
+                    catch (System.IO.IOException) { }
                     Thread.Sleep(50);
-                Assert.True(System.IO.File.Exists(marker), $"被启动的进程未在 10 秒内写出标记文件：{marker}");
-                var launchedFrom = System.IO.File.ReadAllText(marker).Trim().Trim('\'', '"');
+                }
+                Assert.False(string.IsNullOrEmpty(launchedFrom), "The marker file was not ready in time.");
 
                 // 运行的必须是 PATH 解析到的绝对路径，而不是当前目录下的副本
                 Assert.Equal(realPs, launchedFrom, ignoreCase: true);
@@ -922,7 +937,6 @@ public class Fix1130LauncherTests
             {
                 Environment.CurrentDirectory = prevCwd;
                 Environment.SetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", prevFlag);
-                if (System.IO.File.Exists(marker)) System.IO.File.Delete(marker);
                 CloseHostWindow(win);
             }
         });

@@ -205,6 +205,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
         {
             if (Item.IsDone == value) return;
             Item.IsDone = value;
+            Item.SnoozedUntil = null;
             Item.CompletedAt = value ? DateTime.Now : null;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsOverdue));
@@ -240,6 +241,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             {
                 var prevDate = Item.DueAt?.Date;
                 Item.DueAt = normalized;
+                Item.SnoozedUntil = null;
                 bool dateChanged = normalized != null && prevDate != normalized.Value.Date;
                 TodoQuery.SyncMonthlyAnchorDay(Item, forceFromDue: dateChanged);
                 OnPropertyChanged();
@@ -250,10 +252,16 @@ public partial class TodoViewModel : INotifyPropertyChanged
         }
     }
 
+    internal void Snooze(DateTime until)
+    {
+        Item.SnoozedUntil = until;
+        OnPropertyChanged(nameof(PreviewMeta));
+    }
+
     public bool Remind
     {
         get => Item.Remind;
-        set { if (Item.Remind != value) { Item.Remind = value; OnPropertyChanged(); OnPropertyChanged(nameof(PreviewMeta)); } }
+        set { if (Item.Remind != value) { Item.Remind = value; Item.SnoozedUntil = null; OnPropertyChanged(); OnPropertyChanged(nameof(PreviewMeta)); } }
     }
 
     public int RemindAdvanceMinutes
@@ -265,6 +273,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
             if (Item.RemindAdvanceMinutes != clamped)
             {
                 Item.RemindAdvanceMinutes = clamped;
+                Item.SnoozedUntil = null;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(PreviewMeta));
             }
@@ -388,6 +397,8 @@ public partial class TodoViewModel : INotifyPropertyChanged
             }
             var imgs = ImageRef().Matches(Details).Count;
             if (imgs > 0) parts.Add(Loc.F("MetaImagesFmt", imgs));
+            if (!IsDone && Item.SnoozedUntil is DateTime until)
+                parts.Add(Loc.F("Todo.SnoozedUntil", until.ToString("MM-dd HH:mm")));
             if (IsDone && !string.IsNullOrEmpty(CompletedText))
                 parts.Add(Loc.F("Todo.CompletedAtFmt", CompletedText));
             parts.Add(Loc.F("MetaCreatedFmt", CreatedText));

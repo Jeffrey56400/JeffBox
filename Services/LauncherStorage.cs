@@ -19,6 +19,9 @@ public class LaunchItem
     public string WorkingDir { get; set; } = "";
     /// <summary>累计启动次数（用于"最常用"排序）</summary>
     public int LaunchCount { get; set; }
+    public bool DockPinned { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int PinOrder { get; set; }
 
     /// <summary>自定义图标来源（.ico/.png/.jpg/.exe/.dll），空串 = 用目标本身的图标</summary>
     public string IconPath { get; set; } = "";
@@ -35,6 +38,7 @@ public class LaunchCategory
 public class LauncherData
 {
     public List<LaunchCategory> Categories { get; set; } = new();
+    public List<LaunchWorkspace> Workspaces { get; set; } = [];
     /// <summary>记住上次停留的分类</summary>
     public string? SelectedCategory { get; set; }
     /// <summary>true = 按启动次数排序；false = 手动拖动排序</summary>
@@ -113,6 +117,13 @@ public static class LauncherStorage
     static LauncherData? _pendingData;
     static string? _pendingPath;
     static Application? _hookedApp;
+    static int _retryCount;
+    static long _revision;
+
+    internal static bool HasPendingChanges
+    {
+        get { lock (PendingLock) return _pendingData != null; }
+    }
 
     internal static bool IsExitHooked
     {
@@ -232,10 +243,12 @@ public static class LauncherStorage
                              ?? throw new JsonException("Null legacy launcher list");
                 legacy.RemoveAll(i => i == null);
                 foreach (var item in legacy) NormalizeItem(item);
-                return new LauncherData
+                var converted = new LauncherData
                 {
                     Categories = { new LaunchCategory { Name = "", Items = legacy } },
                 };
+                LaunchCatalog.NormalizePins(converted);
+                return converted;
             }
 
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
@@ -256,6 +269,8 @@ public static class LauncherStorage
                 c.Items.RemoveAll(i => i == null);
                 foreach (var item in c.Items) NormalizeItem(item);
             }
+            LaunchWorkspace.Normalize(data);
+            LaunchCatalog.NormalizePins(data);
             return data;
         }
         catch (Exception ex)
@@ -270,6 +285,7 @@ public static class LauncherStorage
 
     static void NormalizeItem(LaunchItem item)
     {
+        if (!item.DockPinned) item.PinOrder = 0;
         if (string.IsNullOrEmpty(item.Id)) item.Id = System.Guid.NewGuid().ToString("N");
         item.Name ??= "";
         item.Path ??= "";
@@ -290,15 +306,17 @@ public static class LauncherStorage
         lock (PendingLock)
         {
             if (LastLoadFailed || SuppressSaveForRestore) return;
+            _revision++;
+            _retryCount = 0;
             _pendingData = snapshot;
             _pendingPath = targetPath;
-            _debounceTimer ??= new System.Threading.Timer(_ => FlushInternal(), null, Timeout.Infinite, Timeout.Infinite);
+            _debounceTimer ??= new System.Threading.Timer(_ => TryFlush(), null, Timeout.Infinite, Timeout.Infinite);
             _debounceTimer.Change(DebounceMs, Timeout.Infinite);
         }
     }
 
     /// <summary>立即同步刷出所有待写数据（退出或测试时调用）</summary>
-    public static void Flush() => FlushInternal();
+    public static void Flush() => TryFlush();
 
     /// <summary>取消待写的防抖数据并等待在途写入结束（备份恢复覆盖前调用，避免旧数据反手覆写）</summary>
     public static void CancelPendingSave()
@@ -310,6 +328,8 @@ public static class LauncherStorage
                 DisposeTimerLocked();
                 _pendingData = null;
                 _pendingPath = null;
+                _revision++;
+                _retryCount = 0;
             }
         }
     }
@@ -318,37 +338,57 @@ public static class LauncherStorage
     public static void Save(LauncherData data)
     {
         if (LastLoadFailed || SuppressSaveForRestore) return;
-        var snapshot = CloneData(data);
-        var targetPath = FilePath;
-        lock (WriteLock)
-        {
-            lock (PendingLock)
-            {
-                DisposeTimerLocked();
-                _pendingData = null;
-                _pendingPath = null;
-            }
-            if (!LastLoadFailed && !SuppressSaveForRestore)
-                WriteAtomic(snapshot, targetPath);
-        }
+        ScheduleSave(data);
+        TryFlush();
     }
 
-    static void FlushInternal()
+    internal static SaveResult TryFlush()
     {
         lock (WriteLock)
         {
-            LauncherData? data;
-            string? path;
-            lock (PendingLock)
+            while (true)
             {
-                DisposeTimerLocked();
-                data = _pendingData;
-                path = _pendingPath;
-                _pendingData = null;
-                _pendingPath = null;
+                LauncherData snapshot;
+                string path;
+                long revision;
+                lock (PendingLock)
+                {
+                    if (LastLoadFailed || SuppressSaveForRestore) return SaveResult.Protected;
+                    if (_pendingData == null || _pendingPath == null)
+                        return new(SaveOutcome.Unchanged, _revision);
+                    DisposeTimerLocked();
+                    snapshot = _pendingData;
+                    path = _pendingPath;
+                    revision = _revision;
+                }
+
+                try
+                {
+                    var json = JsonSerializer.Serialize(snapshot, LauncherJsonContext.Default.LauncherData);
+                    AtomicFile.WriteAllText(path, json);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("LauncherStorage.Save", ex, path);
+                    lock (PendingLock)
+                    {
+                        if (_revision == revision && ++_retryCount <= 3)
+                            _debounceTimer = new System.Threading.Timer(_ => TryFlush(), null,
+                                500 << (_retryCount - 1), Timeout.Infinite);
+                    }
+                    RaiseSaveFailed(ex);
+                    return new(SaveOutcome.Failed, revision);
+                }
+                DataChanges.Record(Path.GetDirectoryName(path)!);
+                lock (PendingLock)
+                {
+                    if (_revision != revision) continue;
+                    _pendingData = null;
+                    _pendingPath = null;
+                    _retryCount = 0;
+                    return new(SaveOutcome.Saved, revision);
+                }
             }
-            if (data != null && path != null && !LastLoadFailed && !SuppressSaveForRestore)
-                WriteAtomic(data, path);
         }
     }
 
@@ -357,20 +397,6 @@ public static class LauncherStorage
         _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         _debounceTimer?.Dispose();
         _debounceTimer = null;
-    }
-
-    static void WriteAtomic(LauncherData data, string path)
-    {
-        try
-        {
-            var json = JsonSerializer.Serialize(data, LauncherJsonContext.Default.LauncherData);
-            AtomicFile.WriteAllText(path, json);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("LauncherStorage.Save", ex);
-            RaiseSaveFailed(ex);
-        }
     }
 
     internal static void ResetForTests()
@@ -387,6 +413,7 @@ public static class LauncherStorage
         var copy = new LauncherData
         {
             SelectedCategory = src.SelectedCategory,
+            Workspaces = src.Workspaces.Select(w => w.Copy()).ToList(),
             SortByCount = src.SortByCount,
             Categories = new List<LaunchCategory>(src.Categories.Count),
         };
@@ -408,6 +435,8 @@ public static class LauncherStorage
                     Arguments = it.Arguments,
                     WorkingDir = it.WorkingDir,
                     LaunchCount = it.LaunchCount,
+                    DockPinned = it.DockPinned,
+                    PinOrder = it.PinOrder,
                     IconPath = it.IconPath,
                 });
             }

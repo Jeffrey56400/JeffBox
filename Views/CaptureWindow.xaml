@@ -1,0 +1,34 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.CaptureWindow"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Width="530" Height="306" MinWidth="410" MinHeight="290" Style="{StaticResource ToolWindow}"
+        Title="{Binding [Capture.Title], Source={x:Static svc:Loc.Instance}}"
+        Topmost="True" WindowStartupLocation="CenterScreen" PreviewKeyDown="CaptureKey">
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel LastChildFill="False">
+            <Border CornerRadius="8" Padding="3" Background="{DynamicResource Pill}">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="CaptureTask" GroupName="capture" IsChecked="True" Style="{StaticResource SegButton}" Content="{Binding [Capture.Task], Source={x:Static svc:Loc.Instance}}"/>
+                    <RadioButton x:Name="CaptureNote" GroupName="capture" Style="{StaticResource SegButton}" Content="{Binding [Capture.Note], Source={x:Static svc:Loc.Instance}}"/>
+                </StackPanel>
+            </Border>
+            <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Click="Browse" Content="{Binding [Capture.Folder], Source={x:Static svc:Loc.Instance}}" />
+        </DockPanel>
+        <TextBox Grid.Row="1" x:Name="CaptureText" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"
+                 Style="{StaticResource ToolInput}" FontSize="15" VerticalContentAlignment="Top" Padding="10,9"
+                 Margin="0,12,0,8" AutomationProperties.Name="{Binding [Capture.Title], Source={x:Static svc:Loc.Instance}}" />
+        <StackPanel Grid.Row="2">
+            <views:SchedulePreview x:Name="CapturePreview"/>
+            <TextBlock x:Name="Hint" Foreground="{DynamicResource TextSub}" TextWrapping="Wrap" FontSize="12" />
+        </StackPanel>
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
+            <Button DockPanel.Dock="Right" x:Name="CaptureSave" Style="{StaticResource AddBtn}" Click="Save_Click" Padding="20,7" Content="{Binding [Capture.Add], Source={x:Static svc:Loc.Instance}}" />
+            <TextBlock Text="{Binding [Capture.Keys], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextFaint}" Margin="0,0,10,0" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

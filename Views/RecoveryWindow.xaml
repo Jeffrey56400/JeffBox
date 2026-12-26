@@ -1,0 +1,98 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.RecoveryWindow"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+        Title="{Binding [Recovery.Title], Source={x:Static svc:Loc.Instance}}"
+        Width="760" Height="574" MinWidth="580" MinHeight="438">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <Button x:Name="RetryButton" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Margin="8,0,0,0"
+                    Click="Retry_Click" Content="{Binding [Recovery.Retry], Source={x:Static svc:Loc.Instance}}" />
+            <Button DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Margin="8,0,0,0"
+                    Click="Pick_Click" Content="{Binding [Recovery.Pick], Source={x:Static svc:Loc.Instance}}"/>
+            <TextBlock x:Name="Health" FontSize="15" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap" />
+        </DockPanel>
+        <TextBlock Grid.Row="1" Margin="0,6,0,12" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSub}"
+                   Text="{Binding [Recovery.Scope], Source={x:Static svc:Loc.Instance}}" />
+        <Grid Grid.Row="2">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasItems, ElementName=Items}" Value="False">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="3*" />
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="Items" Style="{StaticResource ToolList}" SelectionChanged="Selection_Changed"
+                     AutomationProperties.Name="{Binding [Recovery.Title], Source={x:Static svc:Loc.Instance}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel>
+                            <TextBlock Text="{Binding Kind}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" FontSize="11" />
+                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" ToolTip="{Binding Name}" />
+                            <TextBlock Text="{Binding Date}" FontSize="11.5" Margin="0,3,0,0" Foreground="{DynamicResource TextSub}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <Border Grid.Column="2" Background="{DynamicResource Card}" BorderThickness="1"
+                    BorderBrush="{DynamicResource Line}" CornerRadius="8" Padding="12">
+                <TextBox x:Name="PreviewText" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextBody}"
+                         IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontSize="12.5"
+                         AutomationProperties.Name="{Binding [Recovery.View], Source={x:Static svc:Loc.Instance}}" />
+            </Border>
+        </Grid>
+        <StackPanel x:Name="EmptyState" Grid.Row="2" VerticalAlignment="Center" Margin="16,0">
+            <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasItems, ElementName=Items}" Value="False">
+                            <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StackPanel.Style>
+            <TextBlock Text="&#xE81C;" FontFamily="{DynamicResource IconFont}" FontSize="34"
+                       Foreground="{DynamicResource Accent}" TextAlignment="Center"/>
+            <TextBlock Text="{Binding [Recovery.Empty], Source={x:Static svc:Loc.Instance}}" Margin="0,14,0,0"
+                       Foreground="{DynamicResource TextSub}" TextAlignment="Center" TextWrapping="Wrap"/>
+        </StackPanel>
+        <StackPanel Grid.Row="3" Margin="0,10,0,12">
+            <DockPanel>
+                <CheckBox x:Name="KeepTrash" Style="{StaticResource SwitchCheck}" DockPanel.Dock="Right"
+                          AutomationProperties.Name="{Binding [Recovery.Enabled], Source={x:Static svc:Loc.Instance}}" Click="KeepTrash_Click"/>
+                <TextBlock Text="{Binding [Recovery.Enabled], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center" />
+            </DockPanel>
+            <TextBlock x:Name="Notice" TextWrapping="Wrap" Foreground="{DynamicResource TextSub}" FontSize="12" />
+        </StackPanel>
+        <DockPanel Grid.Row="4">
+            <Button Style="{StaticResource AddBtn}" x:Name="RestoreButton" IsEnabled="False" Click="Restore_Click"
+                    Content="{Binding [Recovery.Restore], Source={x:Static svc:Loc.Instance}}" DockPanel.Dock="Right" />
+            <Button x:Name="PickParts" Style="{StaticResource ChipBtn}" Click="PickParts_Click" Visibility="Collapsed"
+                    Content="{Binding [Parts.Title], Source={x:Static svc:Loc.Instance}}" DockPanel.Dock="Right" Margin="6,0,0,0"/>
+            <Button Style="{StaticResource ChipBtn}" Margin="6,0" x:Name="CopyButton" IsEnabled="False" Click="Copy_Click"
+                    Content="{Binding [Recovery.Copy], Source={x:Static svc:Loc.Instance}}" DockPanel.Dock="Right" />
+            <Button Style="{StaticResource GhostBtn}" DockPanel.Dock="Right" IsCancel="True"
+                    Content="{Binding [Recovery.Close], Source={x:Static svc:Loc.Instance}}" />
+            <Button Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Click="Raw_Click"
+                    Content="{Binding [Recovery.Raw], Source={x:Static svc:Loc.Instance}}"
+                    ToolTip="{Binding [Recovery.RawHint], Source={x:Static svc:Loc.Instance}}" />
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

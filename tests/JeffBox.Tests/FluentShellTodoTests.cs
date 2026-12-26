@@ -1252,12 +1252,18 @@ public class FluentShellTodoTests
 
                     // Verify XAML visual tree has ONLY ONE set of 4 caption buttons (PinBtn, MinBtn, MaxBtn, WinCloseBtn), right-aligned in TitleBarGrid
                     var titleBar = Assert.IsType<Grid>(win.FindName("TitleBarGrid"));
-                    var captionButtons = FindVisualChildren<ButtonBase>(titleBar).ToList();
+                    var titleButtons = FindVisualChildren<ButtonBase>(titleBar).ToList();
+                    var actions = titleButtons.Where(b => b.Name is "TitleSearchBtn" or "CaptureBtn" or "ThemeFlipBtn").ToList();
+                    Assert.Equal(new[] { "TitleSearchBtn", "CaptureBtn", "ThemeFlipBtn" }, actions.Select(b => b.Name));
+                    var captionButtons = titleButtons.Except(actions).ToList();
                     Assert.Equal(4, captionButtons.Count);
                     Assert.Equal(new[] { "PinBtn", "MinBtn", "MaxBtn", "WinCloseBtn" }, captionButtons.Select(b => b.Name).ToArray());
 
                     // None of the caption buttons may appear in the top-left half of the title bar; they must be strictly ordered left-to-right on the right side
                     double prevRight = titleBar.ActualWidth * 0.5;
+                    double firstCaption = captionButtons[0].TranslatePoint(new Point(0, 0), titleBar).X;
+                    foreach (var action in actions)
+                        Assert.True(action.TranslatePoint(new Point(action.ActualWidth, 0), titleBar).X <= firstCaption + .5);
                     foreach (var btn in captionButtons)
                     {
                         Assert.Equal(Visibility.Visible, btn.Visibility);

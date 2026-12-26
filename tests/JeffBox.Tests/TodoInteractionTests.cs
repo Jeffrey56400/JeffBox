@@ -616,7 +616,7 @@ public class TodoInteractionTests
                 Assert.Equal(Visibility.Visible, snoozePanel.Visibility);
                 var snooze15 = (Button)win.FindName("DetailSnooze15mBtn");
                 snooze15.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert.True(dueTask.DueAt > DateTime.Now.AddMinutes(10));
+                Assert.True(dueTask.Item.SnoozedUntil > DateTime.Now.AddMinutes(10));
                 Assert.DoesNotContain(dueTask.Id, notified);
                 Assert.True(timer.IsEnabled);
                 Invoke(win, "CloseDetail");
@@ -629,7 +629,7 @@ public class TodoInteractionTests
 
                 var bannerSnooze1h = (Button)win.FindName("BannerSnooze1hBtn");
                 bannerSnooze1h.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert.True(dueTask.DueAt > DateTime.Now.AddMinutes(50));
+                Assert.True(dueTask.Item.SnoozedUntil > DateTime.Now.AddMinutes(50));
                 Assert.DoesNotContain(dueTask.Id, notified);
 
                 // Two reminders due together: show the first, keep the second, reveal it after dismiss

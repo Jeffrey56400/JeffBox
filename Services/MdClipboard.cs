@@ -2,7 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using Clipboard = System.Windows.Clipboard;
+using Clipboard = TodoApp.Services.AppClipboard;
 
 namespace TodoApp.Services;
 
@@ -118,12 +118,14 @@ public static class MdClipboard
         return false;
     }
 
-    public static void MigrateDraftAssets(string markdownText, string draftAssetsDir, string savedDocPath)
+    public static bool MigrateDraftAssets(string markdownText, string draftAssetsDir, string savedDocPath)
     {
-        if (string.IsNullOrWhiteSpace(draftAssetsDir) || !Directory.Exists(draftAssetsDir))
-            return;
+        if (string.IsNullOrWhiteSpace(draftAssetsDir) || !Directory.Exists(draftAssetsDir) ||
+            !markdownText.Contains("assets", StringComparison.OrdinalIgnoreCase)) return true;
+        if (FsWalk.IsExistingLink(draftAssetsDir)) return false;
         var docDir = Path.GetDirectoryName(savedDocPath);
-        if (string.IsNullOrEmpty(docDir)) return;
+        if (string.IsNullOrEmpty(docDir)) return false;
+        bool complete = true;
 
         string[] files;
         try
@@ -133,7 +135,7 @@ public static class MdClipboard
         catch (Exception ex)
         {
             AppLog.Warn("MdMigrateDraftAssetsEnum", $"Failed to enumerate {draftAssetsDir}", ex);
-            return;
+            return false;
         }
 
         var targetAssets = Path.Combine(docDir, "assets");
@@ -142,20 +144,25 @@ public static class MdClipboard
             try
             {
                 var name = Path.GetFileName(src);
-                if (!markdownText.Contains("assets/" + name, StringComparison.OrdinalIgnoreCase) &&
-                    !markdownText.Contains("assets\\" + name, StringComparison.OrdinalIgnoreCase))
+                if (!MdAssetCleaner.IsAssetReferenced(markdownText, docDir, Path.Combine(targetAssets, name)))
                     continue;
+                if (FsWalk.IsExistingLink(targetAssets) || FsWalk.IsLink(src))
+                    throw new IOException("Cannot migrate linked assets.");
 
                 Directory.CreateDirectory(targetAssets);
                 var dst = Path.Combine(targetAssets, name);
-                if (!File.Exists(dst))
-                    File.Copy(src, dst, overwrite: false);
+                if (FsWalk.IsExistingLink(dst)) throw new IOException("Cannot replace a linked image.");
+                if (!File.Exists(dst)) File.Copy(src, dst, overwrite: false);
+                if (MdFileIo.DiskDigest(src) != MdFileIo.DiskDigest(dst))
+                    throw new IOException("Draft image does not match the destination.");
             }
             catch (Exception ex)
             {
+                complete = false;
                 AppLog.Warn("MdMigrateDraftAsset", $"Failed to migrate draft asset {src}", ex);
             }
         }
+        return complete;
     }
 
     static bool IsImageFile(string path)

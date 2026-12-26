@@ -1,0 +1,155 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.WorkspaceWindow"
+        xmlns:views="clr-namespace:TodoApp.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:TodoApp.Services"
+        Title="{Binding [Workspace.Title], Source={x:Static svc:Loc.Instance}}"
+        Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+        Width="780" Height="535" MinWidth="636" MinHeight="450">
+    <Grid Margin="18">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="185" />
+            <ColumnDefinition Width="18" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DockPanel x:Name="Library">
+            <Button x:Name="NewWorkspace" DockPanel.Dock="Top" Style="{StaticResource ChipBtn}" Margin="0,0,0,9"
+                    Content="{Binding [Workspace.New], Source={x:Static svc:Loc.Instance}}" Click="New_Click" />
+            <Button x:Name="DeleteWorkspace" Style="{StaticResource GhostBtn}" DockPanel.Dock="Bottom"
+                    Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}" Click="Delete_Click" />
+            <ListBox x:Name="Workspaces" Style="{StaticResource ToolList}" SelectionChanged="Workspace_Changed"
+                     AutomationProperties.Name="{Binding [Workspace.Title], Source={x:Static svc:Loc.Instance}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+        <Grid Grid.Column="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel x:Name="EditorHeader">
+                <TextBlock Text="{Binding [Workspace.Name], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextSub}" />
+                <DockPanel Margin="0,5,0,11">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Click="Save_Click" Margin="4,0,0,0"
+                            Content="{Binding [Save], Source={x:Static svc:Loc.Instance}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Click="Discard_Click" Margin="4,0,0,0"
+                            Content="{Binding [Workspace.Discard], Source={x:Static svc:Loc.Instance}}" />
+                    <TextBox x:Name="NameBox" MaxLength="100" Style="{StaticResource ToolInput}" TextChanged="Name_Changed"
+                             AutomationProperties.Name="{Binding [Workspace.Name], Source={x:Static svc:Loc.Instance}}" />
+                </DockPanel>
+                <TextBlock Text="{Binding [Workspace.Targets], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextSub}" />
+                <DockPanel Margin="0,5,0,12">
+                    <Button x:Name="AddStep" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Margin="6,0,0,0"
+                            Content="{Binding [Workspace.Add], Source={x:Static svc:Loc.Instance}}" Click="Add_Click"/>
+                    <ComboBox Style="{StaticResource FlatCombo}" x:Name="Available" DisplayMemberPath="Label" MinHeight="32" VerticalContentAlignment="Center"
+                              AutomationProperties.Name="{Binding [Workspace.Targets], Source={x:Static svc:Loc.Instance}}" />
+                </DockPanel>
+            </StackPanel>
+            <DockPanel Grid.Row="1" Margin="0,0,0,4">
+                <TextBlock Text="{Binding [Workspace.Order], Source={x:Static svc:Loc.Instance}}" FontWeight="SemiBold" />
+                <ProgressBar x:Name="RunProgress" Minimum="0" Maximum="1" Value="0" Height="4" Margin="14,0,4,0"
+                             AutomationProperties.Name="{Binding [Workspace.Running], Source={x:Static svc:Loc.Instance}}">
+                    <ProgressBar.Template>
+                        <ControlTemplate TargetType="ProgressBar">
+                            <Grid x:Name="PART_Track">
+                                <Border Background="{DynamicResource Pill}" CornerRadius="2"/>
+                                <Border x:Name="PART_Indicator" Background="{DynamicResource Accent}" CornerRadius="2" HorizontalAlignment="Left" />
+                            </Grid>
+                        </ControlTemplate>
+                    </ProgressBar.Template>
+                </ProgressBar>
+            </DockPanel>
+            <ListBox x:Name="Steps" Grid.Row="2" Style="{StaticResource ToolList}" Margin="0,5,0,6"
+                     SelectionChanged="Step_Changed" AutomationProperties.Name="{Binding [Workspace.Order], Source={x:Static svc:Loc.Instance}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <DockPanel>
+                            <Border DockPanel.Dock="Left" Background="{DynamicResource Pill}" CornerRadius="6" MinWidth="25" Height="25" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Number}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                            </Border>
+                            <Border DockPanel.Dock="Right" CornerRadius="6" VerticalAlignment="Center" Margin="0,0,4,0" Padding="8,4">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource ChipBg}"/>
+                                        <Setter Property="TextElement.Foreground" Value="{DynamicResource TextSub}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Key}" Value="Workspace.Started">
+                                                <Setter Property="TextElement.Foreground" Value="{DynamicResource Success}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Key}" Value="Plan.Missing">
+                                                <Setter Property="TextElement.Foreground" Value="{DynamicResource Danger}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Key}" Value="Plan.Timeout">
+                                                <Setter Property="TextElement.Foreground" Value="{DynamicResource Danger}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Key}" Value="Workspace.Failed">
+                                                <Setter Property="Background" Value="{DynamicResource DangerBg}"/>
+                                                <Setter Property="TextElement.Foreground" Value="{DynamicResource Danger}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Key}" Value="Workspace.Starting">
+                                                <Setter Property="Background" Value="{DynamicResource Accent}"/>
+                                                <Setter Property="TextElement.Foreground" Value="{DynamicResource OnAccent}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding Status, NotifyOnTargetUpdated=True}" FontSize="11.5" TargetUpdated="StepStatusUpdated"/>
+                            </Border>
+                            <StackPanel Margin="0,0,6,0">
+                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Target}" ToolTip="{Binding Target}" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextSub}" FontSize="11.5" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <WrapPanel Grid.Row="3" x:Name="CheckActions" Margin="0,0,0,5">
+                <Button x:Name="CheckPlan" Style="{StaticResource ChipBtn}" Click="CheckPlan_Click" Margin="0,0,5,3"
+                        Content="{Binding [Plan.Check], Source={x:Static svc:Loc.Instance}}"/>
+                <Button x:Name="RelinkStep" Style="{StaticResource ChipBtn}" Click="RelinkStep_Click" Margin="0,0,8,3"
+                        Content="{Binding [Plan.Relink], Source={x:Static svc:Loc.Instance}}"
+                        ToolTip="{Binding [Plan.RelinkHint], Source={x:Static svc:Loc.Instance}}"/>
+                <CheckBox x:Name="SkipStep" Style="{StaticResource SwitchCheck}" VerticalAlignment="Center" Click="CheckChoice_Click"
+                          AutomationProperties.Name="{Binding [Plan.Skip], Source={x:Static svc:Loc.Instance}}"/>
+                <TextBlock Foreground="{DynamicResource TextBody}" Margin="4,0,10,2" VerticalAlignment="Center" FontSize="12"
+                           Text="{Binding [Plan.Skip], Source={x:Static svc:Loc.Instance}}"/>
+                <StackPanel Orientation="Horizontal" x:Name="ReuseChoice" Visibility="Collapsed" ToolTip="{Binding [Plan.ReuseHint], Source={x:Static svc:Loc.Instance}}">
+                    <CheckBox x:Name="ReuseStep" Style="{StaticResource SwitchCheck}" Click="CheckChoice_Click"
+                              AutomationProperties.Name="{Binding [Plan.Reuse], Source={x:Static svc:Loc.Instance}}"/>
+                    <TextBlock Foreground="{DynamicResource TextBody}" Margin="4,0,0,2" VerticalAlignment="Center" FontSize="12"
+                               Text="{Binding [Plan.Reuse], Source={x:Static svc:Loc.Instance}}"/>
+                </StackPanel>
+            </WrapPanel>
+            <WrapPanel Grid.Row="4" x:Name="StepActions">
+                <Button Style="{StaticResource ChipBtn}" Click="Up_Click" Content="{Binding [Workspace.Up], Source={x:Static svc:Loc.Instance}}"/>
+                <Button Style="{StaticResource ChipBtn}" Click="Down_Click" Margin="5,0"
+                        Content="{Binding [Workspace.Down], Source={x:Static svc:Loc.Instance}}"/>
+                <Button Style="{StaticResource GhostBtn}" Click="Remove_Click"
+                        Content="{Binding [Workspace.Remove], Source={x:Static svc:Loc.Instance}}"/>
+                <TextBlock Text="{Binding [Workspace.Delay], Source={x:Static svc:Loc.Instance}}" Margin="10,0,5,0"
+                           Foreground="{DynamicResource TextSub}" VerticalAlignment="Center" FontSize="12" />
+                <ComboBox Style="{StaticResource FlatCombo}" x:Name="Delay" Width="62" MinHeight="28" VerticalContentAlignment="Center" SelectionChanged="Delay_Changed"
+                          AutomationProperties.Name="{Binding [Workspace.Delay], Source={x:Static svc:Loc.Instance}}" />
+            </WrapPanel>
+        </Grid>
+        <DockPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,16,0,0">
+            <Button x:Name="Launch" DockPanel.Dock="Right" Style="{StaticResource AddBtn}" Click="Launch_Click"
+                    Content="{Binding [Workspace.Launch], Source={x:Static svc:Loc.Instance}}" />
+            <Button x:Name="Retry" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Click="Retry_Click" Margin="6,0"
+                    Visibility="Collapsed" Content="{Binding [Workspace.Retry], Source={x:Static svc:Loc.Instance}}" />
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="{DynamicResource TextSub}" FontSize="12" VerticalAlignment="Center" />
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

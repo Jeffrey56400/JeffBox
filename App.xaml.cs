@@ -10,6 +10,16 @@ namespace TodoApp;
 
 public partial class App : System.Windows.Application
 {
+    void ToggleMotion_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.CheckBox toggle || !Services.Motion.Enabled ||
+            !toggle.IsVisible || toggle.Template.FindName("Knob", toggle) is not UIElement knob) return;
+        var shift = new System.Windows.Media.TranslateTransform();
+        knob.RenderTransform = shift;
+        shift.BeginAnimation(System.Windows.Media.TranslateTransform.XProperty,
+            Services.Motion.Transition(toggle.IsChecked == true ? -20 : 20, 0));
+    }
+
     static string SandboxSuffix
     {
         get
@@ -103,37 +113,41 @@ public partial class App : System.Windows.Application
     /// <summary>
     /// 若已有单实例持有互斥体则向其发送 QUIT 并等待其优雅退出释放互斥体；无实例运行时直接返回 false。
     /// </summary>
-    internal static bool QuitRunningInstanceIfPresent(string mutexName, string sandboxSuffix, int waitExitMs = 5000)
+    internal enum QuitResult { Exited, NotRunning, Unreachable, Timeout, SaveFailed }
+
+    internal static bool QuitRunningInstanceIfPresent(string mutexName, string sandboxSuffix, int waitExitMs = 5000) =>
+        RequestQuit(mutexName, sandboxSuffix, waitExitMs) == QuitResult.Exited;
+
+    internal static QuitResult RequestQuit(string mutexName, string sandboxSuffix, int waitExitMs = 5000)
     {
         using var probe = new Mutex(true, mutexName, out bool createdNew);
         if (createdNew)
         {
-            try { probe.ReleaseMutex(); } catch { }
-            return false;
+            probe.ReleaseMutex();
+            return QuitResult.NotRunning;
         }
+        using var failed = new EventWaitHandle(false, EventResetMode.ManualReset, mutexName + ".QuitFailed");
+        if (!Services.SingleInstanceIpc.SendQuitToRunningInstance(sandboxSuffix))
+            return QuitResult.Unreachable;
 
-        var sent = Services.SingleInstanceIpc.SendQuitToRunningInstance(sandboxSuffix);
-        if (sent && waitExitMs > 0)
+        var deadline = Environment.TickCount64 + Math.Max(0, waitExitMs);
+        do
         {
-            bool acquired = false;
-            try
-            {
-                acquired = probe.WaitOne(waitExitMs);
-            }
-            catch (AbandonedMutexException)
-            {
-                acquired = true;
-            }
-            catch { }
-            finally
-            {
-                if (acquired)
-                {
-                    try { probe.ReleaseMutex(); } catch { }
-                }
-            }
-        }
-        return sent;
+            if (failed.WaitOne(0)) return QuitResult.SaveFailed;
+            bool acquired;
+            try { acquired = probe.WaitOne((int)Math.Clamp(deadline - Environment.TickCount64, 0, 100)); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired) continue;
+            probe.ReleaseMutex();
+            return QuitResult.Exited;
+        } while (Environment.TickCount64 < deadline);
+        return QuitResult.Timeout;
+    }
+
+    static void SignalQuitFailure()
+    {
+        if (EventWaitHandle.TryOpenExisting(MutexName + ".QuitFailed", out var signal))
+            using (signal) signal.Set();
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -147,11 +161,13 @@ public partial class App : System.Windows.Application
         var opts = ParseStartupArgs(e.Args);
         if (opts.Quit)
         {
-            try { QuitRunningInstanceIfPresent(MutexName, SandboxSuffix); }
-            catch (Exception ex) { LogCrash("Quit", ex); }
-            if (!opts.Unregister)
+            QuitResult result;
+            try { result = RequestQuit(MutexName, SandboxSuffix); }
+            catch (Exception ex) { LogCrash("Quit", ex); result = QuitResult.Unreachable; }
+            int code = result is QuitResult.Exited or QuitResult.NotRunning ? 0 : (int)result;
+            if (code != 0 || !opts.Unregister)
             {
-                Shutdown(0);
+                Shutdown(code);
                 return;
             }
         }
@@ -273,8 +289,7 @@ public partial class App : System.Windows.Application
 
         Services.Theme.EnsureRegistered(); // 主题画刷必须先于窗口创建注册
 
-        // 把本应用注册进系统"打开方式"列表（仅值变化时写入，沙箱下跳过）
-        Services.SystemIntegration.RegisterOpenWith();
+        Services.SystemIntegration.ApplyInstallerChoice(Services.AppSettings.Current);
 
         _ipcServer = Services.SingleInstanceIpc.StartServer(SandboxSuffix, files =>
         {
@@ -292,19 +307,23 @@ public partial class App : System.Windows.Application
             {
                 if (MainWindow is MainWindow win)
                 {
-                    win.HandleExternalQuitRequest();
+                    if (!win.TryHandleExternalQuitRequest(true)) SignalQuitFailure();
                     return;
                 }
                 try
                 {
-                    Services.TodoStorage.Flush();
-                    Services.LauncherStorage.Flush();
+                    if (!Services.TodoStorage.TryFlush().Success || !Services.LauncherStorage.TryFlush().Success)
+                    {
+                        SignalQuitFailure();
+                        return;
+                    }
                 }
                 catch (Exception ex)
                 {
                     LogCrash("QuitRequested", ex);
+                    SignalQuitFailure();
+                    return;
                 }
-                ReleaseSingleInstanceForRestart();
                 Shutdown(0);
             });
         };
@@ -337,7 +356,7 @@ public partial class App : System.Windows.Application
             "Failed to send open request to the running instance; this instance will exit without opening files");
         // 裸 SHOW 唤醒（快捷方式二次启动等）时没有要打开的文件：不要说「文件未被打开」
         var messageKey = PendingOpenFiles.Count > 0 ? "Shell.IpcWakeFailed" : "Shell.IpcWakeFailedNoFiles";
-        ShowWakeFailurePrompt(Services.Loc.Get(messageKey), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
+        ShowSystemWarning(Services.Loc.Get(messageKey), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
     }
 
     /// <summary>
@@ -348,11 +367,11 @@ public partial class App : System.Windows.Application
     {
         Services.AppLog.Warn("App.SingleInstance",
             $"Open request carries more than {maxFiles} files; nothing was sent to the running instance");
-        ShowWakeFailurePrompt(Services.Loc.F("Shell.IpcTooManyFilesFmt", maxFiles), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
+        ShowSystemWarning(Services.Loc.F("Shell.IpcTooManyFilesFmt", maxFiles), Services.Loc.Get("Shell.IpcWakeFailedTitle"));
     }
 
-    /// <summary>唤不醒主实例时在退出前给出的可见提示：此时尚无窗口，用系统消息框（测试注入点生效时走回调）。</summary>
-    static void ShowWakeFailurePrompt(string message, string title)
+    // This warning is also used when no WPF window remains during shutdown.
+    static void ShowSystemWarning(string message, string title)
     {
         // 测试注入点生效时直接走回调（自动化环境非交互会话，也不该弹真实对话框）
         if (ShowSystemMessageBoxForTests is { } shower)
@@ -383,9 +402,35 @@ public partial class App : System.Windows.Application
         _mutex = null;
     }
 
+    Services.UpdateInstaller.PendingInstall? _installOnExit;
+
+    internal void ShutdownForUpdate(Services.UpdateInstaller.PendingInstall pending)
+    {
+        Dispatcher.VerifyAccess();
+        if (_installOnExit != null || Dispatcher.HasShutdownStarted)
+            throw new InvalidOperationException("Shutdown already started.");
+        _installOnExit = pending;
+        try { Shutdown(0); }
+        catch { _installOnExit = null; throw; }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
-        ReleaseSingleInstanceForRestart();
-        base.OnExit(e);
+        using var pending = _installOnExit;
+        _installOnExit = null;
+        try
+        {
+            // Keep the original single-file image and mutex until every Exit subscriber is done.
+            base.OnExit(e);
+            if (pending == null) return;
+            try { pending.Complete(e.ApplicationExitCode); }
+            catch (Exception ex)
+            {
+                e.ApplicationExitCode = 1;
+                Services.AppLog.Error("Update.Install", ex, pending.Download);
+                ShowSystemWarning(Services.Loc.F("Update.ApplyFailed", pending.Download), Services.Loc.Get("Shell.UpdateTitle"));
+            }
+        }
+        finally { ReleaseSingleInstanceForRestart(); }
     }
 }

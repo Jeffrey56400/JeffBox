@@ -80,6 +80,23 @@ public static class SystemIntegration
         }
     }
 
+    internal const string InstallerKey = @"Software\JeffBox\Setup";
+    internal static void ApplyInstallerChoice(AppSettings settings, string? exe = null, RegistryKey? root = null)
+    {
+        if (root == null && AppPaths.IsSandbox || AppSettings.LastLoadFailed) return;
+        exe ??= Environment.ProcessPath;
+        root ??= Registry.CurrentUser;
+        try
+        {
+            using var key = root.OpenSubKey(InstallerKey, writable: true);
+            if (exe == null || key?.GetValue("ApplyStartupFor") is not string staged ||
+                !string.Equals(exe, staged, StringComparison.OrdinalIgnoreCase)) return;
+            settings.AutoStart = IsAutoStartRegistered(exe, isSandbox: false, root);
+            if (settings.TrySave().Success) key.DeleteValue("ApplyStartupFor", false);
+        }
+        catch (Exception ex) { AppLog.Warn("Installer.AutoStart", "Could not apply installer choice.", ex); }
+    }
+
     public static bool ShouldHealAutoStart(bool autoStartEnabled, string? existingRunValue, string? currentExePath)
     {
         if (string.IsNullOrWhiteSpace(currentExePath)) return false;
@@ -208,7 +225,8 @@ public static class SystemIntegration
     }
 
     /// <summary>启动时自愈注册表路径（exe 移动目录或升级改名后自动更新）</summary>
-    public static void HealOnStartup(bool autoStart, bool mdAssociate, string? exePath = null, bool? isSandbox = null)
+    public static void HealOnStartup(bool autoStart, bool mdAssociate, string? exePath = null,
+        bool? isSandbox = null, bool registerOpenWith = true)
     {
         if (isSandbox ?? AppPaths.IsSandbox) return;
         exePath ??= Environment.ProcessPath;
@@ -216,7 +234,7 @@ public static class SystemIntegration
 
         try
         {
-            RegisterOpenWith(exePath, isSandbox: false);
+            if (registerOpenWith) RegisterOpenWith(exePath, isSandbox: false);
 
             var runVal = ReadValue(Registry.CurrentUser, RunKeyPath, RunValueName);
             if (ShouldHealAutoStart(autoStart, runVal, exePath))
@@ -246,6 +264,8 @@ public static class SystemIntegration
                 runKey?.DeleteValue(RunValueName, throwOnMissingValue: false);
 
             root.DeleteSubKeyTree(OpenWithAppKeyPath, throwOnMissingSubKey: false);
+            using (var setup = root.OpenSubKey(InstallerKey, writable: true))
+                setup?.DeleteValue("ApplyStartupFor", false);
 
             foreach (var extName in MdExtensions)
             {
