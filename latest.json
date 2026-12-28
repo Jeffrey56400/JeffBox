@@ -1,31 +1,31 @@
 {
-  "tag_name": "v1.4.0",
-  "html_url": "https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.4.0",
+  "tag_name": "v1.5.0",
+  "html_url": "https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.5.0",
   "assets": [
     {
       "name": "JeffBox.exe",
-      "size": 5059226,
-      "digest": "sha256:e8b721259c9b8e54a45ecc06b3ed096968bca197b051476c32a46d0a5683187a"
+      "size": 9282202,
+      "digest": "sha256:770f184a3e15f31bd5066481696452141db31ea1fb57997e31168a762f1c4101"
     },
     {
       "name": "JeffBox-SelfContained.exe",
-      "size": 69723828,
-      "digest": "sha256:3e89c78e634b164d98b11f13617e0ff5596ab25659cb7c4d66e58b2eaf12beab"
+      "size": 72448576,
+      "digest": "sha256:c74a6a2e48d871ebf0d265a6993f7dec57a7076ac3ed27ab36009d742bc322cc"
     },
     {
       "name": "JeffBox-SelfContainedFast.exe",
-      "size": 154733397,
-      "digest": "sha256:468845881ef088077318b3037f2fca3cdc0fd27840eab42fa08a41768858a11a"
+      "size": 161094485,
+      "digest": "sha256:aa65fe4162a0cf6e018970dae9cf0ae1518c341c721dbc4242abbd6894b146ba"
     },
     {
       "name": "JeffBox-SelfContainedFast.zip",
-      "size": 66710575,
-      "digest": "sha256:706707d85c68d65fdcb5af565865ac096ee41715e52cd642d7aa7a5fd0014fe8"
+      "size": 69542200,
+      "digest": "sha256:51c6e5b16a5f2cf8e4f874bf7c5a02b37470176066e2ab7cc8aa7c453190b1af"
     },
     {
-      "name": "JeffBox-Setup-1.4.0.exe",
-      "size": 48581736,
-      "digest": "sha256:0b77f977efbef55b900a6e3417de7f475fbe9b23a525c9dc14397c656214224f"
+      "name": "JeffBox-Setup-1.5.0.exe",
+      "size": 50552673,
+      "digest": "sha256:59b465e5a6f4eb2d1c85869c69b234bc19a82abb160b3c2702bdcf0fae266aae"
     }
   ]
 }
