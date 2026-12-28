@@ -102,17 +102,14 @@ public static partial class UpdateChecker
             throw new InvalidDataException("Invalid update request.");
         var client = httpClient ?? LazyClient.Value;
         var tag = "v" + NormalizeDisplayVersion(version);
-        var canonical = $"{ReleasesPageUrl}/download/{tag}/";
         var asset = release.Assets.FirstOrDefault(a => a.Name == name);
         if (asset == null)
             asset = await FindAssetAsync(client, tag, name, useMirrors, ct, diagnostics).ConfigureAwait(false);
         if (asset == null || !ValidDigest(asset.Sha256) || asset.Size is < 0 or > MaxDownloadBytes)
             throw new InvalidDataException("Missing release checksum.");
 
-        var direct = canonical + name;
-        var routes = new List<string> { direct };
-        if (asset.AssetId > 0) routes.Add($"{ApiRoot}/releases/assets/{asset.AssetId}");
-        if (useMirrors) routes.AddRange(MirrorPrefixes.Select(prefix => prefix + direct));
+        var routes = DownloadRoutes(tag,asset,useMirrors);
+        bool viaCdn = useMirrors && release.Source is "cdn.jsdelivr.net" or "fastly.jsdelivr.net";
 
         ct.ThrowIfCancellationRequested();
         var dir = Directory.CreateDirectory(Path.Combine(parent, Guid.NewGuid().ToString("N"))).FullName;
@@ -139,7 +136,10 @@ public static partial class UpdateChecker
                     diagnostics?.Record(RouteStage.Download, host, file.Length, attempt);
                     try
                     {
-                        await FetchAsync(client, route, asset, file, progress, report, token, diagnostics).ConfigureAwait(false);
+                        // On a CDN-only check, keep the first direct attempt but let a stalled
+                        // origin yield to mirrors promptly. Later rounds use the full timeout.
+                        bool quickStart = viaCdn && round==0 && host is "github.com" or "api.github.com";
+                        await FetchAsync(client, route, asset, file, progress, report, token, diagnostics,quickStart).ConfigureAwait(false);
                         await file.FlushAsync(token).ConfigureAwait(false);
                         file.Position = 0;
                         var digest = await SHA256.HashDataAsync(file, token).ConfigureAwait(false);
@@ -182,42 +182,19 @@ public static partial class UpdateChecker
     static async Task<ReleaseAsset?> FindAssetAsync(HttpClient client, string tag, string name,
         bool mirrors, CancellationToken ct, UpdateDiagnostics? diagnostics)
     {
-        // Never obtain checksums from binary proxies. Only use metadata for this exact release.
-        var direct = $"{ReleasesPageUrl}/download/{tag}/SHA256SUMS.txt";
-        string[] feeds = mirrors ? [direct, RawFeed, CdnFeed, FastlyFeed] : [direct, RawFeed];
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(CheckBudget);
-        foreach (var source in feeds)
-        {
-            var start = System.Diagnostics.Stopwatch.GetTimestamp();
-            try
-            {
-                var text = await MetadataAsync(client, source, budget.Token).ConfigureAwait(false);
-                var info = source == direct ? ParseChecksums(text, tag) : ParseReleaseJson(text);
-                if (info != null && IsStableTag(info.TagName) && CompareVersions(info.TagName, tag) == 0 &&
-                    info.Assets.FirstOrDefault(a => a.Name == name) is { } asset)
-                {
-                    diagnostics?.Record(RouteStage.Checksum, source, start: start);
-                    return asset;
-                }
-                diagnostics?.Record(RouteStage.Checksum, source, start: start, failure: new InvalidDataException());
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException or InvalidDataException)
-            {
-                ct.ThrowIfCancellationRequested();
-                diagnostics?.Record(RouteStage.Checksum, source, start: start, failure: ex);
-                if (budget.IsCancellationRequested) break;
-                AppLog.Warn("Update.Asset", $"{new Uri(source).Host} {ex.GetType().Name}");
-            }
-        }
-        return null;
+        var result = await SelectFeedAsync(client, mirrors, ct, diagnostics, tag, name).ConfigureAwait(false);
+        return result.Info?.Assets.FirstOrDefault(a => a.Name == name);
     }
 
     static async Task FetchAsync(HttpClient client, string route, ReleaseAsset asset, FileStream file,
-        IProgress<DownloadProgress>? progress, DownloadProgress report, CancellationToken ct, UpdateDiagnostics? diagnostics)
+        IProgress<DownloadProgress>? progress, DownloadProgress report, CancellationToken ct, UpdateDiagnostics? diagnostics,
+        bool quickStart)
     {
         long offset = file.Length;
-        using var response = await SendAsync(client, route, "application/octet-stream", ct, offset).ConfigureAwait(false);
+        using var head = quickStart ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+        head?.CancelAfter(TimeSpan.FromSeconds(2));
+        using var response = await SendAsync(client, route, "application/octet-stream", head?.Token??ct, offset).ConfigureAwait(false);
+        head?.CancelAfter(Timeout.Infinite);
         response.EnsureSuccessStatusCode();
         var headers = response.Content.Headers;
         if (response.StatusCode == HttpStatusCode.PartialContent)

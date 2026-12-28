@@ -9,6 +9,8 @@ public partial class MainWindow
     bool _paletteOpen;
     PaletteWindow? _activePalette;
     MdFolderIndex? _paletteIndex;
+    MdFolderIndex? _quickIndex;
+    MdFolderIndex? _journalIndex;
     System.Windows.Threading.DispatcherTimer? _indexExpiry;
 
     internal MdFolderIndex TakeSearchIndex()
@@ -17,15 +19,15 @@ public partial class MainWindow
         var folder = _settings.MdSearchFolder;
         if (string.IsNullOrWhiteSpace(folder))
         {
-            ClearSearchCache();
+            ClearExternalIndex();
             return new MdFolderIndex();
         }
         if (_paletteIndex != null && !string.Equals(_paletteIndex.CurrentFolder, folder, StringComparison.OrdinalIgnoreCase))
-            ClearSearchCache();
+            ClearExternalIndex();
         if (_mdView is { FolderIndex.DocumentCount: > 0 } notes &&
             string.Equals(notes.FolderIndex.CurrentFolder, folder, StringComparison.OrdinalIgnoreCase))
         {
-            ClearSearchCache();
+            ClearExternalIndex();
             return notes.FolderIndex;
         }
         return _paletteIndex ??= new MdFolderIndex();
@@ -33,14 +35,26 @@ public partial class MainWindow
 
     internal void ReleaseSearchIndex()
     {
-        if (_paletteIndex == null) return;
-        if (_paletteIndex.DocumentCount == 0 || _paletteIndex.TotalBytes > 16L * 1024 * 1024 ||
-            _settings.LowPowerMode || _shutdown.IsClosingCommitted || _lifecycleCts.IsCancellationRequested ||
-            !string.Equals(_settings.MdSearchFolder, _paletteIndex.CurrentFolder, StringComparison.OrdinalIgnoreCase))
+        if (_settings.LowPowerMode || _shutdown.IsClosingCommitted || _lifecycleCts.IsCancellationRequested)
         {
             ClearSearchCache();
             return;
         }
+        if (_paletteIndex != null && (_paletteIndex.DocumentCount == 0 || _paletteIndex.TotalBytes > 16L * 1024 * 1024 ||
+            !string.Equals(_settings.MdSearchFolder, _paletteIndex.CurrentFolder, StringComparison.OrdinalIgnoreCase)))
+            ClearExternalIndex();
+        if (_quickIndex is { } quick && (quick.DocumentCount == 0 || quick.TotalBytes + (_paletteIndex?.TotalBytes ?? 0) > 16L * 1024 * 1024))
+        {
+            quick.Clear();
+            _quickIndex = null;
+        }
+        if (_journalIndex is { } local && (local.DocumentCount == 0 ||
+            local.TotalBytes + (_quickIndex?.TotalBytes ?? 0) + (_paletteIndex?.TotalBytes ?? 0) > 16L * 1024 * 1024))
+        {
+            local.Clear();
+            _journalIndex = null;
+        }
+        if (_paletteIndex == null && _quickIndex == null && _journalIndex == null) return;
         if (_indexExpiry == null)
         {
             _indexExpiry = new() { Interval = TimeSpan.FromMinutes(2) };
@@ -52,12 +66,27 @@ public partial class MainWindow
     internal void ClearSearchCache()
     {
         _indexExpiry?.Stop();
+        _quickIndex?.Clear();
+        _quickIndex = null;
+        _journalIndex?.Clear();
+        _journalIndex = null;
+        ClearExternalIndex();
+    }
+
+    void ClearExternalIndex()
+    {
         _paletteIndex?.Clear();
         _paletteIndex = null;
     }
 
-    internal QuickSearch SearchSnapshot(MdFolderIndex index) =>
-        new(_all.Select(t => t.Item), _launchView?.Data ?? LauncherStorage.Load(), _settings.RecentFiles, index, _settings.SmartLists);
+    internal QuickSearch SearchSnapshot(MdFolderIndex index)
+    {
+        MdFolderIndex LocalIndex() => new(maxTotalBytes: (_settings.LowPowerMode ? 4L : 16L) * 1024 * 1024) { CapturesOnly = true };
+        var captures = string.Equals(_settings.MdSearchFolder.TrimEnd('\\','/'), QuickCapture.Root, StringComparison.OrdinalIgnoreCase)
+            ? index : _quickIndex ??= LocalIndex();
+        return new(_all.Select(t => t.Item), _launchView?.Data ?? LauncherStorage.Load(), _settings.RecentFiles,
+            index, _settings.SmartLists, captures, _journalIndex ??= LocalIndex(), _settings.Toolbox);
+    }
 
     void OpenGlobalPalette() => ShowSearch(_settings.CompactGlobalSearch);
     void OpenPalette() => ShowSearch(false);
@@ -66,6 +95,7 @@ public partial class MainWindow
 
     internal async void ShowSearch(bool compact)
     {
+        if (Presenting) return;
         if (_activePalette is { IsVisible: true } active) { active.Activate(); return; }
         if (_paletteOpen || !IsEnabled || ThemeDialog.IsOpen || _shutdown.IsClosingCommitted) return;
         _paletteOpen = true;
@@ -157,6 +187,16 @@ public partial class MainWindow
                 EnsureLaunchView().ShowWorkspaces(result.Key);
                 break;
             case SearchKind.Command:
+                if(result.PersonalId is Guid linked && result.Key is "Home" or "Cards")
+                {
+                    if(_settings.Toolbox.PersonalSearch)OpenToolbox(result.Key,new ToolInput(Source:linked.ToString("N")));
+                    break;
+                }
+                if (result.Key == "Kit.Title" || ToolCatalog.Find(result.Key) != null)
+                {
+                    OpenToolbox(ToolCatalog.Find(result.Key)?.Id);
+                    break;
+                }
                 switch (result.Key)
                 {
                     case "Layout.GoFocus":
@@ -190,7 +230,10 @@ public partial class MainWindow
                         break;
                     case "SettingsTitle": ShowSettings(); break;
                     case "Activity.Title": ShowActivity(); break;
+                    case "Hours.Title": ShowWorkReview(); break;
                     case "Capture.Title": OpenCapture(); break;
+                    case "Quick.Inbox": ShowInbox(); break;
+                    case "Tpl.Title": ShowTemplates(_tab == ToolTab.Md ? _mdView : null); break;
                     case "Focus.Mini": ShowFocusBar(); break;
                     case "Focus.Timer":
                         CloseOverlaysBeforeToolSwitch();

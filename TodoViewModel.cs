@@ -327,6 +327,12 @@ public partial class TodoViewModel : INotifyPropertyChanged
     static System.Globalization.CultureInfo DisplayCulture =>
         Loc.Lang == "en" ? System.Globalization.CultureInfo.InvariantCulture : ZhCulture;
 
+    public string PlanText => Item.PlanAt is DateTime planned
+        ? Loc.F("P.Slot",planned.ToString("MM/dd HH:mm"),Item.EstimatedMinutes)
+        : Item.EstimatedMinutes == 0 ? "" : Loc.F("P.Estimate",Item.EstimatedMinutes);
+
+    internal void RefreshPlan() => OnPropertyChanged(nameof(PlanText));
+
     public string DueText
     {
         get
@@ -359,6 +365,7 @@ public partial class TodoViewModel : INotifyPropertyChanged
         {
             vm._dueTextSnapshot = "";
             vm.OnPropertyChanged(nameof(DueText));
+            vm.RefreshPlan();
             vm.OnPropertyChanged(nameof(SubProgress));
             vm.OnPropertyChanged(nameof(PreviewDetails));
             vm.OnPropertyChanged(nameof(PreviewMeta));

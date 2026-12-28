@@ -35,10 +35,7 @@ public static partial class UpdateChecker
     public const string ReleasesPageUrl = "https://github.com/Jeffrey56400/JeffBox/releases";
     public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(10);
 
-    static readonly string UserAgentValue =
-        typeof(UpdateChecker).Assembly.GetName().Version is { } v
-            ? $"JeffBox/{v.Major}.{v.Minor}.{v.Build}"
-            : "JeffBox/1.4.0";
+    static readonly string UserAgentValue = $"JeffBox/{App.ProductVersion}";
 
     static readonly Lazy<HttpClient> LazyClient = new(() =>
     {

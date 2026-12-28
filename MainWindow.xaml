@@ -50,7 +50,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7" SnapsToDevicePixels="True">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape7}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Border x:Name="ActivePill" Width="3" Height="16" CornerRadius="1.5"
                                         Background="{DynamicResource Accent}"
@@ -113,7 +113,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7" SnapsToDevicePixels="True">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape7}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Border x:Name="ActivePill" Width="3" Height="16" CornerRadius="1.5"
                                         Background="{DynamicResource Accent}"
@@ -269,7 +269,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape6}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -300,7 +300,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape6}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -359,7 +359,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" Padding="9,5" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" Padding="9,5" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -385,7 +385,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE787;"
@@ -419,8 +419,8 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="SelBd" Background="Transparent" CornerRadius="9"
-                                BorderThickness="1.5" BorderBrush="Transparent" Margin="0,0,0,6"
+                        <Border x:Name="SelBd" Background="Transparent" CornerRadius="{DynamicResource Shape9}"
+                                BorderThickness="1.5" BorderBrush="Transparent" Margin="{DynamicResource TaskRowGap}"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter />
                         </Border>
@@ -452,7 +452,7 @@
                     <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               TextElement.FontWeight="Medium" />
@@ -499,7 +499,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Border Padding="{TemplateBinding Padding}">
                                     <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
@@ -538,7 +538,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" SnapsToDevicePixels="True">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape6}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -596,7 +596,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="10,8"
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape6}" Padding="10,8"
                                 SnapsToDevicePixels="True">
                             <Grid>
                                 <Border x:Name="ActivePill" Width="3" Height="16" CornerRadius="1.5"
@@ -666,7 +666,7 @@
                     <ControlTemplate TargetType="RadioButton">
                         <Border x:Name="Bd" Background="{DynamicResource Surface2}"
                                 BorderBrush="{DynamicResource Line}" BorderThickness="1"
-                                CornerRadius="6" Padding="9,5" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" Padding="9,5" SnapsToDevicePixels="True">
                             <ContentPresenter VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -702,7 +702,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="6,5" Margin="1,0"
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape6}" Padding="6,5" Margin="1,0"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               TextElement.FontWeight="Medium" />
@@ -742,7 +742,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Border Padding="{TemplateBinding Padding}">
                                     <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
@@ -828,7 +828,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               RecognizesAccessKey="True" />
                         </Border>
@@ -862,7 +862,7 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{DynamicResource Line}" BorderThickness="1"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="CheckMark" Data="M 0,3.2 L 2.5,5.8 L 7.2,0.5"
@@ -911,7 +911,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource Shape6}"
                                 SnapsToDevicePixels="True">
                             <Grid>
                                 <Border Padding="{TemplateBinding Padding}">
@@ -955,7 +955,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="7" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape7}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Border Padding="{TemplateBinding Padding}">
                                     <ScrollViewer x:Name="PART_ContentHost"
@@ -1021,7 +1021,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{DynamicResource Accent}" CornerRadius="6" Padding="10,4"
+                        <Border x:Name="Bd" Background="{DynamicResource Accent}" CornerRadius="{DynamicResource Shape6}" Padding="10,4"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
@@ -1055,7 +1055,7 @@
         <!-- ============ 抽屉子任务快编行 ============ -->
         <DataTemplate x:Key="SubEditRow" DataType="{x:Type local:TodoViewModel}">
             <Border Background="{DynamicResource Surface2}" BorderBrush="{DynamicResource Line}"
-                    BorderThickness="1" CornerRadius="6" Padding="7,3" Margin="0,0,0,4"
+                    BorderThickness="1" CornerRadius="{DynamicResource Shape6}" Padding="7,3" Margin="0,0,0,4"
                     SnapsToDevicePixels="True">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -1082,7 +1082,7 @@
 
         <!-- ============ 待办卡片模板（根任务=1px 微描边 Fluent 卡片；子任务=去套娃透明导引线悬停行） ============ -->
         <DataTemplate x:Key="TodoCard" DataType="{x:Type local:TodoViewModel}">
-            <Border x:Name="CardRoot" Style="{StaticResource CardStyle}" Cursor="Hand"
+            <Border x:Name="CardRoot" Style="{StaticResource CardStyle}" Cursor="Hand" Tag="{DynamicResource TaskRowFormat}"
                     Margin="{Binding Level, Converter={StaticResource LevelIndent}}"
                     AllowDrop="True"
                     ContextMenu="{StaticResource TodoCardContextMenu}"
@@ -1110,7 +1110,7 @@
                             Background="{DynamicResource Accent}" Margin="0,-4,0,3"
                             Visibility="Collapsed" IsHitTestVisible="False" />
 
-                    <Border x:Name="RowSurface" Grid.Row="1" Background="Transparent" CornerRadius="6"
+                    <Border x:Name="RowSurface" Grid.Row="1" Background="Transparent" CornerRadius="{DynamicResource Shape6}"
                             SnapsToDevicePixels="True">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -1156,18 +1156,23 @@
                                       IsChecked="{Binding IsDone}"
                                       AutomationProperties.Name="{Binding Text}" />
 
-                            <StackPanel Grid.Column="3" Margin="5,0,8,0" VerticalAlignment="Center">
-                                <TextBlock Style="{StaticResource CardText}" Text="{Binding Text}" />
+                            <Grid Grid.Column="3" Margin="5,0,8,0" VerticalAlignment="Center">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource CardText}" Text="{Binding Text}" VerticalAlignment="Center"/>
 
                                 <!-- 截止时间 / 重复周期 / 子任务进度胶囊 -->
-                                <WrapPanel x:Name="ChipsRow" Orientation="Horizontal" Margin="1,5,0,-2">
+                                <WrapPanel x:Name="ChipsRow" Orientation="Horizontal" VerticalAlignment="Center">
                                     <WrapPanel.Style>
                                         <Style TargetType="WrapPanel">
+                                            <Setter Property="Grid.Row" Value="1" />
+                                            <Setter Property="Margin" Value="1,5,0,-2"/>
                                             <Setter Property="Visibility" Value="Visible" />
                                             <Style.Triggers>
                                                 <MultiDataTrigger>
                                                     <MultiDataTrigger.Conditions>
                                                         <Condition Binding="{Binding DueText}" Value="" />
+                                                        <Condition Binding="{Binding PlanText}" Value="" />
                                                         <Condition Binding="{Binding HasRecurrence}" Value="False" />
                                                         <Condition Binding="{Binding HasSubs}" Value="False" />
                                                     </MultiDataTrigger.Conditions>
@@ -1177,6 +1182,15 @@
                                         </Style>
                                     </WrapPanel.Style>
 
+                                    <TextBlock Text="{Binding PlanText}" Foreground="{DynamicResource Accent}" FontSize="11"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="144" ToolTip="{Binding PlanText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Margin" Value="0,2,6,3"/>
+                                                <Style.Triggers><DataTrigger Binding="{Binding PlanText}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                     <Border x:Name="DueChip" CornerRadius="5" Padding="7,2.5" Margin="0,0,6,3">
                                         <Border.Style>
                                             <Style TargetType="Border">
@@ -1248,7 +1262,7 @@
                                         </StackPanel>
                                     </Border>
                                 </WrapPanel>
-                            </StackPanel>
+                            </Grid>
 
                             <Button Grid.Column="4" Style="{StaticResource ChevronBtn}"
                                     Click="ChevronBtn_Click" ToolTip="{Binding ChevronTip}"
@@ -1277,6 +1291,29 @@
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Tag, ElementName=CardRoot}" Value="flat">
+                    <Setter TargetName="CardRoot" Property="BorderThickness" Value="0,0,0,1"/>
+                    <Setter TargetName="CardRoot" Property="CornerRadius" Value="0"/>
+                    <Setter TargetName="CardRoot" Property="Background" Value="Transparent"/>
+                    <Setter TargetName="CardRoot" Property="BorderBrush" Value="{DynamicResource Line}"/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag, ElementName=CardRoot}" Value="flat"/>
+                        <Condition Binding="{Binding Level, Converter={StaticResource IsSubtask}}" Value="False"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="ChipsRow" Property="Grid.Column" Value="1"/>
+                    <Setter TargetName="ChipsRow" Property="Grid.Row" Value="0"/>
+                    <Setter TargetName="ChipsRow" Property="MaxWidth" Value="150"/>
+                    <Setter TargetName="ChipsRow" Property="Margin" Value="4,2,0,0"/>
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag, ElementName=CardRoot}" Value="flat"/>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=RowSurface}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource HoverBg}"/>
+                </MultiDataTrigger>
                 <DataTrigger Binding="{Binding HasSubs}" Value="False">
                     <Setter TargetName="SubtasksItems" Property="Margin" Value="0" />
                 </DataTrigger>
@@ -1416,6 +1453,11 @@
                         Click="SettingsBtn_Click">
                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE713;" FontSize="16" />
                 </Button>
+                <Button x:Name="ToolboxBtn" DockPanel.Dock="Bottom" Click="Toolbox_Click"
+                        ToolTip="{Binding [Kit.Title], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource NavActionBtn}"
+                        AutomationProperties.Name="{Binding [Kit.Title], Source={x:Static svc:Loc.Instance}}">
+                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE90F;" FontSize="16"/>
+                </Button>
                 <Button x:Name="PaletteBtn" DockPanel.Dock="Bottom" Style="{StaticResource NavActionBtn}"
                         ToolTip="{Binding [Palette.Tip], Source={x:Static svc:Loc.Instance}}"
                         AutomationProperties.Name="{Binding [Palette.Tip], Source={x:Static svc:Loc.Instance}}"
@@ -1427,7 +1469,7 @@
 
         <!-- ======== 2. 内嵌圆角不透明工作区画布（CornerRadius="12,0,0,0"，始终不透明 Bg 保障 WCAG AA 对比度） ======== -->
         <Border x:Name="WorkspaceBorder" Grid.Row="1" Grid.Column="1"
-                Background="{DynamicResource Bg}"
+                Background="{DynamicResource PanelBackdrop}"
                 BorderBrush="{DynamicResource Line}"
                 BorderThickness="1,1,0,0"
                 CornerRadius="12,0,0,0"
@@ -1460,6 +1502,10 @@
                                     ToolTip="{Binding [Focus.Mini], Source={x:Static svc:Loc.Instance}}"
                                     AutomationProperties.Name="{Binding [Focus.Mini], Source={x:Static svc:Loc.Instance}}">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8A7;" FontSize="15"/>
+                            </Button>
+                            <Button x:Name="WeekCapacity" Click="OpenCapacity_Click" Style="{StaticResource GhostBtn}" Padding="8,5"
+                                ToolTip="{Binding [Kit.DescWeek], Source={x:Static svc:Loc.Instance}}" AutomationProperties.Name="{Binding [Kit.ToolWeek], Source={x:Static svc:Loc.Instance}}">
+                              <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE9D2;" FontSize="15"/>
                             </Button>
                             <Button x:Name="ActivityBtn" Click="Activity_Click" Style="{StaticResource GhostBtn}" Padding="8,5" Margin="0,0,6,0"
                                     ToolTip="{Binding [Activity.Title], Source={x:Static svc:Loc.Instance}}"
@@ -1505,7 +1551,7 @@
                                                 AutomationProperties.Name="{Binding Hint}" FocusVisualStyle="{StaticResource AppFocusVisual}">
                                             <Button.Template>
                                                 <ControlTemplate TargetType="Button">
-                                                    <Border x:Name="DayBox" Background="Transparent" BorderThickness="1" CornerRadius="10">
+                                                    <Border x:Name="DayBox" Background="Transparent" BorderThickness="1" CornerRadius="{DynamicResource Shape10}">
                                                         <StackPanel VerticalAlignment="Center">
                                                             <TextBlock x:Name="Weekday" Text="{Binding DayName}" TextAlignment="Center"
                                                                        Foreground="{DynamicResource TextSub}" FontSize="11.5"/>
@@ -1552,10 +1598,10 @@
                                     ToolTip="{Binding [Timeline.Next], Source={x:Static svc:Loc.Instance}}"
                                     AutomationProperties.Name="{Binding [Timeline.Next], Source={x:Static svc:Loc.Instance}}"/>
                         </Grid>
-                        <Border x:Name="FocusCard" Margin="0,0,0,10" CornerRadius="11" Background="{DynamicResource Card}"
+                        <Border x:Name="FocusCard" Margin="0,0,0,10" CornerRadius="{DynamicResource Shape11}" Background="{DynamicResource Card}"
                                 BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" ClipToBounds="True">
                             <Grid>
-                                <Border CornerRadius="10" Opacity="0.13" IsHitTestVisible="False">
+                                <Border CornerRadius="{DynamicResource Shape10}" Opacity="0.13" IsHitTestVisible="False">
                                     <Border.Background>
                                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.7">
                                             <GradientStop Offset="0" Color="{DynamicResource AccentShadowColor}"/>
@@ -1567,7 +1613,8 @@
                                 <Path x:Name="FocusWaves" Stroke="{DynamicResource Accent}" StrokeThickness="1" Opacity="0.11" Stretch="Fill" Margin="90,0,0,0"
                                       IsHitTestVisible="False" VerticalAlignment="Bottom" Height="40"
                                       Data="M0,42 C80,4 138,64 220,29 S345,42 445,0 M12,45 C92,7 150,67 232,32 S357,45 457,3 M24,48 C104,10 162,70 244,35 S369,48 469,6 M36,51 C116,13 174,73 256,38 S381,51 481,9" />
-                                <Grid Margin="13,10">
+                                <views:AgendaStrip x:Name="DailyStrip" Height="11" VerticalAlignment="Bottom" Margin="14,0,14,2" Visibility="Collapsed"/>
+                                <Grid x:Name="FocusBody" Margin="13,10">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
@@ -1576,8 +1623,9 @@
                                         <TextBlock x:Name="FocusRatio" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextMain}" />
                                     </Grid>
                                     <Grid Grid.Column="1" VerticalAlignment="Center" Margin="0,0,7,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition x:Name="FocusMetaColumn"/><ColumnDefinition x:Name="FocusTitleColumn" Width="0"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                        <TextBlock x:Name="FocusMeta" FontSize="11.5" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="FocusMeta" FontSize="11.5" VerticalAlignment="Center" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" />
                                         <Button x:Name="FocusDetails" Grid.Row="1" HorizontalContentAlignment="Left" Click="FocusDetails_Click"
                                                 Padding="0,2,0,0" Background="Transparent" BorderThickness="0" Cursor="Hand" FocusVisualStyle="{StaticResource AppFocusVisual}">
                                             <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border></ControlTemplate></Button.Template>
@@ -1609,7 +1657,7 @@
                                 </Grid>
                             </Grid>
                         </Border>
-                        <Border x:Name="QuickInputShell" CornerRadius="8" BorderThickness="1"
+                        <Border x:Name="QuickInputShell" CornerRadius="{DynamicResource Shape8}" BorderThickness="1"
                                 SnapsToDevicePixels="True">
                             <Border.Style>
                                 <Style TargetType="Border">
@@ -1692,7 +1740,7 @@
                         <!-- 完整创建卡（保持 MaxHeight="320" 契约） -->
                         <Border x:Name="NewDetailsPanel" Visibility="Collapsed" Background="{DynamicResource Card}" IsVisibleChanged="NewDetailsVisibility_Changed"
                                 BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                                CornerRadius="8" Padding="12,10" Margin="0,6,0,2"
+                                CornerRadius="{DynamicResource Shape8}" Padding="12,10" Margin="0,6,0,2"
                                 MaxHeight="320" SnapsToDevicePixels="True">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel Margin="0,0,8,0">
@@ -1734,7 +1782,7 @@
                                         <Border x:Name="NewPreviewHost" Visibility="Collapsed"
                                                 Background="{DynamicResource Surface2}"
                                                 BorderBrush="{DynamicResource Line}" BorderThickness="1"
-                                                CornerRadius="7" Padding="10,8">
+                                                CornerRadius="{DynamicResource Shape7}" Padding="10,8">
                                             <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="140">
                                                 <StackPanel x:Name="NewPreviewPanel" />
                                             </ScrollViewer>
@@ -1782,7 +1830,7 @@
                                     </Grid>
 
                                     <TextBlock x:Name="NewPriorityLabelTb" Style="{StaticResource DetailLabel}" />
-                                    <Border Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                                    <Border Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                             HorizontalAlignment="Left">
                                         <UniformGrid Columns="4">
                                             <RadioButton x:Name="NewP0" Style="{StaticResource SegButton}"
@@ -1844,7 +1892,7 @@
                         </Grid.ColumnDefinitions>
 
                         <Border x:Name="FilterPillBorder" Grid.Row="0" Grid.Column="0"
-                                Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                                Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                 Height="32" VerticalAlignment="Center" SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="FilterAll" Style="{StaticResource SegButton}" GroupName="filter"
@@ -1946,7 +1994,7 @@
                                            FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                             </DockPanel>
                             <Border x:Name="TimelineTimeDrop" Visibility="Collapsed" Background="{DynamicResource Card}"
-                                    Margin="0,0,0,5" Padding="9,6" CornerRadius="7" BorderThickness="1" BorderBrush="{DynamicResource Accent}">
+                                    Margin="0,0,0,5" Padding="9,6" CornerRadius="{DynamicResource Shape7}" BorderThickness="1" BorderBrush="{DynamicResource Accent}">
                                 <StackPanel>
                                     <TextBlock x:Name="TimelineDropText" Foreground="{DynamicResource Accent}" FontSize="12.5"
                                                AutomationProperties.LiveSetting="Polite" FontWeight="SemiBold"/>
@@ -1981,7 +2029,7 @@
                                         <Setter Property="Template">
                                             <Setter.Value>
                                                 <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Cell" Background="Transparent" CornerRadius="7" Margin="0,0,6,0" Padding="3,0">
+                                                    <Border x:Name="Cell" Background="Transparent" CornerRadius="{DynamicResource Shape7}" Margin="0,0,6,0" Padding="3,0">
                                                         <ContentPresenter/>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
@@ -2101,7 +2149,13 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                    <Button x:Name="CalModeBtn" Style="{StaticResource ChipBtn}" Click="CalMode_Click" Margin="0,0,6,0"
+                                            ToolTip="{Binding [Time.Options], Source={x:Static svc:Loc.Instance}}" />
+                                    <Button x:Name="CalTodayBtn" Style="{StaticResource ChipBtn}"
+                                            Content="今天" Click="CalTodayBtn_Click" />
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                                     <Button x:Name="CalPrevBtn" Style="{StaticResource ChipBtn}" Content="&#xE76B;"
                                             FontFamily="{StaticResource IconFont}" FontSize="10" Padding="9,6"
@@ -2116,12 +2170,10 @@
                                             ToolTip="{Binding [Todo.CalNextMonth], Source={x:Static svc:Loc.Instance}}"
                                             AutomationProperties.Name="{Binding [Todo.CalNextMonth], Source={x:Static svc:Loc.Instance}}" />
                                 </StackPanel>
-                                <Button x:Name="CalTodayBtn" Style="{StaticResource ChipBtn}" HorizontalAlignment="Right"
-                                        Content="今天" Click="CalTodayBtn_Click" />
-                            </Grid>
+                            </DockPanel>
                             <UniformGrid x:Name="CalWeekHeader" Grid.Row="1" Columns="7" Margin="0,0,0,4" />
                             <UniformGrid x:Name="CalDays" Grid.Row="2" Columns="7" />
-                            <Border x:Name="CalDetailCard" Grid.Row="3" Background="{DynamicResource Card}" CornerRadius="8"
+                            <Border x:Name="CalDetailCard" Grid.Row="3" Background="{DynamicResource Card}" CornerRadius="{DynamicResource Shape8}"
                                     Padding="12,10" Margin="0,10,0,0" Visibility="Collapsed"
                                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                                     MaxHeight="170" SnapsToDevicePixels="True">
@@ -2172,7 +2224,7 @@
 
                         <StackPanel x:Name="EmptyState" Visibility="Collapsed"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,24,0,0">
-                            <Border Width="64" Height="64" CornerRadius="16"
+                            <Border x:Name="EmptyArt" Width="64" Height="64" CornerRadius="16"
                                     Background="{DynamicResource Card}"
                                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                                     SnapsToDevicePixels="True">
@@ -2188,6 +2240,12 @@
                             <TextBlock x:Name="EmptyHint2Tb" Text="单击卡片可设置截止时间、提醒与子任务" FontSize="11"
                                        Foreground="{DynamicResource TextSub}"
                                        HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            <WrapPanel HorizontalAlignment="Center" Margin="0,7,0,0">
+                                <Button x:Name="EmptyUndoFocus" Style="{StaticResource GhostBtn}" Content="{Binding [Focus.Undo],Source={x:Static svc:Loc.Instance}}"
+                                        Visibility="Collapsed" Click="FocusUndo_Click" Margin="0,0,8,0"/>
+                                <Button x:Name="EmptyClearFilter" Style="{StaticResource ChipBtn}"
+                                        Content="{Binding [P.Reset], Source={x:Static svc:Loc.Instance}}" Visibility="Collapsed" Click="ClearSmart_Click"/>
+                            </WrapPanel>
                         </StackPanel>
 
                         <!-- 列表级单实例悬停预览弹窗 -->
@@ -2195,7 +2253,7 @@
                                Placement="Bottom" HorizontalOffset="-6" VerticalOffset="6" PopupAnimation="Fade">
                             <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="PreviewPopupCard" Background="{DynamicResource Card}"
                                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                                    CornerRadius="8" Padding="14,12" Margin="8"
+                                    CornerRadius="{DynamicResource Shape8}" Padding="14,12" Margin="8"
                                     MaxWidth="340" Cursor="Hand" SnapsToDevicePixels="True"
                                     MouseEnter="PreviewPopup_Enter" MouseLeave="PreviewPopup_Leave"
                                     MouseLeftButtonUp="PreviewPopup_Click">
@@ -2212,7 +2270,7 @@
                                                FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0" MaxHeight="132" />
                                     <Border x:Name="PreviewImageWrap" Background="#FFFFFF"
                                             BorderBrush="{DynamicResource Line}" BorderThickness="1"
-                                            CornerRadius="6" Padding="4"
+                                            CornerRadius="{DynamicResource Shape6}" Padding="4"
                                             HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed">
                                         <Image x:Name="PreviewImage" MaxHeight="130" Stretch="Uniform" />
                                     </Border>
@@ -2254,7 +2312,7 @@
         <!-- ======== 3. 到期提醒横幅（Fluent 高对比卡片 + 左侧 Accent 强调竖条） ======== -->
         <Grid x:Name="BannerHost" Grid.Row="0" Grid.RowSpan="2" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed"
               VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0">
-            <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="BannerCard" CornerRadius="10" Padding="14,11" MinWidth="336" Opacity="1"
+            <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="BannerCard" CornerRadius="{DynamicResource Shape10}" Padding="14,11" MinWidth="336" Opacity="1"
                     Background="{DynamicResource Card}"
                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                     SnapsToDevicePixels="True"
@@ -2281,7 +2339,7 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Width="28" Height="28" CornerRadius="7"
+                            <Border Grid.Column="0" Width="28" Height="28" CornerRadius="{DynamicResource Shape7}"
                                     Background="{DynamicResource SubtleFill}" VerticalAlignment="Center">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE787;" FontSize="13"
                                            Foreground="{DynamicResource Accent}"
@@ -2367,8 +2425,12 @@
                             <WrapPanel x:Name="SourceNotePanel" Visibility="Collapsed" Margin="0,9,0,0">
                                 <Button x:Name="SourceNoteBtn" Style="{StaticResource ChipBtn}" Click="SourceNoteBtn_Click"
                                         Content="{Binding [Notes.Source], Source={x:Static svc:Loc.Instance}}" />
-                                <Button Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="RelinkNoteBtn_Click"
+                                <Button x:Name="RelinkSource" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="RelinkNoteBtn_Click"
                                         Content="{Binding [Notes.Attach], Source={x:Static svc:Loc.Instance}}" />
+                                <Button x:Name="PersonalSource" Style="{StaticResource ChipBtn}" Click="OpenPersonalRecord_Click"
+                                        Content="{Binding [Kit.ToolHome], Source={x:Static svc:Loc.Instance}}"/>
+                                <Button x:Name="RelatedSources" Style="{StaticResource ChipBtn}" Margin="6,0,0,0" Click="RelatedSources_Click"
+                                        Content="{Binding [Box.Related], Source={x:Static svc:Loc.Instance}}" />
                             </WrapPanel>
 
                             <!-- 详细内容：标签 + 工具栏（双列防重叠截断） -->
@@ -2398,7 +2460,7 @@
                                 <Border x:Name="NotesPreviewHost" Visibility="Collapsed"
                                         Background="{DynamicResource Surface2}"
                                         BorderBrush="{DynamicResource Line}" BorderThickness="1"
-                                        CornerRadius="7" Padding="10,8"
+                                        CornerRadius="{DynamicResource Shape7}" Padding="10,8"
                                         MinHeight="84" MaxHeight="200">
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                                         <StackPanel x:Name="NotesPreviewPanel" />
@@ -2475,8 +2537,13 @@
                                         Click="DetailSnoozeTomorrow_Click" />
                             </StackPanel>
 
+                            <TextBlock Style="{StaticResource DetailLabel}" Text="{Binding [P.Plan], Source={x:Static svc:Loc.Instance}}"/>
+                            <WrapPanel>
+                                <Button Style="{StaticResource ChipBtn}" Click="EditPlan_Click" Content="{Binding [P.PlanNew], Source={x:Static svc:Loc.Instance}}"/>
+                                <TextBlock x:Name="PlanStatus" Foreground="{DynamicResource Accent}" Margin="7,4,0,0" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </WrapPanel>
                             <TextBlock x:Name="PriorityLabelTb" Style="{StaticResource DetailLabel}" Text="优先级" />
-                            <Border Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                            <Border Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                     HorizontalAlignment="Left">
                                 <UniformGrid Columns="4">
                                     <RadioButton x:Name="DetailP0" Style="{StaticResource SegButton}"
@@ -2541,7 +2608,7 @@
         <!-- ======== 6. 首次启动功能与热键引导 ======== -->
         <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="FirstRunGuideCard" Grid.Row="1" Grid.Column="1" Visibility="Collapsed"
                 VerticalAlignment="Bottom" HorizontalAlignment="Center" MaxWidth="468"
-                Margin="18,0,18,56" Padding="14,11" CornerRadius="10"
+                Margin="18,0,18,56" Padding="14,11" CornerRadius="{DynamicResource Shape10}"
                 Background="{DynamicResource Card}"
                 BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                 SnapsToDevicePixels="True">
@@ -2580,7 +2647,7 @@
         <Grid x:Name="SettingsOverlay" Grid.Row="1" Grid.Column="1" Visibility="Collapsed"
               KeyboardNavigation.TabNavigation="Cycle">
             <Border x:Name="SettingsCard"
-                    Background="{DynamicResource Bg}"
+                    Background="{DynamicResource PanelBackdrop}"
                     BorderBrush="{DynamicResource Line}"
                     BorderThickness="1,1,0,0"
                     CornerRadius="12,0,0,0"
@@ -2607,6 +2674,8 @@
                         </Button>
                         <TextBlock x:Name="SettingsTitleTb" Text="设置" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextMain}" VerticalAlignment="Center" />
+                        <Button x:Name="FindSettingBtn" Style="{StaticResource ChipBtn}" Margin="16,0,0,0" Padding="10,5" Click="FindSettings_Click"
+                                Content="{Binding [Kit.ToolFindSetting], Source={x:Static svc:Loc.Instance}}"/>
                     </StackPanel>
 
                     <!-- 双栏主体（>=560px 左 156px 锚点栏 + 右连续分组滚动区；<560px 折叠为顶部横向分类条） -->
@@ -2685,7 +2754,7 @@
                                                 <TextBlock x:Name="LangLabelTb" Style="{StaticResource SettingsCardTitle}" Text="语言" />
                                                 <TextBlock x:Name="LangHintTb" Style="{StaticResource SettingsCardHint}" Text="切换界面显示语言（即时生效）" />
                                             </StackPanel>
-                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                                     VerticalAlignment="Center">
                                                 <UniformGrid Columns="2">
                                                     <RadioButton x:Name="LangZh" Style="{StaticResource SegButton}"
@@ -2708,7 +2777,7 @@
                                                 <TextBlock x:Name="ThemeLabelTb" Style="{StaticResource SettingsCardTitle}" Text="外观" />
                                                 <TextBlock x:Name="ThemeHintTb" Style="{StaticResource SettingsCardHint}" Text="选择浅色、深色或跟随 Windows 系统模式" />
                                             </StackPanel>
-                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                                     VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
                                                     <RadioButton x:Name="SetThemeLight" Style="{StaticResource SegButton}"
@@ -2845,7 +2914,7 @@
                                                 <TextBlock x:Name="CloseBehaviorLabelTb" Style="{StaticResource SettingsCardTitle}" Text="关闭方式" />
                                                 <TextBlock x:Name="CloseBehaviorHintTb" Style="{StaticResource SettingsCardHint}" Text="点击右上角关闭按钮时的窗口行为" />
                                             </StackPanel>
-                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="7" Padding="2"
+                                            <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2"
                                                     VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
                                                     <RadioButton x:Name="CloseTrayRadio" Style="{StaticResource SegButton}"
@@ -3012,7 +3081,7 @@
 
                                             <TextBlock x:Name="HwMonitorAnchorLabelTb" Style="{StaticResource SettingsSubLabel}"
                                                        Margin="0,12,0,5" Text="停靠位置" />
-                                            <Border Background="{DynamicResource Pill}" CornerRadius="7" Padding="3"
+                                            <Border Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="3"
                                                     HorizontalAlignment="Stretch">
                                                 <StackPanel>
                                                     <UniformGrid Columns="3">
@@ -3162,6 +3231,13 @@
                                                     <TextBlock Style="{StaticResource SettingsCardHint}" TextWrapping="Wrap" Text="{Binding [Trends.Hint], Source={x:Static svc:Loc.Instance}}"/>
                                                 </StackPanel>
                                             </DockPanel>
+                                            <StackPanel x:Name="TrendInfo" Visibility="Collapsed" Margin="0,5,0,2">
+                                                <Button Style="{StaticResource ChipBtn}" Content="{Binding [Trends.Read], Source={x:Static svc:Loc.Instance}}"
+                                                        Click="ReadTrends_Click" HorizontalAlignment="Left" Padding="10,5"/>
+                                                <TextBlock x:Name="TrendStats" Foreground="{DynamicResource TextBody}" FontSize="12"
+                                                           Visibility="Collapsed" Margin="1,7,0,1" TextWrapping="Wrap" LineHeight="20"
+                                                           AutomationProperties.LiveSetting="Polite"/>
+                                            </StackPanel>
 
                                             <Grid Margin="0,12,0,0">
                                                 <Grid.ColumnDefinitions>
@@ -3171,7 +3247,7 @@
                                                 <TextBlock x:Name="HwMonitorLayoutLabelTb" Grid.Column="0"
                                                            Style="{StaticResource SettingsCardTitle}"
                                                            VerticalAlignment="Center" Text="布局样式" />
-                                                <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="7" Padding="2">
+                                                <Border Grid.Column="1" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="2">
                                                     <StackPanel Orientation="Horizontal">
                                                         <RadioButton x:Name="SetHwLayoutHoriz" Style="{StaticResource SegButton}"
                                                                      GroupName="setHwLayout" Content="横向条" Checked="SetHwLayout_Checked" />
@@ -3183,7 +3259,7 @@
 
                                             <TextBlock x:Name="HwMonitorIntervalLabelTb" Style="{StaticResource SettingsSubLabel}"
                                                        Margin="0,12,0,5" Text="刷新间隔" />
-                                            <Border Background="{DynamicResource Pill}" CornerRadius="7" Padding="3"
+                                            <Border Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape7}" Padding="3"
                                                     HorizontalAlignment="Stretch">
                                                 <UniformGrid Columns="4">
                                                     <RadioButton x:Name="SetHwInterval1000" Style="{StaticResource HwSegButton}"
@@ -3197,7 +3273,7 @@
                                                 </UniformGrid>
                                             </Border>
 
-                                            <Border Background="{DynamicResource Surface2}" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
+                                            <Border Background="{DynamicResource Surface2}" CornerRadius="{DynamicResource Shape6}" Padding="10,7" Margin="0,10,0,0">
                                                 <TextBlock x:Name="SetHwSensorStatusText" FontSize="11" TextWrapping="Wrap"
                                                            Foreground="{DynamicResource TextSub}" />
                                             </Border>
@@ -3287,6 +3363,24 @@
                                                          AutomationProperties.Name="{Binding [Shell.UpdateTitle], Source={x:Static svc:Loc.Instance}}" />
                                             <TextBlock x:Name="UpdateStatusText" Foreground="{DynamicResource TextSub}" FontSize="12"
                                                        TextWrapping="Wrap" Margin="0,6,0,0" />
+                                            <WrapPanel Margin="0,8,0,2">
+                                                <Button x:Name="TestRoutes" Style="{StaticResource ChipBtn}" Click="TestRoutes_Click"
+                                                        Content="{Binding [P.Health],Source={x:Static svc:Loc.Instance}}" Margin="0,0,12,4"/>
+                                                <CheckBox x:Name="SampleDownload" Style="{StaticResource ProjectCheck}" Content="{Binding [P.HealthSample],Source={x:Static svc:Loc.Instance}}"
+                                                          VerticalAlignment="Center" Margin="0,0,0,4" Foreground="{DynamicResource TextBody}"/>
+                                                <Button x:Name="CopyProbe" Style="{StaticResource ChipBtn}" Click="CopyProbe_Click"
+                                                        Content="{Binding [P.HealthCopy],Source={x:Static svc:Loc.Instance}}"
+                                                        ToolTip="{Binding [P.HealthCopyHint],Source={x:Static svc:Loc.Instance}}"
+                                                        Margin="10,0,6,4" Visibility="Collapsed"/>
+                                                <TextBlock x:Name="ProbeCopyState" FontSize="12" Foreground="{DynamicResource TextSub}"
+                                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Margin="0,0,0,4"/>
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding [P.HealthHint],Source={x:Static svc:Loc.Instance}}" TextWrapping="Wrap"
+                                                       FontSize="11.5" Foreground="{DynamicResource TextSub}"/>
+                                            <TextBox x:Name="ProbeResult" IsReadOnly="True" TextWrapping="Wrap" Visibility="Collapsed"
+                                                     VerticalScrollBarVisibility="Auto" Margin="0,6,0,0" Padding="8" MaxHeight="210"
+                                                     Style="{StaticResource ToolInput}" FontSize="12" AutomationProperties.LiveSetting="Polite"
+                                                     AutomationProperties.Name="{Binding [P.HealthLast], Source={x:Static svc:Loc.Instance}}"/>
                                             <Expander x:Name="RouteDetails" Header="{Binding [Route.Title], Source={x:Static svc:Loc.Instance}}"
                                                       Foreground="{DynamicResource TextBody}" Expanded="RouteDetails_Expanded" Margin="0,6,0,0">
                                                 <TextBox x:Name="RouteSummary" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="176"
@@ -3327,7 +3421,7 @@
                 HorizontalAlignment="Center" Margin="0,0,0,58"
                 Background="{DynamicResource Card}"
                 BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                CornerRadius="8" Padding="14,8" SnapsToDevicePixels="True">
+                CornerRadius="{DynamicResource Shape8}" Padding="14,8" SnapsToDevicePixels="True">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270"
                                   Opacity="0.24" Color="{DynamicResource ShadowColor}" />
@@ -3350,7 +3444,7 @@
               KeyboardNavigation.TabNavigation="Cycle">
             <Border x:Name="MoveMask" Background="{DynamicResource OverlayMask}" Opacity="0"
                     MouseLeftButtonUp="MoveMask_MouseLeftButtonUp" />
-            <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="MoveCard" Width="356" CornerRadius="12" Background="{DynamicResource Card}"
+            <Border svc:SurfaceEffects.Disabled="{DynamicResource DisableDecoration}" x:Name="MoveCard" Width="356" CornerRadius="{DynamicResource Shape12}" Background="{DynamicResource Card}"
                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                     Padding="20,16" Margin="0,16" VerticalAlignment="Center" HorizontalAlignment="Center"
                     MaxHeight="440" Opacity="0" RenderTransformOrigin="0.5,0.5" SnapsToDevicePixels="True">

@@ -56,15 +56,32 @@ public partial class LaunchToolView
         var owner = Window.GetWindow(this);
         if (owner?.IsEnabled != true || ThemeDialog.IsOpen || _modalOpBusy) return;
         _modalOpBusy = true;
+        WorkspaceWindow? window = null;
         try
         {
-            new WorkspaceWindow(this, selectedId) { Owner = owner }.ShowDialog();
+            window = new WorkspaceWindow(this, selectedId) { Owner = owner };
+            window.ShowDialog();
         }
         finally
         {
             _modalOpBusy = false;
             RefreshLaunchHistory();
         }
+        RefreshProject();
+        if (owner is MainWindow host && window?.ProjectRequest is { } request)
+            _ = host.OpenProjectAsync(request.Plan, request.Target);
+    }
+
+    internal bool TrySaveWorkspaces(List<LaunchWorkspace> replacement)
+    {
+        if (LauncherStorage.LastLoadFailed || LauncherStorage.SuppressSaveForRestore) return false;
+        var previous=_data.Workspaces;
+        _data.Workspaces=replacement;
+        SaveData();
+        if (LauncherStorage.TryFlush().Success) return true;
+        _data.Workspaces=previous;
+        SaveData();
+        return false;
     }
 
     void WorkspacesBtn_Click(object sender, RoutedEventArgs e) => ShowWorkspaces();

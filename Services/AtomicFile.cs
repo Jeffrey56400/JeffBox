@@ -96,7 +96,30 @@ public static class AtomicFile
     /// 读取文本文件：对瞬时 IOException（如杀毒软件/索引器短暂占用）执行退避重试；
     /// 文件不存在/路径非法等确定性错误不重试直接抛出。
     /// </summary>
-    internal static string ReadAllTextWithRetry(string path, int maxAttempts = 6)
+    internal static string ReadAllTextWithRetry(string path, int maxAttempts = 6) =>
+        ReadWithRetry(path, fs =>
+        {
+            using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return sr.ReadToEnd();
+        },maxAttempts);
+
+    // Read UTF-8 without allocating a second full UTF-16 copy. Preserve BOM-based legacy imports.
+    internal static ReadOnlyMemory<byte> ReadJsonWithRetry(string path) =>
+        ReadWithRetry<ReadOnlyMemory<byte>>(path, fs =>
+        {
+            byte[] data = GC.AllocateUninitializedArray<byte>(checked((int)fs.Length));
+            fs.ReadExactly(data);
+            if (fs.Length != data.Length) throw new IOException("File changed while reading.");
+            if (data.AsSpan().StartsWith(Encoding.UTF8.Preamble)) return data.AsMemory(Encoding.UTF8.Preamble.Length);
+            if (data.Length > 1 && data[0] is 0 or 0xff or 0xfe)
+            {
+                using var sr = new StreamReader(new MemoryStream(data,false), Encoding.UTF8, true);
+                return Encoding.UTF8.GetBytes(sr.ReadToEnd());
+            }
+            return data;
+        },6);
+
+    static T ReadWithRetry<T>(string path, Func<FileStream,T> read, int maxAttempts)
     {
         var attempts = Math.Max(1, maxAttempts);
         for (var i = 0; ; i++)
@@ -104,8 +127,7 @@ public static class AtomicFile
             try
             {
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                return sr.ReadToEnd();
+                return read(fs);
             }
             catch (IOException ex) when (IsTransientIo(ex) && i < attempts - 1)
             {

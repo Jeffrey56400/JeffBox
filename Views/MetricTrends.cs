@@ -17,6 +17,20 @@ internal sealed class TrendHistory
     public double? Value(int i, bool secondary) => secondary
         ? _points[(_first + i) % Capacity].Secondary : _points[(_first + i) % Capacity].Primary;
 
+    internal (double Average,double Peak,int Samples)? Summary(long now,bool secondary)
+    {
+        double mean=0,peak=0;
+        int samples=0;
+        for(int i=0;i<Count;i++)
+        {
+            var age=now-Time(i);
+            if(age is <0 or >60_000 || Value(i,secondary) is not double value)continue;
+            mean+=(value-mean)/++samples;
+            peak=Math.Max(peak,value);
+        }
+        return samples==0?null:(mean,peak,samples);
+    }
+
     public void Append(long ms, double? primary, double? secondary)
     {
         static double? Valid(double? v) => v is >= 0 && double.IsFinite(v.Value) ? v : null;
@@ -35,6 +49,26 @@ internal sealed class MetricTrend(int metric) : FrameworkElement
     readonly TrendHistory _history = new();
     public int SampleCount => _history.Count;
     public void Clear() { _history.Clear(); InvalidateVisual(); }
+    internal IEnumerable<string> Describe(long now)
+    {
+        string Name(bool secondary) => metric switch
+        {
+            0 => secondary ? ToolUi.L("CPU 温度","CPU temperature") : "CPU",
+            1 => secondary ? ToolUi.L("GPU 温度","GPU temperature") : "GPU",
+            2 => ToolUi.L("内存","RAM"),
+            3 => ToolUi.L("显存","VRAM"),
+            4 => secondary ? ToolUi.L("上传","Upload") : ToolUi.L("下载","Download"),
+            _ => ToolUi.L("磁盘","Disk")
+        };
+        for(int series=0;series<2;series++)
+        {
+            bool secondary=series!=0;
+            if (_history.Summary(now,secondary) is not {} stats)continue;
+            string Value(double value) => metric==4 ? ToolFiles.Size((long)Math.Round(value))+"/s" :
+                value.ToString("0.#")+(secondary?" °C":"%");
+            yield return Name(secondary)+"    "+Value(stats.Average)+"   /   "+Value(stats.Peak)+"    ·    "+stats.Samples;
+        }
+    }
     public void Append(long ms, double? primary, double? secondary)
     {
         _history.Append(ms, primary, secondary);
@@ -56,7 +90,8 @@ internal sealed class MetricTrend(int metric) : FrameworkElement
         void Draw(bool secondary, Brush brush)
         {
             var path = new StreamGeometry();
-            Point? last = null;
+            Point? last = null, peak=null;
+            double peakValue=double.NegativeInfinity;
             bool gap = true;
             using (var g = path.Open())
             {
@@ -70,6 +105,7 @@ internal sealed class MetricTrend(int metric) : FrameworkElement
                     else g.LineTo(point, true, false);
                     gap = false;
                     last = point;
+                    if(v>peakValue){peak=point;peakValue=v;}
                 }
             }
             if (last == null) return;
@@ -77,6 +113,8 @@ internal sealed class MetricTrend(int metric) : FrameworkElement
             var line = new Pen(brush, 1.35) { LineJoin = PenLineJoin.Round };
             if (secondary) line.DashStyle = DashStyles.Dash;
             dc.DrawGeometry(null, line, path);
+            if(!secondary && SampleCount>4 && peak is {} top && top.X+5<last.Value.X && top.Y+3<last.Value.Y)
+                dc.DrawEllipse(null,line,top,1.65,1.65);
             if (!gap) dc.DrawEllipse(brush, null, last.Value, 1.65, 1.65);
         }
 
@@ -89,6 +127,13 @@ internal sealed class MetricTrend(int metric) : FrameworkElement
 public partial class HardwareMonitorWindow
 {
     MetricTrend[]? _trends;
+
+    internal string TrendSnapshot()
+    {
+        if(_trends==null || !IsVisible)return "";
+        long now=Environment.TickCount64;
+        return string.Join(Environment.NewLine,_trends.Where(t=>t.IsVisible).SelectMany(t=>t.Describe(now)));
+    }
 
     public void SetTrends(bool enabled)
     {

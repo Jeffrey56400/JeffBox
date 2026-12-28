@@ -179,6 +179,7 @@ public partial class MainWindow
         {
             UpdateDetailRemindEnabled(_detailVm.DueAt != null);
             DetailMetaText.Text = FormatDetailMetaText(_detailVm);
+            PlanStatus.Text = _detailVm.PlanText;
             SubtasksLabelTb.Text = $"{Loc.Get("SubtasksLabel")} {_detailVm.Children.Count}";
             BreadcrumbTb.Text = _detailVm.Parent == null ? "" : Loc.F("BreadcrumbFmt", _detailVm.Breadcrumb);
             if (_notesPreviewOn)
@@ -278,8 +279,13 @@ public partial class MainWindow
         _populatingDetail = true;
 
         DetailOverlay.DataContext = vm;
-        SourceNotePanel.Visibility = vm.Item.SourceNote == null ? Visibility.Collapsed : Visibility.Visible;
+        bool linked = vm.Item.InboxKeys is { Count: > 0 };
+        SourceNotePanel.Visibility = vm.Item.SourceNote == null && !linked && vm.Item.LifeLink==null ? Visibility.Collapsed : Visibility.Visible;
+        PersonalSource.Visibility=vm.Item.LifeLink!=null?Visibility.Visible:Visibility.Collapsed;
+        SourceNoteBtn.Visibility = RelinkSource.Visibility = vm.Item.SourceNote == null ? Visibility.Collapsed : Visibility.Visible;
+        RelatedSources.Visibility = linked ? Visibility.Visible : Visibility.Collapsed;
         SourceNoteBtn.ToolTip = vm.Item.SourceNote?.FilePath;
+        PlanStatus.Text = vm.PlanText;
         BreadcrumbTb.Text = vm.Parent == null ? "" : Loc.F("BreadcrumbFmt", vm.Breadcrumb);
         BreadcrumbTb.Visibility = vm.Parent == null ? Visibility.Collapsed : Visibility.Visible;
 

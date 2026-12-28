@@ -94,6 +94,7 @@ public partial class WorkspaceWindow : ToolWindowBase
         Workspaces.ItemsSource = _view.Data.Workspaces.ToArray();
         Workspaces.SelectedItem = workspace;
         NameBox.Text = _plan.Name;
+        SyncProjectActions();
         _dirty = false;
         Library.IsEnabled = true;
         DeleteWorkspace.IsEnabled = workspace != null;
@@ -215,24 +216,63 @@ public partial class WorkspaceWindow : ToolWindowBase
         NameBox.Focus();
     }
 
+    internal (LaunchWorkspace Plan,string Target)? ProjectRequest { get; private set; }
+
+    void SyncProjectActions()
+    {
+        ProjectList.Visibility = _plan.SmartListId == null ? Visibility.Collapsed : Visibility.Visible;
+        ProjectNote.Visibility = _plan.Note == null ? Visibility.Collapsed : Visibility.Visible;
+        PinState.Visibility = _plan.Pinned ? Visibility.Visible : Visibility.Collapsed;
+        ProjectResume.Visibility = _plan.Note == null && _plan.SmartListId == null ? Visibility.Collapsed : Visibility.Visible;
+        ProjectNote.ToolTip = _plan.Note?.FilePath;
+        ProjectList.ToolTip = AppSettings.Current.SmartLists.FirstOrDefault(r=>r.Id==_plan.SmartListId)?.Name ?? Loc.Get("P.Lost");
+    }
+
+    void ProjectOpen_Click(object sender,RoutedEventArgs e)
+    {
+        if (_dirty || _run!=null || sender is not Button {CommandParameter:string target}) return;
+        ProjectRequest=(_plan,target);
+        Close();
+    }
+
+    void ProjectSettings_Click(object sender,RoutedEventArgs e)
+    {
+        if (_run!=null) return;
+        var host=Window.GetWindow(_view) as MainWindow;
+        var links=new ProjectLinksWindow(_plan,host?.CurrentProjectNote){Owner=this};
+        if (links.ShowDialog()!=true) return;
+        SyncProjectActions();
+        Changed();
+        StatusText.Text=Loc.Get("P.LinkChange");
+    }
+
     void Save_Click(object sender, RoutedEventArgs e)
     {
         var plans = _view.Data.Workspaces;
         var name = NameBox.Text.Trim();
-        if (name.Length == 0 || _plan.Steps.Count == 0 ||
+        if (name.Length == 0 || _plan.Steps.Count == 0 && _plan.SmartListId==null && _plan.Note==null ||
             plans.Any(w => w.Id != _plan.Id && w.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
         {
-            StatusText.Text = Loc.Get("Workspace.Invalid");
+            StatusText.Text = Loc.Get("P.NoPlan");
             return;
         }
         if (LauncherStorage.LastLoadFailed) { StatusText.Text = Loc.Get("Recovery.Protected"); return; }
         _plan.Name = name;
         var i = plans.FindIndex(w => w.Id == _plan.Id);
-        if (i < 0) plans.Add(_plan);
-        else plans[i] = _plan;
-        _view.SaveData();
-        SelectPlan(_plan);
-        if (!LauncherStorage.TryFlush().Success) StatusText.Text = Loc.Get("Shell.SaveFailedMsg");
+        var next=plans.Select(w=>w.Copy()).ToList();
+        if (_plan.Pinned) foreach (var existing in next) existing.Pinned=false;
+        var saved=_plan.Copy();
+        if (i < 0) next.Add(saved);
+        else next[i] = saved;
+        if (!_view.TrySaveWorkspaces(next)) { StatusText.Text=Loc.Get("Shell.SaveFailedMsg");return; }
+        if (i>=0 && (plans[i].Note!=saved.Note || plans[i].SmartListId!=saved.SmartListId)) ClearPlace(saved.Id);
+        SelectPlan(saved);
+    }
+
+    static void ClearPlace(string id)
+    {
+        var s=AppSettings.Current;
+        if (s.ProjectPlaces.RemoveAll(p=>p.Id==id)>0) s.Save();
     }
 
     void Discard_Click(object sender, RoutedEventArgs e) =>
@@ -248,10 +288,10 @@ public partial class WorkspaceWindow : ToolWindowBase
             _confirmDelete = true;
             return;
         }
-        _view.Data.Workspaces.Remove(selected);
-        _view.SaveData();
+        if (!_view.TrySaveWorkspaces(_view.Data.Workspaces.Where(w=>w!=selected).ToList()))
+        { StatusText.Text=Loc.Get("Shell.SaveFailedMsg");return; }
+        ClearPlace(selected.Id);
         SelectPlan(_view.Data.Workspaces.FirstOrDefault());
-        if (!LauncherStorage.TryFlush().Success) StatusText.Text = Loc.Get("Shell.SaveFailedMsg");
     }
 
     async void Launch_Click(object sender, RoutedEventArgs e)

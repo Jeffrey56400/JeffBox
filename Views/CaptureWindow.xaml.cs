@@ -86,6 +86,11 @@ public partial class CaptureWindow : ToolWindowBase
         catch (Exception ex) { ShowError(ex); return false; }
     }
 
+    void Inbox_Click(object sender, RoutedEventArgs e)
+    {
+        if (TrySaveDraft()) _main.ShowInbox(this);
+    }
+
     void Browse(object sender, RoutedEventArgs e)
     {
         if (AppPaths.IsSandbox) return;

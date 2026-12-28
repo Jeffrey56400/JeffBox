@@ -64,7 +64,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="Transparent" BorderThickness="1"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <TextBlock x:Name="GlyphTb"
@@ -111,7 +111,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <TextBlock x:Name="GlyphTb"
@@ -160,7 +160,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource Shape6}" Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <TextBlock x:Name="GlyphTb"
@@ -226,7 +226,7 @@
                                                Foreground="{DynamicResource TextSub}"
                                                VerticalAlignment="Center"
                                                Margin="0,0,4,0" />
-                                    <ContentPresenter VerticalAlignment="Center"
+                                <ContentPresenter VerticalAlignment="Center" Visibility="{DynamicResource LaunchViewLabels}"
                                                       TextElement.FontWeight="Medium" />
                                 </StackPanel>
                                 <Border x:Name="ActiveBar" Width="12" Height="2" CornerRadius="1"
@@ -278,7 +278,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape6}" SnapsToDevicePixels="True">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="*" />
@@ -341,7 +341,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent"
-                                BorderThickness="1" CornerRadius="7"
+                                BorderThickness="1" CornerRadius="{DynamicResource Shape7}"
                                 Padding="12,5" Margin="0,0,6,0" SnapsToDevicePixels="True">
                             <Grid>
                                 <TextBlock x:Name="Txt" Text="{Binding Name}" FontSize="12.5"
@@ -361,8 +361,8 @@
                                 <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SegCheckedBg}" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CategoryActiveFill}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource CategoryActiveBorder}" />
                                 <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextMain}" />
                                 <Setter TargetName="Txt" Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
@@ -395,7 +395,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border x:Name="Bd" Height="37" Background="Transparent" BorderThickness="1"
-                                BorderBrush="Transparent" CornerRadius="7">
+                                BorderBrush="Transparent" CornerRadius="{DynamicResource Shape7}">
                             <DockPanel Margin="10,0,8,0">
                                 <Ellipse x:Name="Dot" Width="7" Height="7" Fill="{DynamicResource Accent}" Margin="0,0,10,0" Opacity=".85"/>
                                 <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" VerticalAlignment="Center"
@@ -442,7 +442,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Shape7}">
                             <Grid>
                                 <Border Width="3" Height="18" CornerRadius="1.5" HorizontalAlignment="Left"
                                         x:Name="Mark" Visibility="Collapsed" Background="{DynamicResource Accent}"/>
@@ -469,6 +469,9 @@
         <ItemsPanelTemplate x:Key="GridItemsPanel">
             <views:LauncherGrid VerticalAlignment="Top"/>
         </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="LargeItemsPanel">
+            <views:VirtualLauncherGrid VerticalAlignment="Top"/>
+        </ItemsPanelTemplate>
 
         <Style x:Key="AppArtwork" TargetType="{x:Type views:LauncherIcon}">
             <Setter Property="DarkSurface" Value="{DynamicResource LauncherDarkSurface}" />
@@ -479,6 +482,10 @@
         </Style>
 
         <Style x:Key="LauncherItem" TargetType="ListBoxItem">
+            <EventSetter Event="Loaded" Handler="TileLoaded"/>
+            <EventSetter Event="Unloaded" Handler="TileUnloaded"/>
+            <EventSetter Event="MouseEnter" Handler="HoverArt"/>
+            <EventSetter Event="MouseLeave" Handler="HoverArt"/>
             <Setter Property="Focusable" Value="True"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource TileFocusVisual}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -495,7 +502,7 @@
                     <!-- Both layouts reuse the same item, original artwork and focus target. -->
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border x:Name="Tile" Height="{TemplateBinding Height}" Background="{TemplateBinding Background}"
-                                CornerRadius="10" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource Shape10}" SnapsToDevicePixels="True">
                             <Grid>
                                 <DockPanel>
                                     <Grid x:Name="Artwork" DockPanel.Dock="Top" HorizontalAlignment="Center"
@@ -603,7 +610,7 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid Margin="0,0,0,12" x:Name="LayoutHeader">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="LayoutTitle" FontWeight="SemiBold" FontSize="19" VerticalAlignment="Center"
                        Foreground="{DynamicResource TextMain}" TextTrimming="CharacterEllipsis"/>
@@ -639,7 +646,17 @@
                     Visibility="Collapsed" FontFamily="{DynamicResource IconFont}" Content="&#xE710;" Margin="0,0,6,0" Padding="7,6"
                     ToolTip="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"
                     AutomationProperties.Name="{Binding [LaunchAdd], Source={x:Static svc:Loc.Instance}}"/>
-            <Border Grid.Column="2" Background="{DynamicResource Pill}" CornerRadius="8" Padding="3" VerticalAlignment="Center">
+            <Button x:Name="OrganizeButton" Grid.Column="2" Style="{StaticResource LaunchGhost}" Click="Organize_Click"
+                    ToolTip="{Binding [P.OrganizeTitle], Source={x:Static svc:Loc.Instance}}"
+                    AutomationProperties.Name="{Binding [P.OrganizeTitle], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE8FD;" FontSize="14" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding [P.Organize], Source={x:Static svc:Loc.Instance}}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Button>
+            <Button x:Name="CompactViewMenu" Grid.Column="3" Style="{StaticResource ChipBtn}" Visibility="Collapsed"
+                Click="CompactView_Click" Padding="10,6" VerticalAlignment="Center"/>
+            <Border x:Name="LayoutSegments" Grid.Column="3" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape8}" Padding="3" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="LayoutFocus" CommandParameter="focus" Click="Layout_Click"
                             Style="{StaticResource LaunchViewSegmentBtn}" Uid="&#xE80F;" FontSize="12"
@@ -647,7 +664,7 @@
                             Content="{Binding [Layout.Focus], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [Layout.FocusTip], Source={x:Static svc:Loc.Instance}}"/>
                     <Button x:Name="LayoutTabs" CommandParameter="tabs" Click="Layout_Click"
-                            Style="{StaticResource LaunchViewSegmentBtn}" Uid="&#xF0E2;" FontSize="12"
+                            Style="{StaticResource LaunchViewSegmentBtn}" Uid="&#xE8B7;" FontSize="12"
                             ToolTip="{Binding [Layout.TabsTip], Source={x:Static svc:Loc.Instance}}"
                             Content="{Binding [Layout.Tabs], Source={x:Static svc:Loc.Instance}}"
                             AutomationProperties.Name="{Binding [Layout.TabsTip], Source={x:Static svc:Loc.Instance}}"/>
@@ -673,7 +690,7 @@
         </Grid.RowDefinitions>
 
         <!-- Row 0: 搜索主导顶栏（跨分类模糊 / 拼音首字母搜索，聚焦底部 2px Accent 高光条） -->
-        <Border x:Name="SearchBarBorder" Grid.Column="1" Grid.Row="0" CornerRadius="8"
+        <Border x:Name="SearchBarBorder" Grid.Column="1" Grid.Row="0" CornerRadius="{DynamicResource Shape8}"
                 Background="{DynamicResource Card}"
                 BorderBrush="{DynamicResource CardBorderBrush}"
                 BorderThickness="1" Margin="0,0,0,8">
@@ -775,9 +792,9 @@
         <!-- Wide layouts place the toolbar to the right of the search box. -->
         <Border x:Name="CommandBarBorder" Grid.Column="1" Grid.Row="1" Background="Transparent" Padding="0,3" Margin="0,0,0,10">
             <DockPanel LastChildFill="True">
-                <Border DockPanel.Dock="Right"
+                <Border x:Name="ViewSegments" DockPanel.Dock="Right"
                         Background="{DynamicResource Pill}"
-                        CornerRadius="6" Padding="2"
+                        CornerRadius="{DynamicResource Shape6}" Padding="2"
                         Margin="6,0,0,0" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="ViewGridBtn" Style="{StaticResource LaunchViewSegmentBtn}"
@@ -805,7 +822,7 @@
                             Tag="&#xE8CB;"
                             ToolTip="{Binding [LaunchSortTip], Source={x:Static svc:Loc.Instance}}"
                             Click="SortBtn_Click" />
-                    <Border Width="1" Height="16" Background="{DynamicResource Line}"
+                    <Border x:Name="CommandSeparator" Width="1" Height="16" Background="{DynamicResource Line}"
                             Margin="4,0" VerticalAlignment="Center" />
                     <Button x:Name="EditBtn" Style="{StaticResource LaunchCommandBtn}" Uid="IconOnlyWhenNarrow" ToolTip="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
                             Tag="&#xE70F;"
@@ -825,7 +842,7 @@
         <Border x:Name="CorruptBanner" Grid.Column="1" Grid.ColumnSpan="2" Grid.Row="2" Visibility="Collapsed"
                 Background="{DynamicResource DangerBg}"
                 BorderBrush="{DynamicResource Danger}" BorderThickness="1"
-                CornerRadius="8" Padding="10,6" Margin="0,0,0,8"
+                CornerRadius="{DynamicResource Shape8}" Padding="10,6" Margin="0,0,0,8"
                 AutomationProperties.Name="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}">
             <TextBlock x:Name="CorruptBannerText" FontSize="11.5" Foreground="{DynamicResource Danger}"
                        Text="{Binding [Launcher.ReadOnlyBanner], Source={x:Static svc:Loc.Instance}}"
@@ -916,9 +933,10 @@
         <Border x:Name="EditPanel" Grid.Column="1" Grid.ColumnSpan="2" Grid.Row="4" Visibility="Collapsed"
                 Background="{DynamicResource Card}"
                 BorderBrush="{DynamicResource CardBorderBrush}"
-                BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
-            <StackPanel>
-                <Grid Margin="0,0,0,8">
+                BorderThickness="1" CornerRadius="{DynamicResource Shape8}" Padding="14,12" Margin="0,0,0,10">
+                    <ScrollViewer x:Name="EditScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                    <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -929,6 +947,11 @@
                              AutomationProperties.Name="{Binding [LaunchName], Source={x:Static svc:Loc.Instance}}"
                              KeyDown="EditField_KeyDown" />
                 </Grid>
+                    <DockPanel Margin="0,0,0,8" ToolTip="{Binding [P.AliasTip], Source={x:Static svc:Loc.Instance}}">
+                        <TextBlock Style="{StaticResource LaunchFieldLabel}" Text="{Binding [P.Alias], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBox x:Name="AliasesBox" Style="{StaticResource LaunchInput}" MaxLength="256"
+                                 AutomationProperties.Name="{Binding [P.Alias], Source={x:Static svc:Loc.Instance}}" KeyDown="EditField_KeyDown"/>
+                    </DockPanel>
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -1068,6 +1091,7 @@
                             Margin="10,0,0,0" Click="EditOkBtn_Click" />
                 </StackPanel>
             </StackPanel>
+                </ScrollViewer>
         </Border>
 
         <Grid x:Name="LaunchContent" Grid.Column="1" Grid.ColumnSpan="2" Grid.Row="5">
@@ -1076,7 +1100,53 @@
                 <RowDefinition x:Name="ItemsHeight" Height="*"/>
                 <RowDefinition x:Name="VisitsHeight" Height="Auto"/>
             </Grid.RowDefinitions>
-            <Border x:Name="DockSurface" Padding="11,3,8,3" Margin="0,0,0,12" CornerRadius="10"
+            <StackPanel>
+            <Grid x:Name="ProjectRibbon" Visibility="Collapsed" Margin="0,0,0,10" Height="88">
+                <Border Background="{DynamicResource Card}" CornerRadius="{DynamicResource Shape10}"/>
+                <Border CornerRadius="{DynamicResource Shape10}" Background="{DynamicResource Accent}" Opacity=".1"/>
+                <Grid IsHitTestVisible="False" ClipToBounds="True">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+                    <views:ProjectScenery x:Name="ProjectArt" Grid.Column="1" Ink="{DynamicResource Accent}">
+                        <views:ProjectScenery.OpacityMask>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Offset="0" Color="Transparent"/><GradientStop Offset="0.32" Color="#FFFFFFFF"/>
+                            </LinearGradientBrush>
+                        </views:ProjectScenery.OpacityMask>
+                    </views:ProjectScenery>
+                </Grid>
+                <DockPanel Margin="12,3,10,3">
+                    <Button x:Name="ProjectToggle" DockPanel.Dock="Right" Click="ToggleProject_Click" Padding="6"
+                            Margin="6,0,0,0" VerticalAlignment="Center" Style="{StaticResource LaunchGhost}" FontFamily="{StaticResource IconFont}"/>
+                    <Button x:Name="ProjectTemplates" DockPanel.Dock="Right" Click="ProjectTemplates_Click" Padding="6"
+                            Margin="6,0,0,0" VerticalAlignment="Center" Style="{StaticResource LaunchGhost}" FontFamily="{StaticResource IconFont}"
+                            Content="&#xE8A1;" ToolTip="{Binding [Tpl.Title], Source={x:Static svc:Loc.Instance}}"
+                            AutomationProperties.Name="{Binding [Tpl.Title], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="ProjectContinue" DockPanel.Dock="Right" CommandParameter="resume" Click="Project_Click"
+                            Style="{StaticResource LaunchPrimary}" Padding="12,7" VerticalAlignment="Center"
+                            Content="{Binding [P.Continue], Source={x:Static svc:Loc.Instance}}"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,9,0">
+                        <TextBlock x:Name="ProjectCaption" FontSize="11.5" Foreground="{DynamicResource Accent}"
+                                   Text="{Binding [P.PinWorkTitle], Source={x:Static svc:Loc.Instance}}"/>
+                        <DockPanel>
+                            <Button x:Name="ProjectCompactCount" DockPanel.Dock="Right" Visibility="Collapsed" FontSize="12" CommandParameter="list"
+                                    Click="Project_Click" Style="{StaticResource LaunchGhost}" Padding="5,2"/>
+                            <Button x:Name="ProjectName" HorizontalContentAlignment="Left" Padding="1" Style="{StaticResource LaunchGhost}"
+                                    CommandParameter="tools" Click="Project_Click" HorizontalAlignment="Stretch" ToolTip="{Binding [P.OpenHint], Source={x:Static svc:Loc.Instance}}">
+                                <TextBlock x:Name="ProjectTitle" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                        </DockPanel>
+                        <StackPanel x:Name="ProjectLinks" Orientation="Horizontal">
+                            <Button x:Name="ProjectTasks" CommandParameter="list" Click="Project_Click" Style="{StaticResource LaunchGhost}" Padding="3,2" FontSize="12"/>
+                            <Button x:Name="ProjectFile" CommandParameter="note" Click="Project_Click" Style="{StaticResource LaunchGhost}" Padding="6,2" FontSize="12" MaxWidth="185">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE70B;" FontFamily="{StaticResource IconFont}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBlock x:Name="ProjectFilename" TextTrimming="CharacterEllipsis"/></StackPanel>
+                            </Button>
+                            <Button x:Name="ProjectTools" CommandParameter="tools" Click="Project_Click" Style="{StaticResource LaunchGhost}" Padding="6,2" FontSize="12"/>
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+            </Grid>
+            <Border x:Name="DockSurface" Padding="11,3,8,3" Margin="0,0,0,12" CornerRadius="{DynamicResource Shape10}"
                     Background="{DynamicResource ChipBg}" Visibility="Collapsed">
                 <DockPanel>
                     <StackPanel VerticalAlignment="Center" Margin="1,0,13,0" ToolTip="{Binding [Dock.Hint], Source={x:Static svc:Loc.Instance}}">
@@ -1120,6 +1190,7 @@
                     </ScrollViewer>
                 </DockPanel>
             </Border>
+            </StackPanel>
             <Grid Grid.Row="1" x:Name="TileBody">
             <ScrollViewer x:Name="TileScroller"
                           HorizontalScrollBarVisibility="Disabled"
@@ -1145,6 +1216,8 @@
                         <ContextMenu x:Name="TileMenu" Opened="TileMenu_Opened" Closed="TileMenu_Closed">
                             <MenuItem Header="{Binding [LaunchOpen], Source={x:Static svc:Loc.Instance}}"
                                       Click="TileOpen_Click" />
+                            <MenuItem x:Name="TileWatchItem" Header="{Binding [Kit.ToolLaunch], Source={x:Static svc:Loc.Instance}}"
+                                      Click="TileWatch_Click"/>
                             <MenuItem x:Name="TileRunAsAdminItem"
                                       Header="{Binding [Launcher.RunAsAdmin], Source={x:Static svc:Loc.Instance}}"
                                       Click="TileRunAsAdmin_Click" />

@@ -14,7 +14,7 @@ namespace TodoApp.Services;
 /// 主题与 Fluent 设计令牌服务：把命名画刷注册到 Application.Resources（冻结的 SolidColorBrush / LinearGradientBrush），
 /// 切换深浅色或强调色时替换资源键对应的画刷实例，所有 DynamicResource / SetResourceReference 引用自动跟随更新。
 /// </summary>
-public static class Theme
+public static partial class Theme
 {
     public const string Light = "light";
     public const string Dark = "dark";
@@ -305,6 +305,7 @@ public static class Theme
         if (Application.Current is not { } app) return;
         var res = app.Resources;
         var dark = Current == Dark;
+        if (!res.Contains("PanelBackdrop")) RegisterSurface(res,dark);
         foreach (var kv in Palette)
         {
             if (!res.Contains(kv.Key))
@@ -401,6 +402,7 @@ public static class Theme
         {
             var res = app.Resources;
             var dark = Current == Dark;
+            RegisterSurface(res,dark);
             foreach (var kv in Palette)
             {
                 var target = dark ? kv.Value.Dark : kv.Value.Light;

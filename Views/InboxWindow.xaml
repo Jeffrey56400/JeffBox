@@ -1,0 +1,186 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.InboxWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="clr-namespace:TodoApp.Services" xmlns:views="clr-namespace:TodoApp.Views"
+    Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+    Title="{Binding [Quick.Inbox], Source={x:Static svc:Loc.Instance}}"
+    Width="872" Height="620" MinWidth="546" MinHeight="448" PreviewKeyDown="Window_Key">
+    <views:ToolWindowBase.Resources>
+        <Style x:Key="BoxText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="BoxTool" TargetType="Button" BasedOn="{StaticResource GhostBtn}">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Margin" Value="0,0,3,2"/>
+        </Style>
+        <Style x:Key="BoxRow" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Shade" CornerRadius="{DynamicResource Shape7}" Padding="8,10" Background="Transparent">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shade" Property="Background" Value="{DynamicResource Pill}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Shade" Property="Background" Value="{DynamicResource SegCheckedBg}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </views:ToolWindowBase.Resources>
+    <Grid x:Name="Body" Margin="18,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Click="Reload_Click"
+                    FontFamily="{StaticResource IconFont}" Content="&#xE72C;" Margin="6,0,0,0"
+                    ToolTip="{Binding [Box.Refresh], Source={x:Static svc:Loc.Instance}}"
+                    AutomationProperties.Name="{Binding [Box.Refresh], Source={x:Static svc:Loc.Instance}}"/>
+            <Border DockPanel.Dock="Left" Background="{DynamicResource Pill}" CornerRadius="{DynamicResource Shape8}" Padding="3" Margin="0,0,14,0">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="Pending" Style="{StaticResource SegButton}" IsChecked="True" Click="View_Click"/>
+                    <RadioButton x:Name="Filed" Style="{StaticResource SegButton}" Click="View_Click"/>
+                </StackPanel>
+            </Border>
+            <ComboBox DockPanel.Dock="Left" x:Name="TypeFilter" Style="{StaticResource FlatCombo}" Width="107" Margin="0,0,7,0"
+                      SelectionChanged="TypeFilter_Changed"/>
+            <Grid MaxWidth="320">
+                <TextBox x:Name="Filter" MinWidth="48" MaxLength="180" Style="{StaticResource ToolInput}"
+                         Padding="10,5,27,5" TextChanged="Filter_Changed" AutomationProperties.Name="{Binding [Box.Search], Source={x:Static svc:Loc.Instance}}"/>
+                <Button x:Name="ClearFilter" Style="{StaticResource GhostBtn}" HorizontalAlignment="Right" Margin="0,2,3,2"
+                        Visibility="Collapsed" Content="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="11" Click="ClearFilter_Click" Padding="5,1"/>
+                <TextBlock x:Name="FilterHint" Text="{Binding [Box.Search], Source={x:Static svc:Loc.Instance}}"
+                           IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Style="{StaticResource BoxText}"/>
+            </Grid>
+        </DockPanel>
+        <Border Grid.Row="1" x:Name="DropArea" AllowDrop="True" DragOver="Files_Over" Drop="Files_Drop"
+                CornerRadius="{DynamicResource Shape9}" Background="{DynamicResource Surface2}" BorderBrush="{DynamicResource Line}"
+                BorderThickness="1" Padding="11,8" Margin="0,12,0,12">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                    <Button x:Name="Pick" Click="Files_Click" Style="{StaticResource ChipBtn}" Margin="9,0,0,0"
+                            Content="{Binding [Box.Add], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="Paste" Click="Paste_Click" Style="{StaticResource ChipBtn}" Margin="7,0,0,0"
+                            ToolTip="Ctrl+V" Content="{Binding [Box.Paste], Source={x:Static svc:Loc.Instance}}"/>
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE896;" FontSize="17"
+                           VerticalAlignment="Center" Foreground="{DynamicResource Accent}" Margin="0,0,10,0"/>
+                <TextBlock Style="{StaticResource BoxText}" Text="{Binding [Box.Drop], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.08*"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel x:Name="SourcePanel">
+                <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                    <Button x:Name="HandOff" Style="{StaticResource ChipBtn}" Padding="8,5" Margin="0,0,4,2" Click="HandOff_Click"/>
+                    <Button x:Name="OpenSource" Style="{StaticResource BoxTool}" Click="Open_Click"/>
+                    <Button x:Name="ShowCopy" Style="{StaticResource BoxTool}" Click="ShowCopy_Click" Content="{Binding [Box.BrowseCopy], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="Pin" Style="{StaticResource BoxTool}" Click="Pin_Click"/>
+                    <Button x:Name="Rebind" Style="{StaticResource BoxTool}" Click="Rebind_Click" Content="{Binding [Box.Relink], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="Remove" Style="{StaticResource BoxTool}" Click="Remove_Click" Content="{Binding [Box.Remove], Source={x:Static svc:Loc.Instance}}"/>
+                </WrapPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
+                    <Button x:Name="SelectAll" Style="{StaticResource BoxTool}" DockPanel.Dock="Right" Click="SelectAll_Click"/>
+                    <Button x:Name="Mark" Style="{StaticResource BoxTool}" DockPanel.Dock="Right" Click="Mark_Click"/>
+                    <TextBlock x:Name="Count" Margin="5,0,0,0" Foreground="{DynamicResource TextMain}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <Grid>
+                    <ListBox x:Name="Sources" Style="{StaticResource ToolList}" ItemContainerStyle="{StaticResource BoxRow}"
+                             SelectionMode="Multiple" SelectionChanged="Selection_Changed" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             AutomationProperties.Name="{Binding [Quick.Inbox], Source={x:Static svc:Loc.Instance}}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel ToolTip="{Binding Hint}" LastChildFill="True">
+                                    <CheckBox Style="{StaticResource ProjectCheck}" IsHitTestVisible="False" Focusable="False"
+                                              IsChecked="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem},Mode=OneWay}"
+                                              VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="{Binding Icon}" FontSize="18" Width="28"
+                                               VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Kind}" Value="File">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Kind}" Value="Note">
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextBody}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="Medium" FontSize="14"
+                                                   Foreground="{DynamicResource TextMain}"/>
+                                        <TextBlock Text="{Binding Caption}" Foreground="{DynamicResource TextSub}" Margin="0,4,0,0" FontSize="11.5"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="Empty" Style="{StaticResource BoxText}" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                </Grid>
+            </DockPanel>
+            <Border Grid.Column="2" x:Name="PreviewCard" Background="{DynamicResource Surface2}" Padding="14,12" CornerRadius="{DynamicResource Shape10}">
+                <ScrollViewer x:Name="PreviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <DockPanel>
+                    <ScrollViewer Visibility="Collapsed" x:Name="MetaScroll" DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto" MaxHeight="92">
+                        <StackPanel Margin="0,9,0,0">
+                            <CheckBox x:Name="CopyFiles" Style="{StaticResource ProjectCheck}" Click="Output_Changed"
+                                      Content="{Binding [Box.Copy], Source={x:Static svc:Loc.Instance}}"/>
+                            <TextBlock x:Name="SizeHint" Style="{StaticResource BoxText}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <WrapPanel DockPanel.Dock="Top" x:Name="Modes" Margin="0,0,0,10">
+                        <RadioButton x:Name="AsTask" Style="{StaticResource SegButton}" IsChecked="True" Click="Output_Changed" Content="{Binding [Box.Task], Source={x:Static svc:Loc.Instance}}"/>
+                        <RadioButton x:Name="AsNote" Style="{StaticResource SegButton}" Click="Output_Changed" Content="{Binding [Box.Md], Source={x:Static svc:Loc.Instance}}"/>
+                        <RadioButton x:Name="AsDaily" Style="{StaticResource SegButton}" Click="Output_Changed" Content="{Binding [Box.Daily], Source={x:Static svc:Loc.Instance}}"/>
+                    </WrapPanel>
+                    <TextBox DockPanel.Dock="Top" x:Name="ResultTitle" Style="{StaticResource ToolInput}" Padding="10,6"
+                             TextChanged="Title_Changed" MaxLength="200" FontWeight="SemiBold" FontSize="15"
+                             AutomationProperties.Name="{Binding [Box.Title], Source={x:Static svc:Loc.Instance}}"/>
+                    <TextBlock x:Name="Target" DockPanel.Dock="Top" Margin="1,7,0,10" Style="{StaticResource BoxText}"/>
+                    <CheckBox x:Name="RawPreview" Style="{StaticResource ProjectCheck}" DockPanel.Dock="Bottom"
+                              Foreground="{DynamicResource TextSub}" FontSize="12" Margin="0,5,0,0"
+                              Content="{Binding [Box.MdText], Source={x:Static svc:Loc.Instance}}" Click="Raw_Click"/>
+                    <TextBox x:Name="ContentPreview" MinHeight="84" MaxHeight="340" IsReadOnly="True" IsReadOnlyCaretVisible="True" BorderThickness="0"
+                             Background="Transparent" VerticalContentAlignment="Top" Foreground="{DynamicResource TextBody}"
+                             TextBlock.LineHeight="21" TextBlock.LineStackingStrategy="BlockLineHeight"
+                             FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0" VerticalScrollBarVisibility="Auto"
+                             AutomationProperties.Name="{Binding [Box.Preview], Source={x:Static svc:Loc.Instance}}"/>
+                </DockPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+        <DockPanel Grid.Row="3" Margin="0,13,0,0">
+            <Button DockPanel.Dock="Left" x:Name="ExpandPreview" Style="{StaticResource ChipBtn}" Padding="9,6" Margin="0,0,8,0" Click="ExpandPreview_Click"/>
+            <Button DockPanel.Dock="Right" x:Name="Commit" Style="{StaticResource AddBtn}" Padding="15,7" Click="Commit_Click"/>
+            <Button DockPanel.Dock="Right" x:Name="ShowResult" Style="{StaticResource ChipBtn}" Margin="0,0,7,0"
+                    Content="{Binding [Box.View], Source={x:Static svc:Loc.Instance}}" Click="ShowResult_Click"/>
+            <Button DockPanel.Dock="Right" x:Name="Undo" Style="{StaticResource ChipBtn}" Margin="0,0,7,0"
+                    Content="{Binding [Actions.Undo], Source={x:Static svc:Loc.Instance}}" Click="Undo_Click"/>
+            <Button DockPanel.Dock="Right" x:Name="Compare" Style="{StaticResource GhostBtn}" Margin="0,0,7,0" Visibility="Collapsed"
+                    Content="{Binding [Box.Diff], Source={x:Static svc:Loc.Instance}}" Click="Compare_Click"/>
+            <TextBlock x:Name="Status" Style="{StaticResource BoxText}" VerticalAlignment="Center"
+                       Margin="0,0,10,0" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

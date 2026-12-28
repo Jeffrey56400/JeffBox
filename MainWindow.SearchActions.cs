@@ -13,18 +13,16 @@ public partial class MainWindow
         if (!CanCapture || TodoStorage.LastLoadFailed || _suppressSave || result.Kind != SearchKind.Todo || !Guid.TryParse(result.Key, out var id) ||
             FindVmById(id) is not { } vm || vm.IsDone != result.Completed || vm.Text != result.Title)
             return new(Loc.Get("Actions.Stale"));
+        if (day.HasValue)
+            return MoveSearchTask(result, day.Value, time != null || vm.Item.PlanAt == null
+                ? MovePart.Deadline : MovePart.Plan, time);
         if (ReferenceEquals(_detailVm, vm)) CloseDetail();
         var due = vm.DueAt;
         var done = vm.IsDone;
         var completed = vm.CompletedAt;
         var anchor = vm.Item.MonthlyAnchorDay;
         var snooze = vm.Item.SnoozedUntil;
-        if (day.HasValue)
-        {
-            if (done) return new(Loc.Get("Actions.Stale"));
-            vm.DueAt = day.Value.Date + (time ?? due?.TimeOfDay ?? TimeSpan.FromHours(9));
-        }
-        else vm.IsDone = !done;
+        vm.IsDone = !done;
         var changedDue = vm.DueAt;
         var changedDone = vm.IsDone;
         var changedCompletion = vm.CompletedAt;
@@ -48,7 +46,7 @@ public partial class MainWindow
             Reverse();
             return new(Loc.Get("Actions.Failed"));
         }
-        return new(day.HasValue ? $"{Loc.Get("Actions.Saved")} · {vm.DueAt:g}" : Loc.Get("Actions.Saved"), Reverse);
+        return new(Loc.Get("Actions.Saved"), Reverse);
     }
 
     internal QuickChange PinSearchShortcut(SearchResult row)
@@ -73,7 +71,7 @@ public partial class MainWindow
     {
         if (!CanCapture || string.IsNullOrWhiteSpace(title) || TodoStorage.LastLoadFailed || _suppressSave)
             return new(Loc.Get("Actions.Stale"));
-        if (LinkedTasks(link.FilePath).Any(t => t.Item.SourceNote?.Matches(link) == true))
+        if (LinkedTasks(link.FilePath).Any(t => t.Item.Sources().Any(l => l.Matches(link))))
             return new(Loc.Get("Actions.Linked"));
         var now = DateTime.Now;
         var vm = CreateParsedTask(title.Trim(), "", link, EntryPlan.Parse(title, now, now.Date, choice));

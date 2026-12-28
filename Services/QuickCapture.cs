@@ -7,7 +7,7 @@ namespace TodoApp.Services;
 internal static class QuickCapture
 {
     public const int MaxLength = 64000;
-    static string Root => Path.Combine(AppPaths.DataDir, "quick-notes");
+    internal static string Root => Path.Combine(AppPaths.DataDir, "quick-notes");
     static string Draft => Path.Combine(Root, "capture.draft");
     static string DraftState => Draft + ".state";
 

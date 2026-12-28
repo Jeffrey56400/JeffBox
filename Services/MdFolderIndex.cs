@@ -10,7 +10,10 @@ public sealed record MdSearchHit(
     int LineNumber,
     int Column,
     int MatchLength,
-    string Snippet);
+    string Snippet)
+{
+    internal long WriteTicks { get; init; }
+}
 
 /// <summary>
 /// 跨文档全文检索（按需建索引）：
@@ -34,6 +37,7 @@ public sealed class MdFolderIndex
     public const long DefaultMaxTotalBytes = 64L * 1024 * 1024;
     const long MaxSingleFileBytes = 4L * 1024 * 1024;
 
+    internal bool CapturesOnly { get; init; }
     readonly int _maxFiles;
     readonly long _maxTotalBytes;
     readonly object _gate = new();
@@ -124,6 +128,7 @@ public sealed class MdFolderIndex
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var diskFiles = EnumerateSearchableFiles(fullRoot, ct, out var hadEnumErrors);
             diskFiles.Sort(StringComparer.OrdinalIgnoreCase);
+            if (CapturesOnly) diskFiles.Reverse();
             var toIndex = new List<(string Path, long WriteTicks, long Length)>();
             int keptCount = 0;
             long keptBytes = 0;
@@ -138,7 +143,8 @@ public sealed class MdFolderIndex
                 try
                 {
                     var info = new FileInfo(f);
-                    if (!info.Exists || info.Length > MaxSingleFileBytes) continue;
+                    if (!info.Exists || FsWalk.IsLink(f)) continue;
+                    if (info.Length > MaxSingleFileBytes) { if (CapturesOnly) truncated = true; continue; }
 
                     if (keptCount >= _maxFiles || keptBytes + info.Length > _maxTotalBytes)
                     {
@@ -243,6 +249,9 @@ public sealed class MdFolderIndex
     internal List<MdSearchHit> SearchDocuments(string query, int maxResults, CancellationToken ct) =>
         SearchCore(query, maxResults, ct, documents: true);
 
+    internal List<MdSearchHit> Captures(string query, int maxResults, CancellationToken ct) =>
+        SearchCore(query, maxResults, ct, documents: true, captures: true);
+
     static int FileRank(IndexedDoc doc, string query)
     {
         var name = Path.GetFileName(doc.RelativePath.AsSpan());
@@ -252,11 +261,11 @@ public sealed class MdFolderIndex
         return name.Contains(query, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
     }
 
-    List<MdSearchHit> SearchCore(string query, int maxResults, CancellationToken ct, bool documents)
+    List<MdSearchHit> SearchCore(string query, int maxResults, CancellationToken ct, bool documents, bool captures = false)
     {
         var hits = new List<MdSearchHit>();
         var q = query.Trim();
-        if (q.Length == 0 || maxResults <= 0) return hits;
+        if (q.Length == 0 && !captures || maxResults <= 0) return hits;
 
         List<IndexedDoc> candidates;
         lock (_gate)
@@ -321,7 +330,11 @@ public sealed class MdFolderIndex
 
         // Compute filename affinity once per candidate, not once per comparison.
         IEnumerable<IndexedDoc> ordered;
-        if (documents)
+        if (captures)
+            ordered = candidates.Where(d => !d.RelativePath.Contains(Path.DirectorySeparatorChar) &&
+                   Path.GetExtension(d.RelativePath).Equals(".md", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(d => d.WriteTicks).ThenByDescending(d => d.RelativePath, StringComparer.OrdinalIgnoreCase);
+        else if (documents)
             ordered = candidates.OrderByDescending(d => FileRank(d, q))
                 .ThenBy(d => d.RelativePath, StringComparer.OrdinalIgnoreCase);
         else
@@ -333,15 +346,20 @@ public sealed class MdFolderIndex
         {
             ct.ThrowIfCancellationRequested();
             int before = hits.Count;
-            ScanDocLines(doc, q, hits, documents ? before + 1 : maxResults, ct);
-            if (documents && hits.Count == before && FileRank(doc, q) > 0)
+            if (q.Length > 0) ScanDocLines(doc, q, hits, documents ? before + 1 : maxResults, ct);
+            if (documents && hits.Count == before && (q.Length == 0 || FileRank(doc, q) > 0))
                 hits.Add(new MdSearchHit(doc.Path, doc.RelativePath, doc.Title, 0, 0, 0, PreviewText(doc.Text)));
+            if (captures && hits.Count > before)
+            {
+                var title = PreviewText(doc.Text);
+                hits[^1] = hits[^1] with { Title = title.Length == 0 ? Loc.Get("Quick.Untitled") : title, WriteTicks = doc.WriteTicks };
+            }
             if (hits.Count >= maxResults) break;
         }
         return hits;
     }
 
-    static string PreviewText(string text)
+    internal static string PreviewText(string text)
     {
         // Filename-only hits have no matched line. Avoid showing front matter or reopening the file.
         bool frontMatter = false;
@@ -498,7 +516,7 @@ public sealed class MdFolderIndex
         return true;
     }
 
-    static List<string> EnumerateSearchableFiles(string root, CancellationToken ct, out bool hadErrors)
+    List<string> EnumerateSearchableFiles(string root, CancellationToken ct, out bool hadErrors)
     {
         hadErrors = false;
         var result = new List<string>();
@@ -514,7 +532,7 @@ public sealed class MdFolderIndex
             List<string> subs;
             try
             {
-                subs = (EnumerateDirectoriesOverride ?? Directory.EnumerateDirectories)(dir).ToList();
+                subs = CapturesOnly ? [] : (EnumerateDirectoriesOverride ?? Directory.EnumerateDirectories)(dir).ToList();
             }
             catch (Exception ex)
             {
@@ -549,6 +567,7 @@ public sealed class MdFolderIndex
             foreach (var f in files)
             {
                 var ext = Path.GetExtension(f);
+                if (CapturesOnly && !ext.Equals(".md", StringComparison.OrdinalIgnoreCase)) continue;
                 if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
                     ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase) ||
                     ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))

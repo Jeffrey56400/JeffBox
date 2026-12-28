@@ -12,6 +12,7 @@ public partial class LaunchToolView
     internal const double SidebarMinWidth = 568;
     string _layout = "tabs";
     string? _scope;
+    bool? _fitIcons;
     bool _sidebar;
     bool _showAllVisits;
     bool _syncVisits;
@@ -29,6 +30,8 @@ public partial class LaunchToolView
     internal void ApplyAppearance(AppearancePreferences input)
     {
         var p = input.Normalize();
+        _appearance = p;
+        _fitIcons = null;
         Resources["LauncherArtSize"] = (double)p.IconSize;
         Resources["LauncherFocusSize"] = (double)Math.Min(54,p.IconSize+6);
         Resources["LauncherCellHeight"] = (double)p.TileHeight;
@@ -40,6 +43,7 @@ public partial class LaunchToolView
         Resources["LauncherRowHeight"] = (double)Math.Max(p.DenseGrid ? 38 : 44,p.IconSize+2);
         Resources["LauncherRowGap"] = new Thickness(0,0,0,p.IconGap/2);
         Tiles.SetValue(LauncherGrid.CellWidthProperty,p.ColumnWidth);
+        ApplyLayoutWidth(LayoutShell.ActualWidth);
     }
 
     void InitializeLayouts()
@@ -47,8 +51,49 @@ public partial class LaunchToolView
         _layout = AppSettings.NormalizeLauncherLayout(AppSettings.Current.LauncherLayout);
         LayoutShell.SizeChanged += (_, e) =>
         {
-            if (e.WidthChanged) ApplyLayoutWidth(e.NewSize.Width);
+            ApplyLayoutWidth(e.NewSize.Width);
         };
+    }
+
+    void UpdateCompactView()
+    {
+        if(CompactViewMenu==null)return;
+        string nav=Loc.Get(_layout=="focus"?"Layout.Focus":_layout=="sidebar"?"Layout.Side":"Layout.Tabs");
+        var title=nav+" · "+Loc.Get(IsListView?"Launcher.ViewList":"Launcher.ViewGrid");
+        CompactViewMenu.Content=title+"  ▾";
+        CompactViewMenu.ToolTip=title;
+        AutomationProperties.SetName(CompactViewMenu,title);
+    }
+
+    internal ContextMenu CompactOptions()
+    {
+        var menu=new ContextMenu();
+        void Choice(string id,string caption,bool isChecked,Action action)
+        {
+            var item=new MenuItem{Header=Loc.Get(caption),IsChecked=isChecked,IsCheckable=true,Tag=id};
+            AutomationProperties.SetAutomationId(item,"LayoutChoice"+id);
+            item.Click+=(_,_)=>{action();UpdateCompactView();};
+            menu.Items.Add(item);
+        }
+        Choice("tabs","Layout.Tabs",_layout=="tabs",()=>SelectLayout("tabs"));
+        Choice("sidebar","Layout.Side",_layout=="sidebar",()=>SelectLayout("sidebar"));
+        Choice("focus","Layout.Focus",_layout=="focus",()=>SelectLayout("focus"));
+        menu.Items.Add(new Separator());
+        void Switch(string style){if(FocusHome)SelectLayout("tabs");SetViewMode(style);}
+        Choice("grid","Launcher.ViewGrid",!IsListView,()=>Switch(ViewModeGrid));
+        Choice("list","Launcher.ViewList",IsListView,()=>Switch(ViewModeList));
+        menu.Items.Add(new Separator());
+        var look=new MenuItem{Header=Loc.Get("Look.Title")};
+        look.Click+=Look_Click;menu.Items.Add(look);
+        return menu;
+    }
+
+    void CompactView_Click(object sender,RoutedEventArgs e)
+    {
+        var menu=CompactOptions();
+        menu.PlacementTarget=CompactViewMenu;
+        menu.Placement=PlacementMode.Bottom;
+        menu.IsOpen=true;
     }
 
     void Layout_Click(object sender, RoutedEventArgs e)
@@ -138,10 +183,36 @@ public partial class LaunchToolView
         }
         CompactGroups.Visibility = _layout == "sidebar" && !wide ? Visibility.Visible : Visibility.Collapsed;
         var available = width - (wide ? 168 : 0);
-        bool inline = _layout != "focus" && available >= 770;
+        bool small = _appearance.Adaptive && LayoutShell.ActualHeight is > 0 and < 490;
+        bool fit = small && !_appearance.DenseGrid && !FocusHome;
+        if (_fitIcons != fit)
+        {
+            _fitIcons=fit;
+            Resources["LauncherCellHeight"] = (double)(_appearance.TileHeight-(fit ? 11 : 0));
+            Resources["LauncherArtworkMargin"] = new Thickness(0,fit ? 8 : _appearance.Top,0,0);
+            Resources["LauncherPinGap"] = new Thickness(-Math.Max(54,_appearance.IconSize+18),fit?5:_appearance.Top-3,0,0);
+        }
+        bool minimal = _appearance.MinimalLauncher || small;
+        bool tiny = width < 473 || minimal && available < 580;
+        bool combined=tiny || width<565 || _appearance.MinimalLauncher;
+        LayoutSegments.Visibility=ViewSegments.Visibility=combined?Visibility.Collapsed:Visibility.Visible;
+        CompactViewMenu.Visibility=combined?Visibility.Visible:Visibility.Collapsed;
+        UpdateCompactView();
+        var labels = tiny ? Visibility.Collapsed : Visibility.Visible;
+        if (!Equals(Resources["LaunchViewLabels"], labels)) Resources["LaunchViewLabels"] = labels;
+        var fill = minimal ? System.Windows.Media.Brushes.Transparent : Theme.Brush("SegCheckedBg");
+        var stroke = minimal ? System.Windows.Media.Brushes.Transparent : Theme.Brush("CardBorderBrush");
+        if (!ReferenceEquals(Resources["CategoryActiveFill"],fill)) Resources["CategoryActiveFill"]=fill;
+        if (!ReferenceEquals(Resources["CategoryActiveBorder"],stroke)) Resources["CategoryActiveBorder"]=stroke;
+        bool inline = _layout != "focus" && (available >= 770 || minimal && available >= 330);
+        CommandSeparator.Visibility = EditBtn.Visibility = DeleteBtn.Visibility = SortBtn.Visibility =
+            minimal ? Visibility.Collapsed : Visibility.Visible;
+        CommandBarBorder.Visibility = FocusHome || minimal && IsSearching && available < 560
+            ? Visibility.Collapsed : Visibility.Visible;
+        EditScroll.MaxHeight = Math.Max(166,LayoutShell.ActualHeight-172);
         Grid.SetRow(CommandBarBorder, inline ? 0 : 1);
         Grid.SetColumn(CommandBarBorder, inline ? 2 : 1);
-        CommandBarBorder.Width = inline ? available >= 862 ? 494 : 386 : double.NaN;
+        CommandBarBorder.Width = !inline ? double.NaN : combined&&minimal ? (Loc.Lang=="en"?85:80) : minimal ? tiny ? 164 : 244 : available >= 862 ? 494 : 386;
         CommandBarBorder.Margin = inline ? new Thickness(12, 0, 0, 9) : new Thickness(0, 0, 0, 10);
         SearchBarBorder.Margin = inline ? new Thickness(0, 0, 0, 9) : new Thickness(0, 0, 0, 8);
         DockModeLabel.Visibility = width < 475 ? Visibility.Collapsed : Visibility.Visible;
@@ -149,12 +220,13 @@ public partial class LaunchToolView
         bool focus = quiet && !IsSearching;
         double inset = quiet ? Math.Max(0, (width - Math.Clamp(width - 96, 628, 840)) / 2) : 0;
         var h = quiet && width >= 600 ? 18 : 0;
-        LayoutHeader.Margin = new Thickness(inset, h, inset, quiet ? 17 : 12);
+        LayoutHeader.Margin = new Thickness(inset, h, inset, quiet ? 17 : minimal ? 6 : 12);
         LayoutBody.Margin = new Thickness(inset, 0, inset, 0);
         LayoutTitle.FontSize = width < 490 ? 15 : quiet ? 22 : 19;
         SearchInner.Margin = quiet ? new Thickness(15, 11, 12, 11) : new Thickness(11, 6, 8, 5);
         TileBody.Margin = focus ? new Thickness(0, width >= 600 ? 17 : 3, 0, width >= 600 ? 19 : 6) : new Thickness();
         TileBody.MinHeight = focus ? 85 : 0;
+        FitProject();
     }
 
     void SyncLayoutChrome()
@@ -299,7 +371,7 @@ public partial class LaunchToolView
         if (preview.Count == 0) preview = all.Take(3).ToList();
         if (preview.Count == all.Count) _showAllVisits = false;
         ResumeHeading.Text = Loc.Get(_showAllVisits ? "Layout.Active" : "Layout.Resume");
-        ClearVisits.IsEnabled = s.LaunchVisits.Count > 0;
+        ClearVisits.IsEnabled = s.LaunchVisits.Count > 0 || s.ProjectPlaces.Count > 0;
         ShowAllVisits.Visibility = all.Count > preview.Count ? Visibility.Visible : Visibility.Collapsed;
         ShowAllVisits.Content = Loc.Get(_showAllVisits ? "Layout.ShowLess" : "Layout.ShowMore");
         RecentItems.ItemsSource = _showAllVisits ? all : preview;
@@ -317,6 +389,7 @@ public partial class LaunchToolView
 
     internal void RefreshLaunchHistory()
     {
+        if (_featured!=null) RefreshProject();
         if (FocusHome) RefreshRecentItems();
         if (_scope == "recent" && !IsSearching) RenderTiles();
         else SyncSidebar();
@@ -328,6 +401,7 @@ public partial class LaunchToolView
         var s = AppSettings.Current;
         if (s.RecentLaunchesEnabled == (RecordVisits.IsChecked == true)) return;
         s.RecentLaunchesEnabled = RecordVisits.IsChecked == true;
+        if (!s.RecentLaunchesEnabled) s.ProjectPlaces.Clear();
         s.Save();
         RefreshLaunchHistory();
     }
@@ -346,9 +420,10 @@ public partial class LaunchToolView
     internal static async Task<bool> ConfirmClearHistoryAsync()
     {
         var s = AppSettings.Current;
-        if (s.LaunchVisits.Count == 0 || !await ThemeDialog.ConfirmAsync(
+        if ((s.LaunchVisits.Count == 0 && s.ProjectPlaces.Count == 0) || !await ThemeDialog.ConfirmAsync(
                 Loc.Get("Layout.Confirm"), Loc.Get("Layout.Clear"), danger: true)) return false;
         s.LaunchVisits.Clear();
+        s.ProjectPlaces.Clear();
         if (!s.TrySave().Success)
             await ThemeDialog.AlertAsync(Loc.Get("Layout.History"), Loc.Get("Shell.SaveFailedMsg"));
         return true;

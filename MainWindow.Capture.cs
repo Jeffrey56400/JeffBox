@@ -17,6 +17,7 @@ public partial class MainWindow
 
     void OpenCapture()
     {
+        if (Presenting) return;
         if (!CanCapture || !IsEnabled || ThemeDialog.IsOpen) return;
         if (_capture == null)
         {

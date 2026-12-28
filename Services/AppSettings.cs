@@ -39,6 +39,9 @@ public class AppSettings
     public AppearancePreferences Appearance { get; set; } = new();
     public bool CompactTasks { get; set; }
     public int FocusMinutes { get; set; } = 25;
+    public WorkHours PlanningHours { get; set; } = new();
+    public bool FocusLogEnabled { get; set; }
+    public ToolPreferences Toolbox { get; set; } = new();
     public bool FocusBarPinned { get; set; } = true;
 
     /// <summary>启动器视图模式：grid / list</summary>
@@ -48,6 +51,8 @@ public class AppSettings
     public string LauncherDockMode { get; set; } = DefaultDockMode;
     public bool RecentLaunchesEnabled { get; set; } = true;
     public List<LaunchVisit> LaunchVisits { get; set; } = [];
+    public List<ProjectPlace> ProjectPlaces { get; set; } = [];
+    public bool ProjectCollapsed { get; set; }
 
     /// <summary>窗口始终置顶（Pin / Always on Top）</summary>
     public bool AlwaysOnTop { get; set; }
@@ -93,6 +98,8 @@ public class AppSettings
 
     /// <summary>待办是否显示日历面板</summary>
     public bool TodoCalendarView { get; set; }
+    public bool CalendarDueOnly { get; set; }
+    public bool CalendarClean { get; set; }
     public bool TodoTimelineView { get; set; }
 
     public int TrashRetentionDays { get; set; } = 7;
@@ -314,12 +321,22 @@ public class AppSettings
                     : Services.Theme.Light;
         s.AccentColor = NormalizeAccentColor(s.AccentColor);
         s.FocusMinutes = Math.Clamp(s.FocusMinutes, 1, 120);
+        if (s.PlanningHours is not { Valid: true }) s.PlanningHours = new();
         s.LauncherViewMode = NormalizeLauncherViewMode(s.LauncherViewMode);
         s.LauncherLayout = NormalizeLauncherLayout(s.LauncherLayout);
         s.LauncherDockMode = NormalizeDockMode(s.LauncherDockMode);
         if (s.TodoCalendarView) s.TodoTimelineView = false;
         LaunchHistory.Normalize(s);
         s.SmartLists = SmartList.Normalize(s.SmartLists);
+        s.Toolbox = new ToolPreferences
+        {
+            CardLimit=Math.Clamp(s.Toolbox?.CardLimit??0,0,500),
+            PersonalSearch=s.Toolbox?.PersonalSearch==true,
+            KeepOperations=s.Toolbox?.KeepOperations==true,
+            Density=s.Toolbox?.Density is "compact" or "roomy" ? s.Toolbox.Density : "auto",
+            Favorites = (s.Toolbox?.Favorites ?? []).Where(key => ToolCatalog.Find(key) != null).Distinct().ToList(),
+            Disabled = (s.Toolbox?.Disabled ?? []).Where(key => ToolCatalog.Find(key) != null).ToHashSet()
+        };
         s.Appearance = (s.Appearance ?? new()).Normalize();
         s.RecentMd ??= "";
         s.RecentFiles ??= new List<string>();

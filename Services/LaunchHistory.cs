@@ -125,6 +125,9 @@ internal static class LaunchHistory
 
     internal static void Normalize(AppSettings settings)
     {
+        settings.ProjectPlaces = !settings.RecentLaunchesEnabled ? [] : (settings.ProjectPlaces ?? [])
+            .Where(x=>x!=null && !string.IsNullOrEmpty(x.Id) && x.Line>=0)
+            .DistinctBy(x=>x.Id).Take(Capacity).ToList();
         settings.LaunchVisits = (settings.LaunchVisits ?? [])
             .Where(v => v != null && v.Kind is App or Plan or Note && !string.IsNullOrWhiteSpace(v.Key)
                 && v.Key.Length <= 256 && v.AtUtc != default)
@@ -132,7 +135,7 @@ internal static class LaunchHistory
     }
 
     // A note is resolved only against the editor's existing recent paths. No second path list is stored.
-    static string NoteKey(string path) =>
+    internal static string NoteKey(string path) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
 
     internal static void RecordNote(AppSettings s, string path)

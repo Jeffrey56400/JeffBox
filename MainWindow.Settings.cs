@@ -166,8 +166,9 @@ public partial class MainWindow
         SettingsAboutTb.Text = AppPaths.IsPortable
             ? Loc.F("AboutFmt", AppVersion) + " · " + Loc.Get("Shell.PortableBadge")
             : Loc.F("AboutFmt", AppVersion);
-        if (!_checkingUpdates)
-            CheckUpdateBtn.Content = Loc.Get("Shell.UpdateBtn");
+        CheckUpdateBtn.Content = Loc.Get(_checkingUpdates ? "Update.Cancel" : "Shell.UpdateBtn");
+        RenderProbe();
+        RenderRoutes();
         UpdateFirstRunGuideText();
 
         // 托盘菜单文本（重建）
@@ -192,6 +193,24 @@ public partial class MainWindow
     }
 
     // ---------- Win11 双栏设置中心 ----------
+
+    void FindSettings_Click(object sender,RoutedEventArgs e)=>OpenToolbox("FindSetting");
+    internal void VisitSetting(string scope)
+    {
+        if(Presenting||!CanCapture)return;
+        ShowFromTray();
+        if(scope=="look"){ShowAppearance();return;}
+        ShowSettings();
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,new Action(()=>{
+            if(!CanCapture)return;
+            switch(scope){
+                case "keys":ScrollToSettingsSection(SettingsSecHotkeys,SettingsNavHotkeysBtn);break;
+                case "hw":ScrollToSettingsSection(SettingsSecHw,SettingsNavHwBtn);break;
+                case "data":ScrollToSettingsSection(SettingsSecData,SettingsNavDataBtn);break;
+                default:ScrollToSettingsSection(SettingsSecGeneral,SettingsNavGeneralBtn);break;
+            }
+        }));
+    }
 
     void SettingsBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -472,6 +491,7 @@ public partial class MainWindow
 
     internal void PreviewAppearance(AppearancePreferences look)
     {
+        ApplyRowLayout(look);
         _launchView?.ApplyAppearance(look);
         _mdView?.ApplyReadingAppearance(look);
     }
@@ -480,6 +500,7 @@ public partial class MainWindow
     {
         _settings.LowPowerMode = LowPowerToggle.IsChecked == true;
         Application.Current.Resources["DisableDecoration"] = _settings.LowPowerMode || SystemParameters.HighContrast;
+        Theme.ApplyAppearance(_settings.Appearance, _settings.LowPowerMode, _settings.Theme, _settings.AccentColor);
         UpdateDetailDrawerShadow();
         if (_settings.LowPowerMode) ClearSearchCache();
         foreach (Window window in Application.Current.Windows)
@@ -490,13 +511,46 @@ public partial class MainWindow
         _settings.CompactTasks = CompactTasksToggle.IsChecked == true;
         ApplyTrendPreference();
         _settings.Save();
+        _launchView?.RefreshProject();
         ApplyWindowBackdrop();
         ApplyTaskDensity();
         UpdateStats();
     }
 
-    void ApplyTaskDensity() => Resources["TodoPadding"] = _settings.CompactTasks
-        ? new Thickness(9, 3, 9, 3) : new Thickness(11, 8, 11, 8);
+    AppearancePreferences? _previewDensity;
+    (bool Flat, bool Small, bool Compact, bool Scenery)? _density;
+
+    void ApplyTaskDensity() => ApplyRowLayout(_settings.Appearance);
+
+    void ApplyRowLayout(AppearancePreferences look)
+    {
+        _previewDensity = look;
+        var small = look.Adaptive && ActualHeight is > 0 and < 615;
+        bool flat = look.SimpleTasks || small;
+        if (_density == (flat, small, _settings.CompactTasks, look.Scenery)) return;
+        _density = (flat, small, _settings.CompactTasks, look.Scenery);
+        Resources["TaskRowFormat"] = flat ? "flat" : "card";
+        Resources["TaskRowGap"] = new Thickness(0, 0, 0, flat ? 0 : 6);
+        Resources["TodoPadding"] = flat ? new Thickness(5, _settings.CompactTasks || small ? 3 : 6, 5, _settings.CompactTasks || small ? 3 : 6)
+            : _settings.CompactTasks ? new Thickness(9, 3, 9, 3) : new Thickness(11, 8, 11, 8);
+        FocusBody.Margin = flat ? new Thickness(10, 4, 10, 4) : new Thickness(13, 10, 13, 10);
+        DialHost.Height = DialHost.Width = flat ? 38 : 52;
+        FocusWaves.Height = flat ? 22 : 40;
+        FocusRatio.FontSize = flat ? 10 : 12;
+        DialHost.Visibility=small?Visibility.Collapsed:Visibility.Visible;
+        FocusMetaColumn.Width = small ? GridLength.Auto : new GridLength(1,GridUnitType.Star);
+        FocusMetaColumn.MaxWidth = small ? 105 : double.PositiveInfinity;
+        FocusTitleColumn.Width = small ? new GridLength(1,GridUnitType.Star) : new GridLength(0);
+        FocusMeta.Margin = small ? new Thickness(0,0,8,0) : new Thickness(0);
+        Grid.SetRow(FocusDetails,small ? 0 : 1);
+        Grid.SetColumn(FocusDetails,small ? 1 : 0);
+        FocusDetails.Padding = new Thickness(0,small ? 0 : 2,0,0);
+        UpdateStrip();
+        FocusTaskTitle.FontSize = flat ? 13 : 15;
+        FocusCard.Margin = new Thickness(0, 0, 0, flat ? 5 : 10);
+        ListToolbar.Margin = new Thickness(20, 0, 20, small ? 4 : 10);
+        if (IsLoaded) RenderFocus();
+    }
 
     void CompletePulse_Click(object sender, RoutedEventArgs e)
     {
@@ -701,6 +755,8 @@ public partial class MainWindow
             return Loc.F("Shell.UpdateHttpStatusFmt", errorMessage);
         if (errorMessage == "Invalid release metadata")
             return Loc.Get("Shell.UpdateBadMetadata");
+        if (errorMessage == UpdateChecker.ConflictingFeeds)
+            return Loc.Get("Route.Disagree");
         // .NET 异常消息几乎都以句号结尾（"A task was canceled." / "连接超时。"）：
         // 去掉末尾句号再代入自带句号的格式串，避免拼出「.。」/「..」；只剩标点时退回通用文案
         var detail = errorMessage.TrimEnd('.', '。', ' ', '\t', '\r', '\n');
@@ -751,7 +807,7 @@ public partial class MainWindow
         if (LaunchHideToggle == null) return;
         LaunchHideToggle.IsChecked = AppSettings.Current.HideAfterLaunch;
         LaunchHistoryToggle.IsChecked = AppSettings.Current.RecentLaunchesEnabled;
-        ClearLaunchHistory.IsEnabled = AppSettings.Current.LaunchVisits.Count > 0;
+        ClearLaunchHistory.IsEnabled = AppSettings.Current.LaunchVisits.Count > 0 || AppSettings.Current.ProjectPlaces.Count > 0;
     }
 
     void LaunchHistoryToggle_Changed(object sender, RoutedEventArgs e)
@@ -760,6 +816,7 @@ public partial class MainWindow
         bool enabled = LaunchHistoryToggle.IsChecked == true;
         if (!IsLoaded || settings.RecentLaunchesEnabled == enabled) return;
         settings.RecentLaunchesEnabled = enabled;
+        if (!enabled) settings.ProjectPlaces.Clear();
         settings.Save();
         _launchView?.RefreshLaunchHistory();
     }
@@ -1086,11 +1143,22 @@ public partial class MainWindow
         SaveHwSettingsNow();
     }
 
+    void ReadTrends_Click(object sender,RoutedEventArgs e)
+    {
+        var snapshot=_settings.LowPowerMode ? null : _hwMonitorWindow?.TrendSnapshot();
+        TrendStats.Text=string.IsNullOrEmpty(snapshot)?Loc.Get("Trends.None"):
+            DateTime.Now.ToString("HH:mm:ss")+"   ·   "+Loc.Get("Trends.Stats")+Environment.NewLine+snapshot;
+        TrendStats.Visibility=Visibility.Visible;
+    }
+
     void ApplyTrendPreference()
     {
         bool visible = _settings.HwMonitorShowTrends && !_settings.LowPowerMode;
         SetHwTrends.IsChecked = visible;
         SetHwTrends.IsEnabled = !_settings.LowPowerMode;
+        TrendInfo.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
+        TrendStats.Visibility=Visibility.Collapsed;
+        TrendStats.Text="";
         _hwMonitorWindow?.SetTrends(visible);
     }
 

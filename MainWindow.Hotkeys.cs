@@ -82,7 +82,7 @@ public partial class MainWindow
         if (msg == WM_HOTKEY)
         {
             var id = (int)wParam.ToInt64();
-            if (!IsEnabled)
+            if (!IsEnabled || Presenting)
             {
                 handled = true;
                 return IntPtr.Zero;

@@ -129,6 +129,12 @@ public partial class MainWindow
         if (!skipConfirm && !await Views.ThemeDialog.ConfirmAsync(Loc.Get("BackupImportConfirm"),
                 Loc.Get("BackupImport"), danger: true))
             return false;
+        if (!ToolboxReadyToExit())
+        {
+            await Views.ThemeDialog.AlertAsync(Loc.Get("BackupImport"),ToolFiles.T(
+                "工具箱还有未保存的修改或正在执行的操作。请先处理并关闭工具箱。","Save changes or stop work and close the toolbox first."));
+            return false;
+        }
         // 覆盖前先把当前未失焦编辑、防抖草稿与待办/启动器刷盘（保留 5s 撤销期附件在磁盘上），
         // 打完完整安全副本 ExportToTemp() 后再开启关闭抑制并取消/提交挂起写盘与删除
         string? preimportCopy = null;

@@ -15,6 +15,11 @@ public partial class NoteConflictWindow : ToolWindowBase
         ReplaceButton.IsEnabled = allowReplace;
     }
 
+    internal void UseReadOnlyComparison()
+    {
+        SaveCopy.Visibility = ReplaceButton.Visibility = Visibility.Collapsed;
+    }
+
     void SaveCopy_Click(object sender, RoutedEventArgs e) => DialogResult = true;
 
     void Replace_Click(object sender, RoutedEventArgs e)

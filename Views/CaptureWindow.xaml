@@ -17,6 +17,8 @@
                     <RadioButton x:Name="CaptureNote" GroupName="capture" Style="{StaticResource SegButton}" Content="{Binding [Capture.Note], Source={x:Static svc:Loc.Instance}}"/>
                 </StackPanel>
             </Border>
+            <Button x:Name="InboxBtn" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Click="Inbox_Click"
+                    VerticalAlignment="Center" Margin="6,0,0,0" Content="{Binding [Quick.Inbox], Source={x:Static svc:Loc.Instance}}"/>
             <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Click="Browse" Content="{Binding [Capture.Folder], Source={x:Static svc:Loc.Instance}}" />
         </DockPanel>
         <TextBox Grid.Row="1" x:Name="CaptureText" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"

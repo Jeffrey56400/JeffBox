@@ -79,6 +79,10 @@ public static partial class DataBackup
                         if (data != null && !string.IsNullOrWhiteSpace(data.Content))
                             AddDraft(key,data.Content);
                     }
+                    else if (bits.Length == 3 && bits[0].Equals("journal",StringComparison.OrdinalIgnoreCase) &&
+                             bits[1].Equals("notes",StringComparison.OrdinalIgnoreCase) &&
+                             bits[2].EndsWith(".md",StringComparison.OrdinalIgnoreCase))
+                        AddDraft(key,ReadEntryText(entry));
                     else if (bits.Length == 2 && bits[0].Equals("quick-notes",StringComparison.OrdinalIgnoreCase))
                     {
                         if (bits[1].EndsWith(".md",StringComparison.OrdinalIgnoreCase)) AddDraft(key,ReadEntryText(entry));
@@ -126,7 +130,7 @@ public static partial class DataBackup
             foreach (var item in original.Items)
             {
                 var copy = new LaunchItem { Name=item.Name??"", Path=item.Path??"", Arguments=item.Arguments??"",
-                    WorkingDir=item.WorkingDir??"", IconPath=item.IconPath??"" };
+                WorkingDir=item.WorkingDir??"", IconPath=item.IconPath??"", Aliases=item.Aliases };
                 group.Items.Add(copy);
                 if (!string.IsNullOrWhiteSpace(item.Id) && !remap.TryAdd(item.Id,copy.Id)) throw new InvalidDataException("Ambiguous shortcut ID.");
             }
@@ -135,7 +139,8 @@ public static partial class DataBackup
             {
                 if (plan.Steps.Count==0 || !plan.Steps.All(s=>remap.ContainsKey(s.ItemId))) continue;
                 var name = UniqueName(plan.Name,current.Workspaces.Concat(plans).Select(w=>w.Name));
-                plans.Add(new LaunchWorkspace { Name=name, Steps=plan.Steps.Select(step=>step with { ItemId=remap[step.ItemId] }).ToList() });
+                plans.Add(new LaunchWorkspace { Name=name, Note=plan.Note, SmartListId=plan.SmartListId,
+                    Steps=plan.Steps.Select(step=>step with { ItemId=remap[step.ItemId] }).ToList() });
             }
             return (group,plans);
         }

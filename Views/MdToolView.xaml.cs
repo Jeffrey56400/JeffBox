@@ -79,6 +79,9 @@ public partial class MdToolView : UserControl
     // 预览搜索状态
     readonly List<PreviewMatch> _previewMatches = new();
     string _previewFindQuery = "";
+    string _matchedText = "";
+    long _matchedRevision = -1;
+    int[] _matchOffsets = [];
     long _previewFindDocVersion = -1;
     int _previewFindIdx = -1;
 
@@ -132,6 +135,7 @@ public partial class MdToolView : UserControl
     public MdToolView()
     {
         InitializeComponent();
+        Editor.SelectionChanged+=(_,_)=>RefreshSelectionTools();
         _selection = new MdPreviewSelection(PreviewList, GetFullPreviewPlainText);
         PreviewList.Tag = (Func<string, string?>)ResolveImage;
         PreviewList.SetValue(MarkdownLite.LinkNavigateCallbackProperty, (Func<Uri, bool>)OnPreviewLinkNavigate);
@@ -663,11 +667,18 @@ public partial class MdToolView : UserControl
     {
         RelatedTasksBtn.Visibility = _file == null ? Visibility.Collapsed : Visibility.Visible;
         DirtyDot.Visibility = _dirty ? Visibility.Visible : Visibility.Collapsed;
-        var display = _file ?? Loc.Get("MdUntitled");
+        string display=Loc.Get("MdUntitled");
+        if(!string.IsNullOrWhiteSpace(_file))
+        {
+            var parent=Path.GetFileName(Path.GetDirectoryName(_file));
+            display=Path.GetFileName(_file)+(string.IsNullOrEmpty(parent)?"":"  ·  "+parent);
+        }
+        RefreshSelectionTools();
         if (_readOnly) display += " · " + Loc.Get("MdReadOnlyHint");
         else if (_fileLocked) display += " · " + Loc.Get("Md.ReadOnlyFile");
         PathLabel.Text = display;
-        PathLabel.ToolTip = _dirty ? display + " " + Loc.Get("MdDirty") : display;
+        PathLabel.ToolTip=(_file??display)+(_dirty?" · "+Loc.Get("MdDirty"):"");
+        System.Windows.Automation.AutomationProperties.SetName(PathLabel,(string)PathLabel.ToolTip);
         PathLabel.SetResourceReference(TextBlock.ForegroundProperty, _file != null ? "TextSub" : "TextFaint");
         UpdateStatusSummary();
     }
@@ -1959,6 +1970,9 @@ public partial class MdToolView : UserControl
 
     void CloseFindBar()
     {
+        _matchOffsets = [];
+        _matchedRevision = -1;
+        _matchedText = "";
         _selection.ClearFindHighlight();
         _findNoMatch = false;
         if (FindBar.Visibility == Visibility.Collapsed)
@@ -2013,16 +2027,22 @@ public partial class MdToolView : UserControl
         Editor.Select(idx, term.Length);
         Editor.ScrollToLine(Editor.GetLineIndexFromCharacterIndex(idx));
 
-        int nth = 1, pos = 0, total = 0;
-        while (true)
+        if (_matchedRevision != _editorRevision || !string.Equals(_matchedText,term,StringComparison.OrdinalIgnoreCase))
         {
-            var at = text.IndexOf(term, pos, StringComparison.OrdinalIgnoreCase);
-            if (at < 0) break;
-            total++;
-            if (at <= idx) nth = total;
-            pos = at + term.Length;
+            var offsets = new List<int>();
+            for (int pos = 0; pos <= text.Length-term.Length;)
+            {
+                int at = text.IndexOf(term,pos,StringComparison.OrdinalIgnoreCase);
+                if (at < 0) break;
+                offsets.Add(at);
+                pos = at + term.Length;
+            }
+            _matchOffsets=offsets.ToArray();
+            _matchedRevision=_editorRevision;
+            _matchedText=term;
         }
-        FindCount.Text = nth + "/" + total;
+        int index=Array.BinarySearch(_matchOffsets,idx);
+        FindCount.Text = (index<0 ? Math.Max(1,~index) : index+1) + "/" + _matchOffsets.Length;
     }
 
     void FindNextInPreview(string term, bool backward)
@@ -2721,6 +2741,7 @@ public partial class MdToolView : UserControl
     void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
         _editorRevision++;
+        if(_matchOffsets.Length>0)_matchOffsets=[];
         if (_loading) return;
         SetDirty(true);
         int len = Editor.Text.Length;
@@ -2816,11 +2837,19 @@ public partial class MdToolView : UserControl
             return;
         }
 
+        if (e.Key==Key.F3 && FindBar.Visibility==Visibility.Visible &&
+            Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift)
+        {
+            e.Handled=true;
+            FindNext(Keyboard.Modifiers==ModifierKeys.Shift);
+            return;
+        }
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         if (e.Key == Key.O) { e.Handled = true; OpenBtn_Click(sender, e); }
         else if (e.Key == Key.N) { e.Handled = true; NewBtn_Click(sender, e); }
         else if (e.Key == Key.E) { e.Handled = true; ToggleMode(); }
         else if (e.Key == Key.S) { e.Handled = true; Save(); }
+        else if (e.Key == Key.H) { e.Handled = true; if(!e.IsRepeat)ReplaceText_Click(sender,e); }
         else if (e.Key == Key.F)
         {
             e.Handled = true;

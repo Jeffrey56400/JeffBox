@@ -13,6 +13,29 @@ public class LaunchItem
     public string Id { get; set; } = System.Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
+    string _aliases = "";
+    internal string[] AliasList { get; private set; } = [];
+    internal string AliasInitials { get; private set; } = "";
+    public string Aliases
+    {
+        get => _aliases;
+        set
+        {
+            if (string.Equals(_aliases, value, StringComparison.Ordinal)) return;
+            AliasList = string.IsNullOrWhiteSpace(value) ? [] : value
+                .Split([',','，',';','；','\r','\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            _aliases = string.Join(", ", AliasList);
+            AliasInitials = AliasList.Length == 0 ? "" : Pinyin.GetInitials(_aliases);
+        }
+    }
+    internal string? FindAlias(string query)
+    {
+        if (query.Length == 0) return null;
+        foreach (var alias in AliasList)
+            if (alias.Equals(query,StringComparison.OrdinalIgnoreCase)) return alias;
+        return null;
+    }
     /// <summary>启动参数（可选）</summary>
     public string Arguments { get; set; } = "";
     /// <summary>工作目录（可选）</summary>
@@ -408,7 +431,7 @@ public static class LauncherStorage
         Volatile.Write(ref _lastSaveFailedNotifyTickMs, 0);
     }
 
-    static LauncherData CloneData(LauncherData src)
+    internal static LauncherData CloneData(LauncherData src)
     {
         var copy = new LauncherData
         {
@@ -432,6 +455,7 @@ public static class LauncherStorage
                     Id = it.Id,
                     Name = it.Name,
                     Path = it.Path,
+                    Aliases = it.Aliases,
                     Arguments = it.Arguments,
                     WorkingDir = it.WorkingDir,
                     LaunchCount = it.LaunchCount,

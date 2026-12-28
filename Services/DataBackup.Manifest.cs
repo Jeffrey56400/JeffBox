@@ -149,7 +149,8 @@ public static partial class DataBackup
             launchers, entries.ContainsKey("settings.json"), entries.ContainsKey("md-drafts/draft.json"),
             m != null, entries.Keys.Count(k => k.StartsWith("trash/", StringComparison.OrdinalIgnoreCase)
                 && k.EndsWith("/item.json", StringComparison.OrdinalIgnoreCase)),
-            entries.Keys.Where(k => k.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase) &&
+            entries.Keys.Where(k => (k.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase) ||
+                k.StartsWith("journal/notes/",StringComparison.OrdinalIgnoreCase) && k.Count(c=>c=='/') == 2) &&
                 k.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).Select(k => Path.GetFileName(k))
                 .OrderDescending(StringComparer.OrdinalIgnoreCase).ToArray(),
             entries.ContainsKey("quick-notes/capture.draft"));

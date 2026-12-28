@@ -10,6 +10,8 @@ namespace TodoApp;
 
 public partial class App : System.Windows.Application
 {
+    internal static string ProductVersion { get; } = typeof(App).Assembly.GetName().Version!.ToString(3);
+
     void ToggleMotion_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.CheckBox toggle || !Services.Motion.Enabled ||

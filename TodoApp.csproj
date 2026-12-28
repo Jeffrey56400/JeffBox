@@ -11,7 +11,7 @@
     <AssemblyName>JeffBox</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <Product>JeffBox</Product>
     <Authors>Jeffrey56400</Authors>
     <Company>Jeffrey56400</Company>
@@ -22,6 +22,8 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <EmbeddedResource Include="Services\ReadPicture.ps1" LogicalName="JeffBox.ReadPicture" />
+    <EmbeddedResource Include="Services\Transcribe.ps1" LogicalName="JeffBox.Transcribe" />
     <AssemblyMetadata Include="JeffBoxDistribution" Value="$(PublishProfile)" />
   </ItemGroup>
 

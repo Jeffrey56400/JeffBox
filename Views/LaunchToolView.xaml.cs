@@ -41,7 +41,8 @@ public partial class LaunchToolView : UserControl
     {
         public required LaunchItem Item { get; init; }
         public required LaunchCategory Category { get; init; }
-        public string Name => Item.Name;
+        public string Name => Alias == null ? Item.Name : Item.Name + " · " + Alias;
+        public string? Alias { get; init; }
         public string Path => Item.Path;
         public bool Pinned => Item.DockPinned;
         public string DockTip => Name + Environment.NewLine + TargetSummary;
@@ -158,7 +159,14 @@ public partial class LaunchToolView : UserControl
         obj.SetValue(IsDragTargetProperty, value);
 
     readonly ObservableCollection<CatVm> _cats = new();
-    readonly ObservableCollection<TileVm> _tiles = new();
+    readonly VisibleRows<TileVm> _tiles = new();
+    readonly HashSet<ListBoxItem> _viewportTiles = [];
+    HashSet<TileVm> _visibleArt = [];
+    CancellationTokenSource? _viewportIcons;
+    bool _largeTiles;
+    bool _pendingVisibleIcons;
+    LaunchItem? _beforeSearch;
+    bool _showingResults;
     readonly Dictionary<LaunchItem, (string Name, string Path, string Initials, string Leaf)> _pinyinCache = new();
     LauncherData _data = new();
     LaunchCategory _curCat = new();
@@ -270,6 +278,10 @@ public partial class LaunchToolView : UserControl
         _renderCts?.Cancel();
         _renderCts?.Dispose();
         _renderCts = null;
+        _viewportIcons?.Dispose();
+        _viewportIcons = null;
+        _visibleArt.Clear();
+        _viewportTiles.Clear();
         _editIconCts?.Cancel();
         _editIconCts?.Dispose();
         _editIconCts = null;
@@ -286,12 +298,14 @@ public partial class LaunchToolView : UserControl
     {
         if (Resources["LauncherDarkSurface"] is not bool current || current != Theme.IsDark)
             Resources["LauncherDarkSurface"] = Theme.IsDark;
+        if (LayoutShell.IsLoaded) ApplyLayoutWidth(LayoutShell.ActualWidth);
     }
 
     void ClearHints(object? sender, EventArgs e) => ShowKeyHints = false;
 
     public void OnShown()
     {
+        RefreshProject();
         var savedMode = FocusHome ? ViewModeGrid : AppSettings.NormalizeLauncherViewMode(AppSettings.Current.LauncherViewMode);
         if (_launchOrderDirty) RenderTiles();
         else RefreshLaunchHistory();
@@ -307,8 +321,18 @@ public partial class LaunchToolView : UserControl
         {
             WarnIfCorruptOnce();
             ScheduleFocusSearch();
+            if (_largeTiles) QueueVisibleIcons();
         }
-        else ShowKeyHints = false;
+        else
+        {
+            ShowKeyHints = false;
+            if (_largeTiles)
+            {
+                _renderCts?.Cancel();
+                _visibleArt.Clear();
+                foreach(var tile in _tiles)tile.Icon=null;
+            }
+        }
     }
 
     void ScheduleFocusSearch() =>
@@ -364,6 +388,7 @@ public partial class LaunchToolView : UserControl
         foreach (var t in _tiles) t.RefreshTip();
         SyncLayoutChrome();
         SyncDockOptions();
+        RefreshProject();
         UpdateSearchChrome();
     }
 
@@ -383,6 +408,7 @@ public partial class LaunchToolView : UserControl
         if (LauncherStorage.LastLoadFailed)
             CorruptBanner.Visibility = Visibility.Visible;
         ApplyViewMode(AppSettings.Current.LauncherViewMode, save: false);
+        RefreshProject();
         RenderTiles();
         UpdateSortBtn();
     }
@@ -402,6 +428,7 @@ public partial class LaunchToolView : UserControl
 
         ViewGridBtn.Tag = isList ? null : "Active";
         ViewListBtn.Tag = isList ? "Active" : null;
+        UpdateCompactView();
 
         if (save)
         {
@@ -431,6 +458,7 @@ public partial class LaunchToolView : UserControl
     }
 
     bool IsSearching => !string.IsNullOrWhiteSpace(SearchBox.Text);
+    bool _aliasCollision;
 
     (string Initials, string Leaf) SearchFields(LaunchItem item)
     {
@@ -439,7 +467,9 @@ public partial class LaunchToolView : UserControl
         return (entry.Initials, entry.Leaf);
     }
 
-    void RenderTiles()
+    void RenderTiles() => RebuildTiles(false);
+
+    void RebuildTiles(bool typing)
     {
         _launchOrderDirty = false;
         _ctxTile = null;
@@ -449,12 +479,35 @@ public partial class LaunchToolView : UserControl
 
         var query = SearchBox.Text.Trim();
         var searching = query.Length > 0;
+        if(!searching && !MixedItems)EnsureTileLayout(_curCat.Items.Count);
         var pendingIcons = new List<TileVm>();
+        var rows = new List<TileVm>();
+        var visible = new Dictionary<LaunchItem,TileVm>(ReferenceEqualityComparer.Instance);
+        if (typing)
+            foreach(var vm in _tiles) visible[vm.Item] = vm;
+        if (!_showingResults && searching) _beforeSearch = Selected?.Item;
+        var restore = _showingResults && !searching && typing ? _beforeSearch : null;
+        if (!searching) _beforeSearch = null;
+        _showingResults = searching;
+
+        void Include(LaunchItem item, LaunchCategory category)
+        {
+            if (visible.TryGetValue(item,out var prev) && ReferenceEquals(prev.Category,category) &&
+                prev.Alias == (item.AliasList.Length == 0 ? null : item.FindAlias(query)))
+            {
+                if (!_largeTiles && prev.Icon == null)
+                {
+                    if (IconExtract.TryGetTileIconCached(item.Path,item.IconPath,out var icon)) prev.Icon = icon;
+                    else pendingIcons.Add(prev);
+                }
+                rows.Add(prev);
+            }
+            else rows.Add(CreateTileVm(item,category,pendingIcons,_largeTiles));
+        }
 
         _suppressBadgeSync = true;
         try
         {
-            _tiles.Clear();
             if (searching)
             {
                 var hits = new List<(LaunchItem Item, LaunchCategory Cat, int Score)>();
@@ -462,7 +515,8 @@ public partial class LaunchToolView : UserControl
                 void Match(LaunchItem item, LaunchCategory owner)
                 {
                     var (initials, leaf) = SearchFields(item);
-                    var score = Pinyin.ScoreTerms(terms, item.Name, initials, item.Path, leaf, item.Arguments);
+                    var score = Pinyin.ScoreTerms(terms, item.Name, initials, item.Path, leaf, item.Arguments,item);
+                    if (item.FindAlias(query) != null) score = int.MaxValue;
                     if (score.HasValue) hits.Add((item, owner, score.Value));
                 }
                 if (ConstrainedScope)
@@ -479,14 +533,13 @@ public partial class LaunchToolView : UserControl
                     .ThenByDescending(h => h.Item.LaunchCount);
                 foreach (var h in orderedHits)
                 {
-                    var vm = CreateTileVm(h.Item, h.Cat, pendingIcons);
-                    _tiles.Add(vm);
+                    Include(h.Item,h.Cat);
                 }
             }
             else if (MixedItems)
             {
                 foreach (var pick in MixedRows())
-                    _tiles.Add(CreateTileVm(pick.Item, pick.Category, pendingIcons));
+                    Include(pick.Item,pick.Category);
             }
             else
             {
@@ -496,10 +549,11 @@ public partial class LaunchToolView : UserControl
                     : _curCat.Items.AsEnumerable();
                 foreach (var it in ordered)
                 {
-                    var vm = CreateTileVm(it, _curCat, pendingIcons);
-                    _tiles.Add(vm);
+                    Include(it,_curCat);
                 }
             }
+            EnsureTileLayout(rows.Count);
+            _tiles.Replace(rows);
         }
         finally
         {
@@ -507,31 +561,115 @@ public partial class LaunchToolView : UserControl
         }
         RefreshShortcutBadges();
 
+        _aliasCollision = searching && _tiles.Any(t=>t.Alias!=null) &&
+            _tiles.Count(t=>t.Alias!=null || t.Item.Name.Equals(query,StringComparison.OrdinalIgnoreCase))>1;
         SyncLayoutChrome();
         UpdateSearchChrome();
         if (searching && _tiles.Count > 0)
         {
-            Tiles.SelectedIndex = 0;
+            Tiles.SelectedIndex = _aliasCollision ? -1 : 0;
             Tiles.ScrollIntoView(_tiles[0]);
         }
+        else if (!searching && typing)
+        {
+            Tiles.SelectedItem = restore == null ? null : _tiles.FirstOrDefault(row=>ReferenceEquals(row.Item,restore));
+            if (Tiles.SelectedItem != null) Tiles.ScrollIntoView(Tiles.SelectedItem);
+        }
 
-        foreach (var vm in pendingIcons)
-            _ = LoadTileIconAsync(vm, cts.Token);
+        if (_largeTiles) QueueVisibleIcons();
+        else if (pendingIcons.Count>0) StartIconBatch(pendingIcons,cts.Token);
         UpdateDock();
     }
 
-    TileVm CreateTileVm(LaunchItem item, LaunchCategory ownerCat, List<TileVm> pendingIcons)
+    void EnsureTileLayout(int count)
     {
-        var hasCached = IconExtract.TryGetTileIconCached(item.Path, item.IconPath, out var cachedIcon);
+        if (_largeTiles || count<=VirtualLauncherGrid.Threshold)return;
+        _largeTiles=true;
+        Tiles.ItemsPanel=(ItemsPanelTemplate)Resources["LargeItemsPanel"];
+    }
+
+    TileVm CreateTileVm(LaunchItem item, LaunchCategory ownerCat, List<TileVm> pendingIcons, bool defer=false)
+    {
+        System.Windows.Media.Imaging.BitmapSource? cachedIcon=null;
+        var hasCached = !defer && IconExtract.TryGetTileIconCached(item.Path, item.IconPath, out cachedIcon);
         var vm = new TileVm
         {
             Item = item,
             Category = ownerCat,
             Icon = hasCached ? cachedIcon : null,
+            Alias = item.AliasList.Length == 0 ? null : item.FindAlias(SearchBox.Text.Trim()),
         };
-        if (!hasCached)
+        if (!hasCached && !defer)
             pendingIcons.Add(vm);
         return vm;
+    }
+
+    void TileLoaded(object sender,RoutedEventArgs e)
+    {
+        if (!_largeTiles || sender is not ListBoxItem tile || ItemsControl.ItemsControlFromItemContainer(tile)!=Tiles) return;
+        _viewportTiles.Add(tile);
+        QueueVisibleIcons();
+    }
+
+    void TileUnloaded(object sender,RoutedEventArgs e)
+    {
+        if (_largeTiles && sender is ListBoxItem tile && _viewportTiles.Remove(tile))QueueVisibleIcons();
+    }
+
+    void QueueVisibleIcons()
+    {
+        if(_pendingVisibleIcons || !IsVisible)return;
+        _pendingVisibleIcons=true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(()=>
+        {
+            _pendingVisibleIcons=false;
+            if(!IsVisible || _renderCts==null)return;
+            if(_renderCts.IsCancellationRequested)
+            {
+                _renderCts.Dispose();
+                _renderCts=new CancellationTokenSource();
+            }
+            var visible=_viewportTiles.Where(t=>t.IsLoaded).Select(t=>t.DataContext)
+                .OfType<TileVm>().ToHashSet();
+            if(QuickDock.IsVisible)visible.UnionWith(QuickDock.Items.OfType<TileVm>());
+            _viewportIcons?.Cancel();
+            _viewportIcons?.Dispose();
+            _viewportIcons=null;
+            foreach(var stale in _visibleArt)
+                if(!visible.Contains(stale))stale.Icon=null;
+            _visibleArt=visible;
+            var missing=visible.Where(t=>t.Icon==null).ToList();
+            if(missing.Count!=0)
+            {
+                _viewportIcons=CancellationTokenSource.CreateLinkedTokenSource(_renderCts.Token);
+                StartIconBatch(missing,_viewportIcons.Token);
+            }
+        }));
+    }
+
+    void StartIconBatch(List<TileVm> pending,CancellationToken ct)
+    {
+        // Keep only a few requests in the STA pool. A superseded search releases its
+        // remaining tiles immediately instead of enqueueing work for every result.
+        int next=-1;
+        int workers=Math.Min(pending.Count,IconExtract.MaxStaWorkers);
+        for(int i=0;i<workers;i++) _=Consume();
+        async Task Consume()
+        {
+            int streak=0;
+            while(!ct.IsCancellationRequested)
+            {
+                int at=Interlocked.Increment(ref next);
+                if(at>=pending.Count)return;
+                var tile=pending[at];
+                await LoadTileIconAsync(tile,ct);
+                if(++streak==24)
+                {
+                    streak=0;
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                }
+            }
+        }
     }
 
     async Task LoadTileIconAsync(TileVm vm, CancellationToken ct)
@@ -559,6 +697,8 @@ public partial class LaunchToolView : UserControl
             SearchScopeTb.Text = ConstrainedScope ? $"{Loc.Get(ScopeLabel(_scope))} · {_tiles.Count}"
                 : Loc.F("Launcher.SearchScope", _tiles.Count);
             SearchScopeTb.Visibility = Visibility.Visible;
+            if (_aliasCollision) SearchScopeTb.Text = Loc.Get("P.Ambiguous");
+            SearchScopeTb.ToolTip = _aliasCollision ? Loc.Get("P.AliasSelect") : null;
             EmptyStateText.Text = Loc.Get("Launcher.SearchEmpty");
         }
         else
@@ -607,7 +747,7 @@ public partial class LaunchToolView : UserControl
             _suppressSearch = true;
             SearchBox.Text = "";
             _suppressSearch = false;
-            RenderTiles();
+            RebuildTiles(true);
         }
         if (focus) FocusSearch();
     }
@@ -617,7 +757,7 @@ public partial class LaunchToolView : UserControl
     void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressSearch) return;
-        RenderTiles();
+        RebuildTiles(true);
     }
 
     void SearchClearBtn_Click(object sender, RoutedEventArgs e) => ClearSearch(focus: true);
@@ -637,7 +777,7 @@ public partial class LaunchToolView : UserControl
         }
         else if (e.Key == Key.Enter && !e.IsRepeat) // 过滤按住 Enter 的自动重复，避免连续启动
         {
-            var target = Selected ?? _tiles.FirstOrDefault();
+            var target = Selected ?? (_aliasCollision ? null : _tiles.FirstOrDefault());
             if (target != null)
             {
                 Launch(target);
@@ -705,6 +845,17 @@ public partial class LaunchToolView : UserControl
         if (ThemeDialog.IsOpen || EditPanel.Visibility == Visibility.Visible)
             return false;
 
+        if (modifiers == ModifierKeys.Control && key is Key.L or Key.F)
+        {
+            if (!isRepeat) { SearchBox.Focus(); SearchBox.SelectAll(); }
+            return true;
+        }
+        if (modifiers == ModifierKeys.None && key == Key.F2 && Selected is { } targetTile &&
+            !RecentPanel.IsKeyboardFocusWithin && !_savingEdit && !_modalOpBusy)
+        {
+            if (!isRepeat) StartEdit(targetTile);
+            return true;
+        }
         if (modifiers == ModifierKeys.Alt && key is >= Key.D1 and <= Key.D9)
         {
             if (!isRepeat)
@@ -716,6 +867,7 @@ public partial class LaunchToolView : UserControl
             (modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == (ModifierKeys.Control | ModifierKeys.Shift))
         {
             if (RecentPanel.IsKeyboardFocusWithin) return false;
+            if (_aliasCollision && Selected == null) return true;
             var target = Selected ?? _tiles.FirstOrDefault();
             if (target == null) return false;
             if (!isRepeat)
@@ -782,6 +934,8 @@ public partial class LaunchToolView : UserControl
     {
         if (_suppressCatEvent) return;
         if (Cats.SelectedItem is not CatVm vm) return;
+        if (e.RemovedItems.Count > 0 && e.RemovedItems[0] is CatVm old)
+            SlideCategory(_cats.IndexOf(old),Cats.SelectedIndex);
         if (!CatMenu.IsOpen) _ctxCat = null;
         _scope = null;
         _curCat = vm.Cat;
@@ -1036,6 +1190,7 @@ public partial class LaunchToolView : UserControl
         _editSessionId++;
         _editItem = null;
         NameBox.Text = "";
+        AliasesBox.Text = "";
         PathBox.Text = "";
         ArgsBox.Text = "";
         WorkDirBox.Text = "";
@@ -1057,6 +1212,7 @@ public partial class LaunchToolView : UserControl
         _editSessionId++;
         _editItem = vm.Item;
         NameBox.Text = vm.Item.Name;
+        AliasesBox.Text = vm.Item.Aliases;
         PathBox.Text = vm.Item.Path;
         ArgsBox.Text = vm.Item.Arguments;
         WorkDirBox.Text = vm.Item.WorkingDir;
@@ -1100,6 +1256,7 @@ public partial class LaunchToolView : UserControl
 
     void OpenEditPanel()
     {
+        EditScroll.ScrollToTop();
         EditPanel.Visibility = Visibility.Visible;
         SyncLayoutChrome();
         DockSurface.Visibility = Visibility.Collapsed;
@@ -1200,6 +1357,7 @@ public partial class LaunchToolView : UserControl
                     return false;
                 }
                 _editItem.Name = name;
+                _editItem.Aliases = AliasesBox.Text;
                 _editItem.Path = normalizedPath;
                 _editItem.Arguments = args;
                 _editItem.WorkingDir = rawWorkDir;
@@ -1219,6 +1377,7 @@ public partial class LaunchToolView : UserControl
                 {
                     Name = name,
                     Path = normalizedPath,
+                    Aliases = AliasesBox.Text,
                     Arguments = args,
                     WorkingDir = rawWorkDir,
                     IconPath = _editIconPath,
@@ -1438,6 +1597,7 @@ public partial class LaunchToolView : UserControl
         TileMoveDownItem.IsEnabled = ManualOrder;
         var (canAdmin, canLocate) = vm != null ? GetTilePowerCapabilities(vm.Item.Path) : (false, false);
         TileRunAsAdminItem.IsEnabled = canAdmin;
+        TileWatchItem.Visibility = canAdmin && !AppSettings.Current.Toolbox.Disabled.Contains("Watch") ? Visibility.Visible : Visibility.Collapsed;
         TileOpenLocationItem.IsEnabled = canLocate;
         if (vm == null) return;
         var owner = FindOwnerCategory(vm.Item) ?? vm.Category;
@@ -1485,6 +1645,14 @@ public partial class LaunchToolView : UserControl
         var vm = _ctxTile ?? Selected;
         _ctxTile = null;
         if (vm != null) Launch(vm);
+    }
+
+    void TileWatch_Click(object sender,RoutedEventArgs e)
+    {
+        var tile = _ctxTile ?? Selected;
+        _ctxTile=null;
+        if(tile!=null && Window.GetWindow(this) is MainWindow host)
+            host.OpenToolbox("Watch",new ToolInput(tile.Item.Id,Source:"shortcut",Title:tile.Item.Name));
     }
 
     void TileRunAsAdmin_Click(object sender, RoutedEventArgs e)
@@ -1705,6 +1873,7 @@ public partial class LaunchToolView : UserControl
     {
         if (IsListView || _tiles.Count <= 1) return 1;
         Tiles.UpdateLayout();
+        if(_largeTiles)return (int)Tiles.GetValue(VirtualLauncherGrid.ColumnCountProperty);
         if (Tiles.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem first && first.ActualWidth > 0)
         {
             var firstTop = first.TranslatePoint(new Point(), Tiles).Y;
@@ -1849,7 +2018,13 @@ public partial class LaunchToolView : UserControl
     internal Task<bool> LaunchCoreAsync(TileVm vm, bool keepOpen, bool runAsAdmin = false) =>
         StartTileAsync(vm, keepOpen, runAsAdmin, silent: false);
 
-    async Task<bool> StartTileAsync(TileVm vm, bool keepOpen, bool runAsAdmin, bool silent)
+    Task<bool> StartTileAsync(TileVm vm, bool keepOpen, bool runAsAdmin, bool silent) =>
+        StartTileCoreAsync(vm,keepOpen,runAsAdmin,silent,null);
+
+    internal Task<bool> StartObservedAsync(TileVm tile,Action<Process?> onStarted) =>
+        StartTileCoreAsync(tile,true,false,true,onStarted);
+
+    async Task<bool> StartTileCoreAsync(TileVm vm, bool keepOpen, bool runAsAdmin, bool silent, Action<Process?>? observe)
     {
         try
         {
@@ -1880,7 +2055,9 @@ public partial class LaunchToolView : UserControl
             if (StartProcessForTests is { } startHook)
             {
                 startHook(psi);
+                observe?.Invoke(null);
             }
+            else if(observe!=null) observe(await Task.Run(()=>Process.Start(psi)));
             else
             {
                 await Task.Run(() =>

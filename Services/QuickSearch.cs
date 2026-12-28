@@ -2,14 +2,32 @@ using TodoApp.Models;
 
 namespace TodoApp.Services;
 
-internal enum SearchKind { Todo, Note, Shortcut, Workspace, SmartList, Command, CreateTask, CreateNote }
+internal enum SearchKind { Todo, Note, Shortcut, Workspace, SmartList, Command, CreateTask, CreateNote, Math, MathError }
 internal sealed record SearchResult(SearchKind Kind, string Key, string Title, string Detail, int Line = 0)
 {
     public bool Completed { get; init; }
+    internal Guid? PersonalId {get;init;}
+    internal string? PersonalTags {get;init;}
+    internal TaskSchedule? Timing { get; init; }
+    internal string? SnippetText { get; init; }
+    public string Preview
+    {
+        get
+        {
+            if (Timing is not { } timing) return DisplayDetail;
+            string dates = timing.Summary(true);
+            if (Completed) dates = dates.Length == 0 ? Loc.Get("FilterDone") : Loc.Get("FilterDone") + Environment.NewLine + dates;
+            if (string.IsNullOrWhiteSpace(SnippetText)) return dates;
+            return dates.Length == 0 ? SnippetText : dates + Environment.NewLine + SnippetText;
+        }
+    }
     public bool Pinned { get; init; }
+    public string? Alias { get; init; }
+    public string DisplayDetail => Alias == null ? Detail : Loc.F("P.AliasMatch",Alias) + "   ·   " + Detail;
     public EntryChoice Schedule { get; init; }
     public string Label => Loc.Get(Kind switch
     {
+        SearchKind.Math or SearchKind.MathError => "Calc.Title",
         SearchKind.Todo => "NavTodo",
         SearchKind.Note => "NavMd",
         SearchKind.Shortcut => "NavLaunch",
@@ -31,6 +49,10 @@ internal sealed record SearchResult(SearchKind Kind, string Key, string Title, s
         SearchKind.Command when Key == "Layout.GoSide" => "\uE700",
         SearchKind.Command when Key == "Layout.GoTabs" => "\uECA5",
         SearchKind.Command when Key == "Timeline.Go" => "\uE823",
+        SearchKind.Math => "\uE8EF",
+        SearchKind.MathError => "\uE946",
+        SearchKind.Command when Key == "Kit.Title" => "\uE90F",
+        SearchKind.Command when Key.StartsWith("Kit.Tool",StringComparison.Ordinal) => ToolCatalog.Find(Key)?.Icon ?? "\uE90F",
         SearchKind.Command => "\uE713",
         _ => "\uE710"
     };
@@ -45,16 +67,44 @@ internal sealed class QuickSearch
     readonly Lazy<ShortcutText[]> _apps;
     readonly LaunchWorkspace[] _workspaces;
     readonly SmartList[] _lists;
+    readonly ToolPreferences? _toolbox;
+    readonly Lazy<List<SearchResult>> _personal;
+    internal static List<SearchResult> PersonalTitles(ToolPreferences prefs)
+    {
+        var output=new List<SearchResult>();
+        if(!prefs.PersonalSearch)return output;
+        void Read(Action action)
+        {
+            try{action();}
+            catch(Exception ex)when(ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {AppLog.Warn("PersonalSearch","Could not read local titles.",ex);}
+        }
+        if(!prefs.Disabled.Contains("Home"))Read(()=>{
+            foreach(var item in new LocalRecord<List<LifeItem>>("inventory",JournalContext.Default.ListLifeItem).Value)
+                if(item!=null&&!string.IsNullOrWhiteSpace(item.Name))
+                    output.Add(new(SearchKind.Command,"Home",item.Name,Loc.Get("Kit.ToolHome")+" · "+item.Model){PersonalId=item.Id,PersonalTags=item.Model});
+        });
+        if(!prefs.Disabled.Contains("Cards"))Read(()=>{
+            foreach(var card in new LocalRecord<List<StudyCard>>("study",JournalContext.Default.ListStudyCard).Value)
+                if(card!=null&&!string.IsNullOrWhiteSpace(card.Question))
+                    output.Add(new(SearchKind.Command,"Cards",card.Question,Loc.Get("Kit.ToolCards")+" · "+card.Tags){PersonalId=card.Id,PersonalTags=card.Tags});
+        });
+        return output;
+    }
     readonly string[] _recent;
     readonly MdFolderIndex _index;
+    internal MdFolderIndex? CaptureIndex { get; }
+    internal MdFolderIndex? JournalIndex { get; }
+    internal int RecentCount => _recent.Length;
 
     internal QuickSearch(IEnumerable<TodoItem> roots, LauncherData launcher, IEnumerable<string> recent, MdFolderIndex index,
-        IEnumerable<SmartList>? lists = null)
+        IEnumerable<SmartList>? lists = null, MdFolderIndex? captures = null, MdFolderIndex? journal = null, ToolPreferences? tools = null)
     {
         // Capture the search fields on the UI thread. The worker never enumerates a live WPF collection.
         _tasks = roots.SelectMany(TodoTrash.Walk).Select(t => new TodoItem
         {
             Id = t.Id, Text = t.Text, Details = t.Details, IsDone = t.IsDone, DueAt = t.DueAt,
+            PlannedStart = t.PlannedStart, EstimatedMinutes = t.EstimatedMinutes,
             Priority = t.Priority, Children = t.Children.Count == 0 ? [] : [new TodoItem()]
         }).ToArray();
         var apps = launcher.Categories.SelectMany(c => c.Items).ToArray();
@@ -64,17 +114,22 @@ internal sealed class QuickSearch
         _lists = lists?.OrderByDescending(l => l.Pinned).ToArray() ?? [];
         _recent = recent.Distinct(StringComparer.OrdinalIgnoreCase).Take(10).ToArray();
         _index = index;
+        CaptureIndex = captures;
+        JournalIndex = journal;
+        _toolbox = tools;
+        _personal=new Lazy<List<SearchResult>>(()=>tools==null?[]:PersonalTitles(tools));
     }
 
     static readonly string[] Commands = ["Recovery.Title", "Workspace.Title", "Palette.OpenFolder",
         "SettingsTitle", "Todo.ReviewDaily", "Todo.ReviewWeekly", "Activity.Title", "Focus.Mini", "Focus.Timer", "Capture.Title",
-        "Layout.GoFocus", "Layout.GoSide", "Layout.GoTabs", "Timeline.Go"];
+        "Layout.GoFocus", "Layout.GoSide", "Layout.GoTabs", "Timeline.Go", "Hours.Title", "Quick.Inbox", "Tpl.Title", "Kit.Title"];
 
     internal static (string Scope, string Query) SplitQuery(string raw)
     {
         var query = raw.Trim();
         if (query.StartsWith('>')) return (">", query[1..].Trim());
-        if (query.Length >= 2 && query[1] == ':' && "tnaw".Contains(char.ToLowerInvariant(query[0])))
+        if (query.StartsWith('=')) return ("=", query[1..].Trim());
+        if (query.Length >= 2 && query[1] == ':' && "tnawq".Contains(char.ToLowerInvariant(query[0])))
             return (query[..1].ToLowerInvariant(), query[2..].Trim());
         return ("", query);
     }
@@ -115,6 +170,9 @@ internal sealed class QuickSearch
     {
         var name = row.Kind == SearchKind.Note ? System.IO.Path.GetFileName(row.Title) : row.Title;
         var rank = MatchRank(name, keyword);
+        if(row.Kind==SearchKind.Command && ToolCatalog.Find(row.Key) is { } tool &&
+            tool.Words.Contains(keyword,StringComparer.OrdinalIgnoreCase))rank=Math.Max(rank,2);
+        if (row.Alias != null) rank = Math.Max(rank,MatchRank(row.Alias,keyword));
         if (row.Kind == SearchKind.Note && System.IO.Path.GetFileNameWithoutExtension(name)
                 .Equals(keyword, StringComparison.OrdinalIgnoreCase)) rank = 3;
         return rank * 2 - (row.Completed ? 1 : 0);
@@ -126,6 +184,7 @@ internal sealed class QuickSearch
     {
         ct.ThrowIfCancellationRequested();
         var (scope, query) = SplitQuery(raw);
+        if (scope == "=") return new([InstantMath.Calculate(query)], false);
 
         bool Include(string s) => scope.Length == 0 || scope == s;
         var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -169,44 +228,100 @@ internal sealed class QuickSearch
             {
                 ct.ThrowIfCancellationRequested();
                 var task = _tasks[i];
-                var status = task.IsDone ? Loc.Get("FilterDone") : task.DueAt?.ToString("g") ?? "";
+                var timing = TaskSchedule.From(task);
+                var status = timing.Summary();
                 var summary = Snippet(task.Details, words);
-                if (task.IsDone && task.DueAt.HasValue) status += " · " + task.DueAt.Value.ToString("g");
+                if (task.IsDone) status = status.Length > 0 ? Loc.Get("FilterDone") + " · " + status : Loc.Get("FilterDone");
                 var detail = status.Length == 0 || summary.Length == 0 ? status + summary : status + " · " + summary;
-                result.Add(new(SearchKind.Todo, task.Id.ToString(), task.Text, detail) { Completed = task.IsDone });
+                result.Add(new(SearchKind.Todo, task.Id.ToString(), task.Text, detail)
+                    { Completed = task.IsDone, Timing = timing, SnippetText = summary });
             }
             result.Reverse();
         }
-        if (Include("n"))
+        if (Include("n") || scope == "q")
         {
             var notePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var hit in _index.SearchDocuments(query, 31 + additional, ct))
+            int take = 30 + additional;
+            void AddLocal(MdFolderIndex? source, string area)
             {
-                if (notePaths.Count == 30 + additional) { more = true; break; }
-                if (!notePaths.Add(hit.FilePath)) continue;
-                var detail = hit.MatchLength == 0 ? hit.Snippet : $"L{hit.LineNumber + 1}   {hit.Snippet}";
-                result.Add(new(SearchKind.Note, hit.FilePath, hit.RelativePath, detail, hit.LineNumber));
+                if (source == null) return;
+                foreach (var hit in source.Captures(query,take + 1,ct))
+                {
+                    if (!notePaths.Add(hit.FilePath)) continue;
+                    var stamp = new DateTime(hit.WriteTicks,DateTimeKind.Utc).ToLocalTime().ToString("MM/dd HH:mm");
+                    string extra = hit.Snippet.Length > 0 && hit.Snippet != hit.Title ? " · " + hit.Snippet : "";
+                    result.Add(new(SearchKind.Note,hit.FilePath,hit.Title,Loc.Get(area) + " · " + stamp + extra,hit.LineNumber));
+                }
             }
-            foreach (var path in _recent)
+            int before = result.Count;
+            if (scope == "q" || query.Length > 0) AddLocal(CaptureIndex,"Quick.ScopeName");
+            if (scope != "q")
             {
-                if (notePaths.Add(path) && path.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    result.Add(new(SearchKind.Note, path, System.IO.Path.GetFileName(path), path));
+                if (query.Length > 0 || scope == "n") AddLocal(JournalIndex,"Quick.Generated");
+                foreach (var hit in _index.SearchDocuments(query, take + 1, ct))
+                {
+                    if (!notePaths.Add(hit.FilePath)) continue;
+                    var detail = hit.MatchLength == 0 ? hit.Snippet : $"L{hit.LineNumber + 1}   {hit.Snippet}";
+                    result.Add(new(SearchKind.Note, hit.FilePath, hit.RelativePath, detail, hit.LineNumber));
+                }
+            }
+            if (result.Count - before > take)
+            {
+                more = true;
+                var best = result.Skip(before).OrderByDescending(r=>Rank(r,query)).Take(take).ToList();
+                result.RemoveRange(before,result.Count-before);
+                result.AddRange(best);
+            }
+            if (scope != "q")
+            {
+                foreach (var path in _recent)
+                {
+                    if (!notePaths.Add(path) || !path.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+                    var name = System.IO.Path.GetFileName(path);
+                    bool capture = string.Equals(System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path)),
+                        "quick-notes",StringComparison.OrdinalIgnoreCase);
+                    result.Add(new(SearchKind.Note, path, capture ? InboxRow.CaptureTitle(name) : name,
+                        capture ? Loc.Get("Quick.ScopeName") : path));
+                }
             }
         }
         if (Include("a") && (query.Length > 0 || scope == "a"))
         {
-            var matches = new List<(int Score, LaunchItem App)>();
-            foreach (var row in _apps.Value)
+            int take = 20 + additional;
+            var shortlist = new PriorityQueue<(LaunchItem App,string? Alias),(int Rank,int Score,int Count,int Order)>();
+            (int Rank,int Score,int Count,int Order) floor=default;
+            var apps = _apps.Value;
+            for (int i=0;i<apps.Length;i++)
             {
                 ct.ThrowIfCancellationRequested();
+                var row = apps[i];
                 var item = row.Item;
-                if (Pinyin.ScoreTerms(terms, item.Name, row.Initials, item.Path, row.Leaf, item.Arguments) is int score)
-                    matches.Add((score, item));
+                if (Pinyin.ScoreTerms(terms, item.Name, row.Initials, item.Path, row.Leaf, item.Arguments, item) is not int score) continue;
+                var alias = item.FindAlias(query);
+                int rank=alias!=null?3:MatchRank(item.Name,query);
+                var order = (rank,score,item.LaunchCount,-i);
+                if (shortlist.Count<take)
+                {
+                    shortlist.Enqueue((item,alias),order);
+                    if (shortlist.Count==take)shortlist.TryPeek(out _,out floor);
+                }
+                else
+                {
+                    more=true;
+                    if(rank<floor.Rank || rank==floor.Rank && (score<floor.Score ||
+                        score==floor.Score && item.LaunchCount<=floor.Count))continue;
+                    shortlist.EnqueueDequeue((item,alias),order);
+                    shortlist.TryPeek(out _,out floor);
+                }
             }
-            more |= matches.Count > 20 + additional;
-            foreach (var pair in matches.OrderByDescending(x => MatchRank(x.App.Name, query))
-                .ThenByDescending(x => x.Score).ThenByDescending(x => x.App.LaunchCount).Take(20 + additional))
-                result.Add(new(SearchKind.Shortcut, pair.App.Id, pair.App.Name, pair.App.Path) { Pinned = pair.App.DockPinned });
+            int start=result.Count;
+            while (shortlist.TryDequeue(out var pair,out _))
+            {
+                ct.ThrowIfCancellationRequested();
+                result.Add(new(SearchKind.Shortcut, pair.App.Id, pair.App.Name, pair.App.Path)
+                    { Pinned = pair.App.DockPinned, Alias = pair.Alias });
+            }
+            result.Reverse(start,result.Count-start);
         }
         if (scope is "" or ">" or "t")
         {
@@ -223,10 +338,24 @@ internal sealed class QuickSearch
                 if (Pinyin.ScoreItem(query, workspace.Name, null, "") != null)
                     result.Add(new(SearchKind.Workspace, workspace.Id, workspace.Name, Loc.Get("Workspace.Hint")));
         }
+        if (_toolbox?.PersonalSearch==true && scope=="" && query.Length>=2)
+        {
+            foreach(var r in _personal.Value.Where(r=>r.Title.Contains(query,StringComparison.OrdinalIgnoreCase) || r.PersonalTags?.Contains(query,StringComparison.OrdinalIgnoreCase)==true).Take(12+additional))
+            {ct.ThrowIfCancellationRequested();result.Add(r);}
+        }
         if (Include(">"))
         {
+            if (_toolbox != null)
+            {
+                if (scope == ">" || query.Length >= 2)
+                    result.AddRange(ToolCatalog.Search(query,_toolbox));
+                else if(query.Length == 1 && query[0] is >= '\u4e00' and <= '\u9fff')
+                    result.AddRange(ToolCatalog.Search(query,_toolbox).Where(t=>t.Title.Contains(query)).Take(4));
+            }
+            var technical=ToolCatalog.TechnicalTerm(query);
             foreach (var key in Commands)
-                if (Pinyin.ScoreItem(query, Loc.Get(key), null, "") != null)
+                if (technical != null ? Loc.Get(key).Contains(technical,StringComparison.OrdinalIgnoreCase) :
+                    Pinyin.ScoreItem(query, Loc.Get(key), null, "") != null)
                     result.Add(new(SearchKind.Command, key, Loc.Get(key), key switch
                     {
                         "Layout.GoFocus" => Loc.Get("Layout.FocusTip"),
@@ -240,7 +369,7 @@ internal sealed class QuickSearch
         if (query.Length > 0)
         {
             // Stable sorting preserves the existing source-specific order among equal matches.
-            if (scope.Length == 0 || scope is "w" or ">" or "n")
+            if (scope.Length == 0 || scope is "w" or ">" or "n" or "q")
                 result = result.OrderByDescending(row => Rank(row, query)).ToList();
             if (Include("t")) result.Add(new(SearchKind.CreateTask, query, Loc.Get("Palette.NewTodo"), query));
             if (Include("n")) result.Add(new(SearchKind.CreateNote, query, Loc.Get("Palette.NewNote"), query));

@@ -49,7 +49,13 @@ public static partial class TodoQuery
     [GeneratedRegex(@"!\[[^\]]*\]\(([^)\s]+)\)")]
     private static partial Regex HasImageRef();
 
-    public static bool MatchesNode(TodoItem item, TodoQueryOptions options, DateTime now)
+    internal static string[] SplitTerms(string? query) => string.IsNullOrWhiteSpace(query)
+        ? [] : query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    public static bool MatchesNode(TodoItem item, TodoQueryOptions options, DateTime now) =>
+        MatchNode(item, options, now, SplitTerms(options.Search));
+
+    internal static bool MatchNode(TodoItem item, TodoQueryOptions options, DateTime now, string[] terms)
     {
         if (options.Status == TodoStatusFilter.Active && item.IsDone) return false;
         if (options.Status == TodoStatusFilter.Done && !item.IsDone) return false;
@@ -57,13 +63,14 @@ public static partial class TodoQuery
         switch (options.Quick)
         {
             case TodoQuickFilter.Tomorrow:
-                if (item.DueAt is not DateTime tm || tm.Date <= now.Date || tm.Date != SafeAddDaysDate(now.Date, 1)) return false;
+                var tomorrow = SafeAddDaysDate(now.Date, 1);
+                if (tomorrow <= now.Date || !TaskSchedule.From(item).Includes(tomorrow)) return false;
                 break;
             case TodoQuickFilter.Unscheduled:
-                if (item.DueAt.HasValue) return false;
+                if (item.DueAt.HasValue || item.PlanAt.HasValue) return false;
                 break;
             case TodoQuickFilter.Today:
-                if (item.DueAt is not DateTime td || td.Date != now.Date) return false;
+                if (!TaskSchedule.From(item).Includes(now.Date)) return false;
                 break;
             case TodoQuickFilter.Overdue:
                 if (item.IsDone || item.DueAt is not DateTime od || od >= now) return false;
@@ -71,13 +78,13 @@ public static partial class TodoQuery
             case TodoQuickFilter.Upcoming:
             {
                 var maxDate = SafeAddDaysDate(now.Date, 7);
-                if (item.DueAt is not DateTime ud || ud.Date <= now.Date || ud.Date > maxDate) return false;
+                if ((item.DueAt is not DateTime ud || ud.Date <= now.Date || ud.Date > maxDate) &&
+                    (item.PlanAt is not DateTime p || p.Date > maxDate || (TaskSchedule.From(item).CarryDay ?? p.Date) <= now.Date)) return false;
                 break;
             }
         }
 
-        return string.IsNullOrWhiteSpace(options.Search) ||
-               MatchesTerms(item, options.Search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return terms.Length==0 || MatchesTerms(item,terms);
     }
 
     internal static bool MatchesTerms(TodoItem item, string[] tokens)
@@ -133,12 +140,15 @@ public static partial class TodoQuery
             : Pinyin.ScoreSubsequence(token, wordInitials).HasValue;
     }
 
-    public static bool TreeMatches(TodoItem item, TodoQueryOptions options, DateTime now)
+    public static bool TreeMatches(TodoItem item, TodoQueryOptions options, DateTime now) =>
+        MatchTree(item,options,now,SplitTerms(options.Search));
+
+    static bool MatchTree(TodoItem item, TodoQueryOptions options, DateTime now, string[] terms)
     {
-        if (MatchesNode(item, options, now)) return true;
+        if (MatchNode(item, options, now, terms)) return true;
         foreach (var c in item.Children)
         {
-            if (TreeMatches(c, options, now)) return true;
+            if (MatchTree(c, options, now, terms)) return true;
         }
         return false;
     }
@@ -148,17 +158,25 @@ public static partial class TodoQuery
 
     public static List<T> Apply<T>(IEnumerable<T> roots, Func<T, TodoItem> itemOf, TodoQueryOptions options, DateTime now)
     {
+        var terms = SplitTerms(options.Search);
+        if (options.Sort == TodoSortMode.Manual)
+        {
+            var rows = new List<T>();
+            foreach (var row in roots)
+                if (MatchTree(itemOf(row), options, now, terms)) rows.Add(row);
+            return rows;
+        }
         var matched = new List<(T Row, TodoItem Item, int Index)>();
         int idx = 0;
         foreach (var row in roots)
         {
             var item = itemOf(row);
-            if (TreeMatches(item, options, now))
+            if (MatchTree(item, options, now, terms))
                 matched.Add((row, item, idx));
             idx++;
         }
 
-        if (options.Sort != TodoSortMode.Manual && matched.Count > 1)
+        if (matched.Count > 1)
         {
             matched.Sort((a, b) => CompareItems(a.Item, a.Index, b.Item, b.Index, options.Sort));
         }
@@ -202,7 +220,7 @@ public static partial class TodoQuery
         string? search,
         DateTime now)
     {
-        var optAll = new TodoQueryOptions(TodoStatusFilter.All, quick, search);
+        var terms = SplitTerms(search);
         var optActive = new TodoQueryOptions(TodoStatusFilter.Active, quick, search);
         var optDone = new TodoQueryOptions(TodoStatusFilter.Done, quick, search);
 
@@ -212,9 +230,11 @@ public static partial class TodoQuery
             var item = itemOf(row);
             rootTotal++;
             if (item.IsDone) rootDone++;
-            if (TreeMatches(item, optAll, now)) all++;
-            if (TreeMatches(item, optActive, now)) active++;
-            if (TreeMatches(item, optDone, now)) done++;
+            bool pending = MatchTree(item, optActive, now, terms);
+            bool complete = MatchTree(item, optDone, now, terms);
+            if (pending || complete) all++;
+            if (pending) active++;
+            if (complete) done++;
         }
         return new TodoStatusCounts(all, active, done, rootTotal, rootDone);
     }
@@ -368,6 +388,8 @@ public static partial class TodoQuery
             Text = completed.Text,
             Details = completed.Details,
             SourceNote = completed.SourceNote,
+            AdditionalSources = completed.AdditionalSources?.ToList(),
+            ProjectId = completed.ProjectId,
             IsDone = false,
             Priority = completed.Priority,
             DueAt = ComputeNextDue(completed.DueAt, completed.Recurrence, today, completed.MonthlyAnchorDay),
@@ -376,6 +398,7 @@ public static partial class TodoQuery
             Recurrence = completed.Recurrence,
             RecurrenceSpawned = false,
             MonthlyAnchorDay = completed.MonthlyAnchorDay,
+            EstimatedMinutes = completed.EstimatedMinutes,
             CreatedAt = DateTime.Now,
             CompletedAt = null,
             Children = completed.Children.Select(CloneSubtaskReset).ToList(),
@@ -388,8 +411,11 @@ public static partial class TodoQuery
         Text = src.Text,
         Details = src.Details,
         SourceNote = src.SourceNote,
+        AdditionalSources = src.AdditionalSources?.ToList(),
+        ProjectId = src.ProjectId,
         IsDone = false,
         Priority = src.Priority,
+        EstimatedMinutes = src.EstimatedMinutes,
         DueAt = null,
         Remind = false,
         RemindAdvanceMinutes = 0,

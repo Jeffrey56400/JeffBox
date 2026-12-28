@@ -39,7 +39,7 @@ public partial class MainWindow
     };
 
     readonly ObservableCollection<TodoViewModel> _all = new();   // 仅根任务
-    readonly ObservableCollection<TodoViewModel> _view = new();
+    readonly VisibleRows<TodoViewModel> _view = new();
 
     // 完整创建卡：草稿附件目录 + 子任务草稿
     Guid _newDraftId = Guid.NewGuid();
@@ -1959,6 +1959,7 @@ public partial class MainWindow
         var miWeekly = new MenuItem { Header = Loc.Get("Todo.ReviewWeekly") };
         miWeekly.Click += async (_, _) => await OpenReviewInNotesAsync(weekly: true);
         menu.Items.Add(miWeekly);
+        menu.Items.Add(RuleCommand(Loc.Get("Tpl.Title"), () => ShowTemplates()));
 
         menu.Items.Add(new Separator());
 
@@ -2018,16 +2019,6 @@ public partial class MainWindow
     {
         if (sender is FrameworkElement { DataContext: TodoViewModel vm })
             DeleteWithUndo([vm]);
-    }
-
-    void ClearDoneBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var doneRoots = _all.Where(v => v.IsDone && v.Flatten().All(t => t.IsDone)).ToList();
-        var skipped = _all.Count(v => v.IsDone) - doneRoots.Count;
-        if (skipped > 0)
-            ShowTrayInfo(Loc.Get("ClearDone"), Loc.F("Todo.MixedSkipped", skipped));
-        if (doneRoots.Count == 0) return;
-        DeleteWithUndo(doneRoots);
     }
 
     internal void DeleteWithUndo(IReadOnlyList<TodoViewModel> targets)
@@ -2310,8 +2301,20 @@ public partial class MainWindow
         if (_view.Count == desired.Count && _view.SequenceEqual(desired))
             return;
 
-        var animate = Motion.CaptureRows(ListItems);
         var selected = ListItems.SelectedItem as TodoViewModel;
+        if (_view.NeedsBatch(desired))
+        {
+            if (_view.TryExpand(desired))return;
+            bool focus=ListItems.IsKeyboardFocusWithin;
+            _view.Replace(desired);
+            if (selected!=null && desired.Contains(selected))
+            {
+                ListItems.SelectedItem=selected;
+                if (focus) ListItems.ScrollIntoView(selected);
+            }
+            return;
+        }
+        var animate = Motion.CaptureRows(ListItems);
         var keepSet = desired.ToHashSet();
 
         for (int i = _view.Count - 1; i >= 0; i--)
@@ -2357,13 +2360,13 @@ public partial class MainWindow
         FilterActive.Content = $"{Loc.Get("FilterActive")} {counts.Active}";
         FilterDone.Content = $"{Loc.Get("FilterDone")} {counts.Done}";
 
-        DoneText.Text = Loc.F("DoneFmt", counts.RootDone, counts.RootTotal);
+        DoneText.Text = Loc.F(ActiveScope != null ? "P.AllRoots" : "DoneFmt", counts.RootDone, counts.RootTotal);
         AllProgressHint.ToolTip = Loc.F("Timeline.Roots", counts.RootDone, counts.RootTotal);
         DoneBar.Value = counts.RootTotal == 0 ? 0 : counts.RootDone * 100.0 / counts.RootTotal;
-        ClearDoneBtn.Visibility = counts.RootDone > 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyState.Visibility = !_calMode && !_timelineMode && _view.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncScopeActions(counts.RootDone);
         UpdateToggleAllBtn();
         NotifyShellPendingCount(counts.RootTotal - counts.RootDone);
+        if (_launchView?.IsVisible==true) _launchView.RefreshProject();
         RefreshFocus();
         if (ListToolbar?.ActualWidth > 0)
             UpdateTodoToolbarResponsiveLayout();

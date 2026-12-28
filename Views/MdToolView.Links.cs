@@ -7,6 +7,18 @@ namespace TodoApp.Views;
 
 public partial class MdToolView
 {
+    internal string? SavedRevision => _dirty ? null : _baseDigest;
+    internal int ProjectLine()
+    {
+        if (_previewMode || _readOnly) return Math.Max(0,GetPreviewTopSourceLine());
+        if (!Editor.IsLoaded) return LogicalLineAt(Editor.Text,Editor.CaretIndex);
+        var top=GetEditorAnchorLine();
+        var caret=LogicalLineAt(Editor.Text,Editor.CaretIndex);
+        int last=Editor.GetLastVisibleLineIndex();
+        return caret>=top && last>=0 && Editor.CaretIndex<=Editor.GetCharacterIndexFromLineIndex(last)+Editor.GetLineLength(last)
+            ? caret : top;
+    }
+
     async void ToTaskBtn_Click(object sender, RoutedEventArgs e)
     {
         CloseMoreCommandsPopup();
@@ -51,7 +63,7 @@ public partial class MdToolView
         finally { _fileActionBusy = false; }
     }
 
-    internal async Task<bool> OpenAtAsync(string path, int line, NoteLink? source = null)
+    internal async Task<bool> OpenAtAsync(string path, int line, NoteLink? source = null, string? savedRevision = null)
     {
         if (_fileActionBusy || _recoveringDraft || string.IsNullOrWhiteSpace(path)) return false;
         _fileActionBusy = true;
@@ -62,7 +74,14 @@ public partial class MdToolView
                 if (!MdDraftStore.IsAcceptableDraftFilePath(path)) return false;
                 if (!await ConfirmDiscardAsync() || !LoadFile(path)) return false;
             }
-            var target = source?.Locate(CurrentText) ?? line;
+            else if (!_dirty && _baseDigest != null && NoteLink.FolderOf(path) != null)
+            {
+                var revision = _baseDigest;
+                var current = await Task.Run(() => MdFileIo.DiskDigest(path));
+                if (_file != path || _dirty || _baseDigest != revision) return false;
+                if (current != revision && (!MdDraftStore.IsAcceptableDraftFilePath(path) || !LoadFile(path))) return false;
+            }
+            var target = savedRevision!=null && SavedRevision==savedRevision ? line : source?.Locate(CurrentText) ?? line;
             JumpToLineAfterLoad(Math.Max(0, target));
             return true;
         }

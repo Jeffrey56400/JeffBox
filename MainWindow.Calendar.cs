@@ -86,6 +86,8 @@ public partial class MainWindow
         if (_calMode)
         {
             if (_calSelected == null) _calSelected = DateTime.SpecifyKind(DateTime.Today, DateTimeKind.Unspecified);
+            SyncScopeActions(0);
+            RefreshFocus();
             BuildCalendar();
         }
         else
@@ -140,14 +142,38 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>某天的到期任务（单天兜底扫描，仅当所选日期不在当前月表时用）</summary>
+    void CalMode_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = CalModeBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        void Option(string key, bool active, bool dueOnly, bool clean)
+        {
+            var item = RuleCommand(Loc.Get(key), () => SetCalendarOptions(dueOnly, clean));
+            item.IsChecked = active;
+            menu.Items.Add(item);
+        }
+        bool due = _settings.CalendarDueOnly, light = _settings.CalendarClean;
+        Option("Time.All", !due, false, light);
+        Option("Time.DueOnly", due, true, light);
+        menu.Items.Add(new Separator());
+        Option("Time.Clean", light, due, !light);
+        menu.IsOpen = true;
+    }
+
+    internal void SetCalendarOptions(bool dueOnly, bool clean)
+    {
+        var previous = (_settings.CalendarDueOnly, _settings.CalendarClean);
+        (_settings.CalendarDueOnly, _settings.CalendarClean) = (dueOnly, clean);
+        if (!_settings.TrySave().Success) (_settings.CalendarDueOnly, _settings.CalendarClean) = previous;
+        BuildCalendar();
+    }
+
     List<TodoViewModel> TasksOn(DateTime day)
     {
         if (_calMonthTasks.TryGetValue(day.Date, out var cached))
             return cached;
         return _all.SelectMany(v => v.Flatten())
-            .Where(v => v.DueAt is DateTime d && d.Date == day.Date)
-            .OrderBy(v => v.DueAt)
+            .Where(v => TaskSchedule.From(v.Item).Includes(day, _settings.CalendarDueOnly))
+            .OrderBy(v => TaskSchedule.From(v.Item).SortKey(day, _settings.CalendarDueOnly))
             .ToList();
     }
 
@@ -184,7 +210,7 @@ public partial class MainWindow
         }
         else
         {
-            CalDetailCard.MaxHeight = 170.0;
+            CalDetailCard.MaxHeight = h < 540 ? 140.0 : 170.0;
             CalDetailCard.Margin = new Thickness(0, 10, 0, 0);
             CalDetailCard.Padding = new Thickness(12, 10, 12, 10);
         }
@@ -226,20 +252,24 @@ public partial class MainWindow
         // 单遍扫描当月全部任务（O(N) 代替原 30*O(N)）
         _calMonthTasks.Clear();
         var first = _calMonth;
+        bool onlyDue = _settings.CalendarDueOnly;
+        CalModeBtn.Content = Loc.Get(onlyDue ? "Time.DueOnly" : "Time.All") + "  ▾";
+        void Include(DateTime date, TodoViewModel task)
+        {
+            if (date.Year != first.Year || date.Month != first.Month) return;
+            if (!_calMonthTasks.TryGetValue(date.Date, out var list)) _calMonthTasks[date.Date] = list = [];
+            list.Add(task);
+        }
         foreach (var vm in _all.SelectMany(v => v.Flatten()))
         {
-            if (vm.DueAt is not DateTime d) continue;
-            if (d.Year != first.Year || d.Month != first.Month) continue;
-            var key = d.Date;
-            if (!_calMonthTasks.TryGetValue(key, out var list))
-            {
-                list = new List<TodoViewModel>();
-                _calMonthTasks[key] = list;
-            }
-            list.Add(vm);
+            var timing = TaskSchedule.From(vm.Item);
+            if (!onlyDue && timing.Plan is DateTime start) Include(start, vm);
+            if (!onlyDue && timing.CarryDay is DateTime next) Include(next, vm);
+            if (timing.Due is DateTime due && (onlyDue || !timing.On(due))) Include(due, vm);
         }
-        foreach (var list in _calMonthTasks.Values)
-            list.Sort((a, b) => Nullable.Compare(a.DueAt, b.DueAt));
+        foreach (var (date, list) in _calMonthTasks)
+            list.Sort((a, b) => Nullable.Compare(TaskSchedule.From(a.Item).SortKey(date, onlyDue),
+                TaskSchedule.From(b.Item).SortKey(date, onlyDue)));
 
         CalDays.Children.Clear();
         _calCells.Clear();
@@ -263,6 +293,7 @@ public partial class MainWindow
     {
         if (_calSelected is DateTime prev && _calCells.TryGetValue(prev.Date, out var oldCell))
         {
+            KeyboardNavigation.SetIsTabStop(oldCell, false);
             bool hadTasks = _calMonthTasks.TryGetValue(prev.Date, out var pt) && pt.Count > 0;
             if (hadTasks)
             {
@@ -272,12 +303,13 @@ public partial class MainWindow
             else
             {
                 oldCell.SetResourceReference(Border.BorderBrushProperty, "Line");
-                oldCell.BorderThickness = new Thickness(0.75);
+                oldCell.BorderThickness = new Thickness(_settings.CalendarClean ? 0 : 0.75);
             }
         }
         _calSelected = DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified);
         if (_calCells.TryGetValue(_calSelected.Value, out var newCell))
         {
+            KeyboardNavigation.SetIsTabStop(newCell, true);
             newCell.SetResourceReference(Border.BorderBrushProperty, "Accent");
             newCell.BorderThickness = new Thickness(1.5);
         }
@@ -289,19 +321,43 @@ public partial class MainWindow
         bool isToday = date == today;
         bool selected = _calSelected == date;
         bool hasTasks = tasks.Count > 0;
-        bool overdue = date < today && tasks.Any(t => !t.IsDone);
+        bool overdue = date < today && tasks.Any(t => !t.IsDone && t.DueAt?.Date == date);
         bool compact = _calCompactMode;
 
         var cell = new Border
         {
             CornerRadius = new CornerRadius(compact ? 6 : 7),
-            Padding = compact ? new Thickness(4, 1, 4, 1) : new Thickness(5, 3, 5, 4),
+            Padding = compact ? new Thickness(4, 1, 4, 1) : new Thickness(5, 1, 5, 1),
             Margin = new Thickness(compact ? 1.0 : 1.5),
             ClipToBounds = true,
             SnapsToDevicePixels = true,
-            BorderThickness = new Thickness(selected ? 1.5 : hasTasks ? 1 : 0.75),
+            BorderThickness = new Thickness(selected ? 1.5 : hasTasks ? 1 : _settings.CalendarClean ? 0 : 0.75),
+            Focusable = true,
+
             Cursor = System.Windows.Input.Cursors.Hand,
             Tag = date,
+        };
+        KeyboardNavigation.SetIsTabStop(cell, selected);
+        string label = date.ToString("d") + " · " + tasks.Count;
+        var info = string.Join(Environment.NewLine, tasks.Take(5).Select(t =>
+            TaskSchedule.From(t.Item).Caption(date, _settings.CalendarDueOnly) + "  " + t.Text));
+        if (hasTasks) cell.ToolTip = info;
+        System.Windows.Automation.AutomationProperties.SetName(cell, label + " " + info);
+        cell.KeyDown += (_, e) =>
+        {
+            int move = e.Key switch { Key.Left => -1, Key.Right => 1, Key.Up => -7, Key.Down => 7, _ => 0 };
+            if (move == 0 && e.Key != Key.Enter && e.Key != Key.Space) return;
+            e.Handled = true;
+            if ((date - DateTime.MinValue).Days + move < 0 || (DateTime.MaxValue - date).Days < move) return;
+            var target = date.AddDays(move);
+            if (!_calCells.ContainsKey(target))
+            {
+                _calMonth = new DateTime(target.Year, target.Month, 1);
+                _calSelected = target;
+                BuildCalendar();
+            }
+            else SelectCalendarDay(target);
+            if (_calCells.TryGetValue(target, out var next)) next.Focus();
         };
         var taskBgKey = Theme.HasBrush("CalTaskBg") ? "CalTaskBg" : "SegCheckedBg";
         var emptyBgKey = Theme.HasBrush("CalEmptyBg") ? "CalEmptyBg" : (Theme.Current == Theme.Dark ? "Card" : "Pill");
@@ -321,12 +377,23 @@ public partial class MainWindow
             FontSize = compact ? 11 : 12,
             FontWeight = isToday || hasTasks ? FontWeights.SemiBold : FontWeights.Normal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            Margin = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 2, 2),
+            Margin = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 2, 1),
         };
         num.SetResourceReference(TextBlock.ForegroundProperty,
             isToday ? "Accent" : overdue ? "Danger" : hasTasks ? "TextMain" : "TextSub");
         Grid.SetRow(num, 0);
         grid.Children.Add(num);
+        TextBlock? more = null;
+        if (tasks.Count > (compact ? 3 : 0))
+        {
+            more = new TextBlock
+            {
+                Text = compact ? "+" + (tasks.Count - 3) : "",
+                FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 20, 0)
+            };
+            more.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
+            grid.Children.Add(more);
+        }
 
         if (compact)
         {
@@ -342,14 +409,17 @@ public partial class MainWindow
                 for (int i = 0; i < maxDots; i++)
                 {
                     var t = tasks[i];
-                    var dot = new System.Windows.Shapes.Ellipse
+                    bool block = !_settings.CalendarDueOnly && TaskSchedule.From(t.Item).On(date);
+                    System.Windows.Shapes.Shape dot = block ? new System.Windows.Shapes.Rectangle
+                    { Width = 10, Height = 4.5, RadiusX = 2, RadiusY = 2, Margin = new Thickness(0, 0, 2.5, 0) } :
+                    new System.Windows.Shapes.Ellipse
                     {
                         Width = 4.5,
                         Height = 4.5,
                         Margin = new Thickness(0, 0, 2.5, 0),
                         VerticalAlignment = VerticalAlignment.Center,
                     };
-                    string dotKey = t.IsDone ? "TextSub" : (date < today ? "Danger" : "Accent");
+                    string dotKey = t.IsDone ? "TextSub" : (date < today && t.DueAt?.Date == date ? "Danger" : "Accent");
                     dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
                     dots.Children.Add(dot);
                 }
@@ -363,31 +433,40 @@ public partial class MainWindow
             int shown = 0;
             foreach (var t in tasks)
             {
-                if (shown >= 2)
-                {
-                    var moreTb = new TextBlock
-                    {
-                        Text = "+" + (tasks.Count - 2).ToString(CultureInfo.InvariantCulture),
-                        FontSize = 10,
-                        Margin = new Thickness(2, 1, 0, 0),
-                    };
-                    moreTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSub");
-                    list.Children.Add(moreTb);
-                    break;
-                }
+                if (shown >= 2) break;
+                var timing = TaskSchedule.From(t.Item);
+                bool block = !_settings.CalendarDueOnly && timing.On(date);
+                bool due = t.DueAt?.Date == date;
+                var clock = timing.SortKey(date, _settings.CalendarDueOnly);
+                var mark = (block ? "▬" : "") + (due ? "⚑" : "");
                 var itemTb = new TextBlock
                 {
-                    Text = (t.IsDone ? "✓ " : "• ") + t.Text,
-                    FontSize = 10,
+                    Height = 14, FontSize = 10.5,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Margin = new Thickness(2, 0, 0, 0),
                 };
                 itemTb.SetResourceReference(TextBlock.ForegroundProperty, t.IsDone ? "TextSub" : "TextBody");
+                var badge = new System.Windows.Documents.Run(t.IsDone ? "✓ " : mark + " ");
+                badge.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty,
+                    t.IsDone ? "TextSub" : due && date < today ? "Danger" : "Accent");
+                itemTb.Inlines.Add(badge);
+                itemTb.Inlines.Add(new System.Windows.Documents.Run(clock?.ToString("HH:mm") + " " + t.Text));
                 list.Children.Add(itemTb);
                 shown++;
             }
             Grid.SetRow(list, 1);
             grid.Children.Add(list);
+            if (more != null)
+            {
+                grid.SizeChanged += (_, e) =>
+                {
+                    int fit = Math.Min(shown, Math.Max(0,(int)((grid.RowDefinitions[1].ActualHeight + 0.2) / 14)));
+                    for (int i=0; i<shown; i++)
+                        list.Children[i].Visibility = i < fit ? Visibility.Visible : Visibility.Collapsed;
+                    int left = tasks.Count - fit;
+                    more.Text = left == 0 ? "" : e.NewSize.Width < 90 ? "+" + left : Loc.F("Time.Extra", left);
+                };
+            }
         }
         cell.Child = grid;
 
@@ -521,7 +600,7 @@ public partial class MainWindow
         {
             var emptyTb = new TextBlock
             {
-                Text = Loc.Get("CalNoDue"),
+                Text = Loc.Get(_settings.CalendarDueOnly ? "Time.DueNone" : "CalNoDue"),
                 FontSize = 12,
                 Margin = new Thickness(2, 2, 0, 4),
             };
@@ -560,8 +639,9 @@ public partial class MainWindow
             titleTb.SetResourceReference(TextBlock.ForegroundProperty, vm.IsDone ? "TextSub" : "TextBody");
             var metaTb = new TextBlock
             {
-                Text = (vm.DueAt is DateTime du ? du.ToString("HH:mm", CultureInfo.InvariantCulture) + " · " : "")
-                       + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
+                Text = TaskSchedule.From(vm.Item).Caption(day, _settings.CalendarDueOnly)
+                       + " · " + Loc.F("MetaPriorityFmt", Loc.PriorityName(vm.Priority)),
+                TextWrapping = TextWrapping.Wrap,
                 FontSize = 10.5,
                 Margin = new Thickness(0, 2, 0, 0),
             };

@@ -103,10 +103,13 @@ public static class Pinyin
         int score = 0;
         int prevMatch = -2;
         int firstMatch = -1;
+        static char Lower(char c) => c is >= 'A' and <= 'Z' ? (char)(c+32) :
+            c<=127 ? c : char.ToLowerInvariant(c);
+        char expected = Lower(query[0]);
 
-        for (int ti = 0; ti < target.Length && qi < query.Length; ti++)
+        for (int ti = 0; ti < target.Length; ti++)
         {
-            if (char.ToLowerInvariant(target[ti]) != char.ToLowerInvariant(query[qi]))
+            if (Lower(target[ti]) != expected)
                 continue;
 
             if (firstMatch < 0) firstMatch = ti;
@@ -119,7 +122,8 @@ public static class Pinyin
                 score += 20; // 词首 / 驼峰边界加分
 
             prevMatch = ti;
-            qi++;
+            if (++qi==query.Length) break;
+            expected=Lower(query[qi]);
         }
 
         if (qi < query.Length) return null;
@@ -132,7 +136,7 @@ public static class Pinyin
         if (subIdx == 0) score += 350;
         else if (subIdx > 0) score += 200;
 
-        if (target.Equals(query, StringComparison.OrdinalIgnoreCase))
+        if (subIdx==0 && target.Length==query.Length)
             score += 600;
 
         return score;
@@ -158,7 +162,7 @@ public static class Pinyin
         return ScoreTerms(terms, name, nameInitials ?? GetInitials(name), path, ExtractPathLeaf(path), arguments);
     }
 
-    internal static int? ScoreTerms(string[] terms, string name, string initials, string path, string pathLeaf, string? arguments)
+    internal static int? ScoreTerms(string[] terms, string name, string initials, string path, string pathLeaf, string? arguments, LaunchItem? item = null)
     {
         int total = 0;
 
@@ -167,6 +171,12 @@ public static class Pinyin
             int? best = null;
 
             var sName = ScoreSubsequence(term, name);
+            if (item is { Aliases.Length: > 0 })
+            {
+                if (item.FindAlias(term) != null) best = 1100;
+                else if (item.Aliases.Contains(term,StringComparison.OrdinalIgnoreCase)) best = 510;
+                else if (ScoreSubsequence(term,item.AliasInitials) is int alias) best = 370 + alias * 2;
+            }
             if (sName.HasValue)
                 best = MaxScore(best, 500 + sName.Value * 2);
 
@@ -178,14 +188,15 @@ public static class Pinyin
             if (sLeaf.HasValue)
                 best = MaxScore(best, 180 + sLeaf.Value);
 
-            if (!string.IsNullOrEmpty(path))
+            // Neither a path nor arguments can outscore a match worth 120 or more.
+            if (!(best>=120) && !string.IsNullOrEmpty(path))
             {
                 var idx = path.IndexOf(term, StringComparison.OrdinalIgnoreCase);
                 if (idx >= 0)
                     best = MaxScore(best, 120 - Math.Min(idx, 60));
             }
 
-            if (!string.IsNullOrEmpty(arguments))
+            if (!(best>=80) && !string.IsNullOrEmpty(arguments))
             {
                 var idx = arguments.IndexOf(term, StringComparison.OrdinalIgnoreCase);
                 if (idx >= 0)

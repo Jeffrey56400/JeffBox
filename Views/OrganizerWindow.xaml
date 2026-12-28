@@ -1,0 +1,78 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.OrganizerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="clr-namespace:TodoApp.Services" xmlns:views="clr-namespace:TodoApp.Views"
+    Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+    Title="{Binding [P.OrganizeTitle], Source={x:Static svc:Loc.Instance}}"
+    Width="840" Height="602" MinWidth="512" MinHeight="460">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <Button x:Name="Scan" DockPanel.Dock="Right" Click="Scan_Click" Style="{StaticResource ChipBtn}" Margin="9,0,0,0"/>
+            <ComboBox x:Name="Scope" DockPanel.Dock="Left" Style="{StaticResource FlatCombo}" Width="133" SelectionChanged="Filter_Changed"
+                      AutomationProperties.Name="{Binding [P.AllCats], Source={x:Static svc:Loc.Instance}}" Margin="0,0,8,0"/>
+            <TextBox x:Name="Terms" Style="{StaticResource ToolInput}" TextChanged="Filter_Changed" Padding="9,6"
+                     ToolTip="{Binding [P.OrganizeQuery], Source={x:Static svc:Loc.Instance}}"
+                     AutomationProperties.Name="{Binding [P.OrganizeQuery], Source={x:Static svc:Loc.Instance}}"/>
+        </DockPanel>
+        <WrapPanel Grid.Row="1" Margin="0,8,0,4" TextElement.Foreground="{DynamicResource TextBody}">
+            <Button Content="{Binding [P.AllVisible], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource GhostBtn}" Click="SelectAll_Click"/>
+            <Button Content="{Binding [P.ClearPicked], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource GhostBtn}" Click="Clear_Click" Margin="0,0,8,0"/>
+            <CheckBox Style="{StaticResource ProjectCheck}" x:Name="Duplicates" Click="Filter_Changed" Content="{Binding [P.DuplicateOnly], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center" Margin="0,4,12,4" Foreground="{DynamicResource TextBody}"/>
+            <CheckBox Style="{StaticResource ProjectCheck}" x:Name="Issues" Click="Filter_Changed" Content="{Binding [P.ReadyOnly], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center" Margin="0,4,12,4" Foreground="{DynamicResource TextBody}"/>
+            <CheckBox Style="{StaticResource ProjectCheck}" x:Name="Usage" Click="Sort_Click" Content="{Binding [P.OrgOrder], Source={x:Static svc:Loc.Instance}}" VerticalAlignment="Center" Margin="0,4,0,4" Foreground="{DynamicResource TextBody}"/>
+        </WrapPanel>
+        <DockPanel Grid.Row="2" Margin="4,0,4,7">
+            <TextBlock x:Name="Total" DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource TextSub}"/>
+            <TextBlock x:Name="Picked" Foreground="{DynamicResource Accent}" FontSize="12" FontWeight="SemiBold"/>
+        </DockPanel>
+        <ListBox x:Name="Rows" Grid.Row="3" Style="{StaticResource ToolList}" AutomationProperties.Name="{Binding [P.OrganizeTitle], Source={x:Static svc:Loc.Instance}}">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <Grid Margin="0,3">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <CheckBox Style="{StaticResource ProjectCheck}" VerticalAlignment="Center" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  Margin="3,0,11,0" Click="Pick_Click" AutomationProperties.Name="{Binding Item.Name}"/>
+                        <StackPanel Grid.Column="1" MouseLeftButtonUp="Label_Click" Cursor="Hand">
+                            <TextBlock Text="{Binding Label}" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextMain}" ToolTip="{Binding Label}"/>
+                            <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource TextSub}" FontSize="11.5" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Margin="8,0,0,0" FontSize="12" MaxWidth="135" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding State}" Foreground="{DynamicResource Accent}"/>
+                    </Grid>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <StackPanel Grid.Row="4" Margin="0,9,0,7">
+            <WrapPanel x:Name="Actions">
+                <WrapPanel Margin="0,0,6,6">
+                    <ComboBox x:Name="Target" Width="124" Style="{StaticResource FlatCombo}" Margin="0,0,5,0" AutomationProperties.Name="{Binding [P.MoveTo], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button Click="Move_Click" Style="{StaticResource ChipBtn}" Content="{Binding [P.Move], Source={x:Static svc:Loc.Instance}}"/>
+                </WrapPanel>
+                <Button Click="Pin_Click" CommandParameter="pin" Style="{StaticResource ChipBtn}" Content="{Binding [Dock.Pin], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,6"/>
+                <Button Click="Pin_Click" CommandParameter="unpin" Style="{StaticResource ChipBtn}" Content="{Binding [Dock.Unpin], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,6"/>
+                <Button x:Name="Edit" Click="Edit_Click" Style="{StaticResource ChipBtn}" Content="{Binding [Edit], Source={x:Static svc:Loc.Instance}}"
+                        ToolTip="{Binding [P.SortHelp], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,6"/>
+                <Button x:Name="Remove" Click="Remove_Click" Style="{StaticResource GhostBtn}" Content="{Binding [P.OrgRemove], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,6"/>
+                <WrapPanel x:Name="WorkspaceActions" Margin="0,0,0,6">
+                    <ComboBox x:Name="Workspace" Width="130" DisplayMemberPath="Name" Style="{StaticResource FlatCombo}" Margin="0,0,5,0"
+                              AutomationProperties.Name="{Binding [Workspace.Title], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button Click="Detach_Click" Style="{StaticResource ChipBtn}" Content="{Binding [P.RemoveStep], Source={x:Static svc:Loc.Instance}}"/>
+                </WrapPanel>
+            </WrapPanel>
+            <WrapPanel x:Name="Confirmation" Visibility="Collapsed">
+                <TextBlock x:Name="Prompt" TextWrapping="Wrap" Margin="0,0,5,4" Foreground="{DynamicResource TextBody}"/>
+                <Button Click="CancelRemove_Click" Content="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource GhostBtn}" Margin="0,0,8,4"/>
+                <Button Click="ConfirmRemove_Click" Content="{Binding [P.Review], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource DangerBtn}" Margin="0,0,0,4"/>
+            </WrapPanel>
+            <TextBlock x:Name="Status" Foreground="{DynamicResource TextSub}" TextWrapping="Wrap" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+        <DockPanel Grid.Row="5">
+            <Button x:Name="Apply" DockPanel.Dock="Right" Click="Apply_Click" Style="{StaticResource AddBtn}" Padding="16,7" Content="{Binding [Style.Apply], Source={x:Static svc:Loc.Instance}}"/>
+            <Button IsCancel="True" DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Margin="0,0,10,0" Content="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}"/>
+            <Button x:Name="Undo" HorizontalAlignment="Left" Click="Undo_Click" Style="{StaticResource ChipBtn}" Content="{Binding [Todo.Undo], Source={x:Static svc:Loc.Instance}}"/>
+        </DockPanel>
+    </Grid>
+</views:ToolWindowBase>

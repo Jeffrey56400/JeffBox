@@ -13,14 +13,18 @@ public partial class ActivityWindow : ToolWindowBase
 {
     readonly IEnumerable<TodoViewModel> _roots;
     readonly Dictionary<DateTime, List<TodoViewModel>> _days = new();
+    readonly Dictionary<int,Dictionary<DateTime,int>> _years=new();
     bool _refreshPending;
     internal event Action<Guid>? OpenTask;
+    internal event Action? Review;
+    void Review_Click(object sender, RoutedEventArgs e) => Review?.Invoke();
 
     internal ActivityWindow(IEnumerable<TodoViewModel> roots)
     {
         _roots = roots;
         InitializeComponent();
         Map.Picked += SelectDate;
+        BarPairs.Picked += SelectDate;
         Loaded += (_, _) =>
         {
             Theme.Changed += ThemeChanged;
@@ -32,7 +36,11 @@ public partial class ActivityWindow : ToolWindowBase
         Index();
     }
 
-    void ThemeChanged(string _) => Map.InvalidateVisual();
+    void ThemeChanged(string _)
+    {
+        Map.InvalidateVisual();
+        BarPairs.InvalidateVisual();
+    }
 
     internal void ScheduleRefresh()
     {
@@ -50,12 +58,15 @@ public partial class ActivityWindow : ToolWindowBase
     void Index()
     {
         _days.Clear();
+        _years.Clear();
         foreach (var root in _roots)
         foreach (var task in root.Flatten())
         {
             if (!task.IsDone || task.CompletedAt is not { } stamp || stamp.Date > DateTime.Today) continue;
             if (!_days.TryGetValue(stamp.Date, out var rows)) _days.Add(stamp.Date, rows = []);
             rows.Add(task);
+            if(!_years.TryGetValue(stamp.Year,out var year))_years[stamp.Year]=year=[];
+            year[stamp.Date]=rows.Count;
         }
     }
 
@@ -63,13 +74,14 @@ public partial class ActivityWindow : ToolWindowBase
     {
         if (day.Date > DateTime.Today) day = DateTime.Today;
         var selected = day.Date;
-        var counts = _days.Where(x => x.Key.Year == selected.Year).ToDictionary(x => x.Key, x => x.Value.Count);
+        var counts = _years.GetValueOrDefault(selected.Year) ?? [];
         YearText.Text = selected.Year.ToString(CultureInfo.InvariantCulture);
         YearSummary.Text = Loc.F("Activity.Summary", counts.Values.Sum(), counts.Count);
         Previous.IsEnabled = selected.Year > 1;
         Next.IsEnabled = selected.Year < DateTime.Today.Year;
         Map.Set(selected, counts);
         DaySummary.Text = Map.Describe(selected);
+        WeekSummary.Text=BarPairs.Set(selected,date=>_days.GetValueOrDefault(date)?.Count??0);
         var rows = _days.GetValueOrDefault(selected);
         DayTasks.ItemsSource = rows?.OrderBy(t => t.CompletedAt).ToArray();
         EmptyDay.Visibility = rows == null ? Visibility.Visible : Visibility.Collapsed;

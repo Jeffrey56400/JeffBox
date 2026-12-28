@@ -11,18 +11,7 @@ public partial class LaunchToolView
     void Look_Click(object sender, RoutedEventArgs e) =>
         (Window.GetWindow(this) as MainWindow)?.ShowAppearance();
 
-    sealed class SameShortcut : IEqualityComparer<LaunchItem>
-    {
-        public bool Equals(LaunchItem? x, LaunchItem? y) => ReferenceEquals(x, y) ||
-            x != null && y != null && LaunchCatalog.SameTarget(x, y.Path, y.Arguments, y.WorkingDir);
-
-        public int GetHashCode(LaunchItem item) => HashCode.Combine(
-            LaunchCatalog.TargetHash(item.Path),
-            StringComparer.Ordinal.GetHashCode(item.Arguments.Trim()),
-            StringComparer.OrdinalIgnoreCase.GetHashCode(item.WorkingDir.Trim().TrimEnd('\\', '/')));
-    }
-
-    static readonly SameShortcut ShortcutEquality = new();
+    static readonly ShortcutTargetComparer ShortcutEquality = new();
 
     void DockMode_Click(object sender, RoutedEventArgs e)
     {
@@ -79,7 +68,8 @@ public partial class LaunchToolView
         }
         QuickDock.ItemsSource = rows;
         DockSurface.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_renderCts is { IsCancellationRequested: false } cts)
+        if (_largeTiles) QueueVisibleIcons();
+        else if (_renderCts is { IsCancellationRequested: false } cts)
             foreach (var vm in pending) _ = LoadTileIconAsync(vm, cts.Token);
     }
 

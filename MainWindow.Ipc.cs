@@ -37,7 +37,7 @@ public partial class MainWindow
 
     internal bool TryHandleExternalQuitRequest(bool shutdownApplication)
     {
-        if (_shutdown.IsClosingCommitted || _shutdown.IsConfirming || _suppressSaveOnClose) return false;
+        if (_shutdown.IsClosingCommitted || _shutdown.IsConfirming || _suppressSaveOnClose || !ToolboxReadyToExit()) return false;
         try
         {
             if (IsVisible && WindowState != WindowState.Minimized) SaveWindowBounds();
@@ -85,7 +85,7 @@ public partial class MainWindow
             if (!string.IsNullOrWhiteSpace(p))
                 _openFileQueue.Enqueue(p);
         }
-        if (!_drainingOpenQueue && _openFileQueue.Count > 0)
+        if (!Presenting && !_drainingOpenQueue && _openFileQueue.Count > 0)
             _ = DrainOpenQueueAsync();
     }
 
@@ -94,7 +94,7 @@ public partial class MainWindow
         _drainingOpenQueue = true;
         try
         {
-            while (_openFileQueue.Count > 0 && !_shutdown.IsClosingCommitted)
+            while (_openFileQueue.Count > 0 && !Presenting && !_shutdown.IsClosingCommitted)
             {
                 var view = EnsureMdView();
                 if (view.IsFileActionBusy)
@@ -114,7 +114,7 @@ public partial class MainWindow
                 }
 
                 // 再次检查等待异步探测期间视图是否变忙或窗口进入关闭
-                if (_shutdown.IsClosingCommitted) break;
+                if (Presenting || _shutdown.IsClosingCommitted) break;
                 if (view.IsFileActionBusy)
                 {
                     await Task.Delay(OpenQueueBusyRetryDelay);

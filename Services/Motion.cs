@@ -8,7 +8,7 @@ namespace TodoApp.Services;
 
 internal static class Motion
 {
-    public static bool Enabled => !AppSettings.Current.LowPowerMode && SystemParameters.ClientAreaAnimation &&
+    public static bool Enabled => Theme.Surface.Animations && !AppSettings.Current.LowPowerMode && SystemParameters.ClientAreaAnimation &&
                                   !SystemParameters.HighContrast && !SystemParameters.IsRemoteSession &&
                                   RenderCapability.Tier >= 0x10000;
 
@@ -31,6 +31,21 @@ internal static class Motion
         pulse.EasingFunction = new BackEase { Amplitude = .75, EasingMode = EasingMode.EaseOut };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    internal static void Enter(UIElement target)
+    {
+        if (!target.IsVisible || !Enabled) return;
+        target.BeginAnimation(UIElement.OpacityProperty, Transition(.78,1,135));
+    }
+
+    internal static void ListSelection(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ListBox { IsVisible:true } list || !ReferenceEquals(e.OriginalSource,sender)
+            || e.AddedItems.Count!=1 || !list.IsKeyboardFocusWithin && !list.IsMouseOver || !Enabled) return;
+        if (list.ItemContainerGenerator.ContainerFromItem(e.AddedItems[0]) is ListBoxItem container &&
+            container.Template?.FindName("RowIndicator",container) is FrameworkElement indicator)
+            RevealSelection(indicator,true);
     }
 
     internal static void RevealSelection(FrameworkElement marker, bool vertical)

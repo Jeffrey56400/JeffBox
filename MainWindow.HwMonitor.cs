@@ -292,6 +292,7 @@ public partial class MainWindow
     /// </summary>
     void SyncHwMonitorFromSettings()
     {
+        if (Presenting) return;
         if (_hwMonitorShutDown)
             return;
 

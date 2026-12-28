@@ -110,7 +110,8 @@ public partial class MainWindow
         var selected = (TimelineList.SelectedItem as TimelineRow)?.Task;
         var rows = new List<object>();
         TimelineRow Row(TodoViewModel task, bool late = false) => new(task, late,
-            _focusClock.Active && _timedTask == task, !_focusClock.Active && !task.IsDone, _focusClock.Paused);
+            _focusClock.Active && _timedTask == task, !_focusClock.Active && !task.IsDone, _focusClock.Paused)
+        { WorkStart = !late && TaskSchedule.From(task.Item).On(_timelineDate) ? task.Item.PlanAt : null, DisplayDay = _timelineDate };
         foreach (var task in plan.Scheduled) rows.Add(Row(task));
         if (day.Count == 0) rows.Add(Loc.Get("Timeline.NoDue"));
         void Group(string key, List<TodoViewModel> tasks, bool expanded, bool late)
@@ -192,7 +193,7 @@ public partial class MainWindow
 
     void RevealTimelineTask(TodoViewModel task)
     {
-        if (task.DueAt.HasValue) _timelineDate = task.DueAt.Value.Date;
+        if ((task.Item.PlanAt ?? task.DueAt) is DateTime date) _timelineDate = date.Date;
         else _showTimelineUnscheduled = true;
         _timelineReveal = task.Id;
         RequestTimelineRefresh();

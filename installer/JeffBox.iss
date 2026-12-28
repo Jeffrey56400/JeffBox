@@ -4,7 +4,7 @@
 ;   iscc /DSourceDir="C:\path\to\release" /DOutputDir="C:\path\to\out" installer\JeffBox.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.0"
+  #define MyAppVersion "1.5.0"
 #endif
 #ifndef SourceDir
   #define SourceDir GetEnv("TEMP") + "\jeffbox-publish"
@@ -17,6 +17,10 @@
 AppId={{8F6E6D8C-4E1B-4C7A-9E6D-1A2B3C4D5E6F}
 AppName=JeffBox
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoTextVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoProductTextVersion={#MyAppVersion}
 AppVerName=JeffBox {#MyAppVersion}
 AppPublisher=Jeffrey56400
 AppPublisherURL=https://github.com/Jeffrey56400/JeffBox

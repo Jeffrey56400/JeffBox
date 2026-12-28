@@ -38,7 +38,7 @@
         <TextBox Grid.Row="2" Grid.Column="2" x:Name="Disk" AutomationProperties.Name="{Binding [Md.DiskVersion], Source={x:Static svc:Loc.Instance}}" />
         <WrapPanel Grid.Row="3" Grid.ColumnSpan="3" HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button Style="{StaticResource GhostBtn}" IsCancel="True" Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}" />
-            <Button Margin="8,0" Style="{StaticResource AddBtn}" Content="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}" Click="SaveCopy_Click"/>
+            <Button x:Name="SaveCopy" Margin="8,0" Style="{StaticResource AddBtn}" Content="{Binding [MdSaveAs], Source={x:Static svc:Loc.Instance}}" Click="SaveCopy_Click"/>
             <Button x:Name="ReplaceButton" Style="{StaticResource DangerBtn}" Content="{Binding [Md.ReplaceDisk], Source={x:Static svc:Loc.Instance}}" Click="Replace_Click"/>
         </WrapPanel>
     </Grid>

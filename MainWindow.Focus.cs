@@ -16,15 +16,21 @@ public partial class MainWindow
     TodoViewModel? _timedTask;
     TodoViewModel? _lastCompleted;
     DateTime? _completionStamp;
+    TodoQueryOptions? _completionScope;
     FocusBar? _focusBar;
     ActivityWindow? _activityWindow;
     TodoViewModel? CurrentFocus => _focusClock.Active ? _timedTask : _daily.Next;
+    TodoQueryOptions? _displayScope;
+    string _displayScopeName = "";
+    bool OutsideScope(TodoViewModel? task) => task != null && _displayScope != null &&
+        !TodoQuery.MatchesNode(task.Item, _displayScope, DateTime.Now);
 
     void InitFocus()
     {
         IsVisibleChanged += (_, _) => ScheduleFocusClock();
         StateChanged += (_, _) => ScheduleFocusClock();
-        FocusCard.IsVisibleChanged += (_, _) => ScheduleFocusClock();
+        DailyStrip.Inspect+=()=>OpenToolbox("Week");
+        FocusCard.IsVisibleChanged+=(_,_)=>{ScheduleFocusClock();UpdateStrip();};
         FocusTimerBtn.ContextMenuOpening += (_, _) => PopulateDurations();
         FocusTimerBtn.ContextMenu = new ContextMenu();
         PopulateDurations();
@@ -46,6 +52,9 @@ public partial class MainWindow
             };
             menu.Items.Add(item);
         }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(RuleCommand(Loc.Get("Kit.ToolWeek"),()=>OpenToolbox("Week")));
+        menu.Items.Add(RuleCommand(Loc.Get("Hours.Title"), () => ShowWorkReview()));
     }
 
     void AgendaHeader_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -59,6 +68,7 @@ public partial class MainWindow
         if (AgendaHeader == null || AgendaHeader.ActualWidth < 1) return;
         TimelineSwitchLabel.Visibility = AgendaHeader.ActualWidth < (Loc.Lang == "en" ? 510 : 450)
             ? Visibility.Collapsed : Visibility.Visible;
+        WeekCapacity.Visibility=AgendaHeader.ActualWidth>610?Visibility.Visible:Visibility.Collapsed;
         var room = AgendaHeader.ActualWidth - AgendaActions.DesiredSize.Width;
         DateText.Visibility = room >= (Loc.Lang == "en" ? 290 : 228) ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -70,11 +80,12 @@ public partial class MainWindow
         if (FocusCard == null) return;
         bool show = !_calMode && NewDetailsPanel.Visibility != Visibility.Visible &&
             (!_timelineMode || _timelineDate == DateTime.Today || _focusClock.Active) &&
-            (_focusClock.Active || _focusClock.Finished || !_settings.CompactTasks);
+            (_focusClock.Active || _focusClock.Finished ||
+                (!_settings.CompactTasks && (_displayScope == null || _daily.Total != 0)));
         TimelineWeek.Visibility = _timelineMode && NewDetailsPanel.Visibility != Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
         FocusCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        FocusWaves.Visibility = _settings.LowPowerMode || SystemParameters.HighContrast ? Visibility.Hidden : Visibility.Visible;
+        UpdateStrip();
     }
 
     void RememberCompletion(TodoViewModel vm)
@@ -82,6 +93,7 @@ public partial class MainWindow
         if (vm.IsDone)
         {
             _lastCompleted = vm;
+            _completionScope = ActiveScope;
             _completionStamp = vm.CompletedAt;
             if (_focusClock.TaskId == vm.Id) StopFocusTimer();
         }
@@ -91,11 +103,15 @@ public partial class MainWindow
     void RefreshFocus()
     {
         if (_batchingTodos || _suppressSave || FocusCard == null) return;
-        _daily = DailyFocus.From(_all, DateTime.Today);
+        _displayScope = ActiveScope;
+        _displayScopeName = _displayScope == null ? "" : ScopeName(_displayScope);
+        var now = DateTime.Now;
+        _daily = DailyFocus.From(_all, now.Date, _displayScope, now);
         if (_lastCompleted is { } prior && (!prior.IsDone || prior.CompletedAt != _completionStamp ||
             !ReferenceEquals(FindVmById(prior.Id), prior))) _lastCompleted = null;
         if (_timedTask is { } task && !ReferenceEquals(FindVmById(task.Id), task))
         {
+            EndFocusEntry(DateTimeOffset.UtcNow);
             _focusClock.Stop();
             _timedTask = null;
             _focusTick?.Stop();
@@ -105,6 +121,23 @@ public partial class MainWindow
         RenderFocus();
         RequestTimelineRefresh();
         _activityWindow?.ScheduleRefresh();
+    }
+
+    void UpdateStrip()
+    {
+        if(DailyStrip==null || _settings==null)return;
+        var look=_previewDensity ?? _settings.Appearance;
+        bool compact=ActualHeight>0 && ActualHeight<615 && look.Adaptive;
+        bool show=FocusCard.IsVisible && !compact && look.Scenery && !_settings.LowPowerMode &&
+            !SystemParameters.HighContrast && !_shutdown.IsClosingCommitted;
+        var blocks=show?CapacityPlanner.Blocks(_all.SelectMany(t=>t.Flatten()).Select(v=>v.Item)):[];
+        var now=DateTime.Now;
+        var load=show && blocks.Length>0?CapacityPlanner.Measure(now.Date,now,_settings.PlanningHours,blocks):null;
+        bool has=load?.Planned>0;
+        DailyStrip.Visibility=has?Visibility.Visible:Visibility.Collapsed;
+        DailyStrip.SetPlan(has?load:null,_settings.PlanningHours);
+        FocusWaves.Visibility=!has && show?Visibility.Visible:Visibility.Hidden;
+        if(has)Panel.SetZIndex(DailyStrip,1);
     }
 
     void RenderFocus()
@@ -142,19 +175,57 @@ public partial class MainWindow
             ? Loc.Get("Focus.Resume") : Loc.F("Focus.For", _settings.FocusMinutes) + " · " + Loc.Get("Focus.Adjust");
         string glyph = _focusClock.Running ? "\uE769" : _focusClock.Paused ? "\uE768" : "\uE916";
         var fraction = active ? remaining.TotalSeconds / _focusClock.Duration.TotalSeconds : _daily.Fraction;
+        bool outside = OutsideScope(row);
+        bool slim = _density?.Small == true;
+        if (!active && !_focusClock.Finished && row != null)
+        {
+            if (row.Item.PlanAt is DateTime block && DailyFocus.NextAt(row) == block)
+            {
+                var start = block < DateTime.Now ? Loc.Get("P.PlanPassed") : Loc.Get("P.PlanAt");
+                meta = slim ? start + " " + block.ToString("HH:mm")
+                    : block < DateTime.Now ? Loc.F("P.PassedSlot",block.ToString("MM/dd HH:mm"),row.Item.EstimatedMinutes)
+                    : row.PlanText;
+            }
+            else if (slim && row.DueAt is DateTime deadline)
+                meta = Loc.Get(row.IsOverdue ? "Timeline.Overdue" : "P.DueAtShort") + " " + deadline.ToString("HH:mm");
+            else if (slim) meta = Loc.Get("Focus.Next");
+        }
+        if (_displayScope != null)
+        {
+            meta = outside ? Loc.Get(_focusClock.Paused ? "P.OutsidePaused" : "P.Outside") :
+                active ? _displayScopeName + " · " + Loc.Get(_focusClock.Paused ? "Focus.Paused" : "Focus.Title") :
+                row == null ? _displayScopeName : Loc.F("P.ScopedNext", _displayScopeName) +
+                (row != null && DailyFocus.NextAt(row) is DateTime at ? " · " + at.ToString("MM/dd HH:mm") : "");
+            if (!active && row == null) title = Loc.Get("P.ScopedEmpty");
+        }
         var cardMeta = meta;
         if (_timelineMode)
         {
             cardMeta = active ? Loc.Get(_focusClock.Paused ? "Focus.Paused" : "Focus.Title")
                 : _focusClock.Finished ? Loc.Get("Focus.Complete")
                 : row == null ? Loc.Get("Focus.Timer") : Loc.Get("Focus.Next") +
-                    (row.DueAt == null ? " · " + Loc.Get("Timeline.Unscheduled") : " · " + row.DueText);
+                    (TaskSchedule.From(row.Item).On(_timelineDate) ? " · " + TaskSchedule.From(row.Item).Range(_timelineDate) :
+                    row.DueAt == null ? " · " + Loc.Get("Timeline.Unscheduled") : " · " + row.DueText);
         }
         if (FocusTaskTitle.Text != title) FocusTaskTitle.Text = title;
         if (FocusMeta.Text != cardMeta) { FocusMeta.Text = cardMeta; FocusMeta.ToolTip = cardMeta; }
         FocusDetails.ToolTip = row == null ? hint : Loc.Get("Focus.Open");
-        FocusDoneBtn.Visibility = row != null ? Visibility.Visible : Visibility.Collapsed;
-        UndoFocusBtn.Visibility = _lastCompleted == null ? Visibility.Collapsed : Visibility.Visible;
+        FocusDoneBtn.Visibility = row != null && !outside ? Visibility.Visible : Visibility.Collapsed;
+        FocusDoneBtn.IsEnabled = row != null && !outside;
+        var finishLabel=row==null ? Loc.Get("Focus.Done") : Loc.Get("Focus.Done") + " · " + row.Text;
+        if (FocusDoneBtn.ToolTip as string != finishLabel)
+        {
+            FocusDoneBtn.ToolTip = finishLabel;
+            AutomationProperties.SetName(FocusDoneBtn, finishLabel);
+        }
+        bool canUndo = _lastCompleted!=null && _completionScope==_displayScope;
+        UndoFocusBtn.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
+        EmptyUndoFocus.Visibility = canUndo && _displayScope!=null && _view.Count==0 ? Visibility.Visible : Visibility.Collapsed;
+        if (canUndo)
+        {
+            var undoTitle=Loc.Get("Focus.Undo") + " · " + _lastCompleted!.Text;
+            if (EmptyUndoFocus.ToolTip as string != undoTitle) EmptyUndoFocus.ToolTip = UndoFocusBtn.ToolTip = undoTitle;
+        }
         StopFocusBtn.Visibility = active || _focusClock.Finished ? Visibility.Visible : Visibility.Collapsed;
         TimerIcon.Text = glyph;
         FocusTime.Text = time;
@@ -164,12 +235,13 @@ public partial class MainWindow
         double dial = _timelineMode && !active ? total == 0 ? 0 : (double)_scheduledDone / total : fraction;
         FocusDial.Fraction = dial;
         FocusRatio.Text = !active && total == 0 ? "—" : $"{dial:P0}".Replace(" ", "");
-        _focusBar?.Refresh(new(title, meta, time, glyph, hint, row != null, _lastCompleted != null, active, fraction));
+        _focusBar?.Refresh(new(title, meta, time, glyph, hint, row != null && !outside, canUndo, active, fraction));
     }
 
     internal void CompleteFocus()
     {
-        if (CurrentFocus is { IsDone: false } task && ReferenceEquals(task, FindVmById(task.Id)))
+        if (CurrentFocus is { IsDone: false } task && !OutsideScope(task) &&
+            ReferenceEquals(task, FindVmById(task.Id)))
             task.IsDone = true;
     }
 
@@ -198,10 +270,15 @@ public partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         if (_focusClock.Running)
         {
+            EndFocusEntry(now);
             if (!_focusClock.Tick(now)) _focusClock.Pause(now);
             else NotifyFocusFinished();
         }
-        else if (_focusClock.Paused) _focusClock.Resume(now);
+        else if (_focusClock.Paused)
+        {
+            _focusClock.Resume(now);
+            BeginFocusEntry(now);
+        }
         else { StartFocus(_daily.Next); return; }
         RequestTimelineRefresh();
         UpdateFocusVisibility();
@@ -213,7 +290,9 @@ public partial class MainWindow
     {
         if (_focusClock.Active || task?.IsDone == true) return;
         _timedTask = task;
-        _focusClock.Start(task, _settings.FocusMinutes, DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        _focusClock.Start(task, _settings.FocusMinutes, now);
+        BeginFocusEntry(now);
         RequestTimelineRefresh();
         UpdateFocusVisibility();
         RenderFocus();
@@ -223,6 +302,7 @@ public partial class MainWindow
     internal void StopFocusTimer()
     {
         _focusTick?.Stop();
+        EndFocusEntry(DateTimeOffset.UtcNow);
         _focusClock.Stop();
         _timedTask = null;
         RequestTimelineRefresh();
@@ -232,6 +312,7 @@ public partial class MainWindow
 
     void NotifyFocusFinished()
     {
+        EndFocusEntry(DateTimeOffset.UtcNow);
         RequestTimelineRefresh();
         UpdateFocusVisibility();
         if (!AppPaths.IsSandbox)
@@ -271,6 +352,7 @@ public partial class MainWindow
 
     void ShowFocusBar()
     {
+        if (Presenting) return;
         if (!IsEnabled || _shutdown.IsClosingCommitted || ThemeDialog.IsOpen) return;
         if (_focusBar != null) { _focusBar.Activate(); return; }
         CloseOverlaysBeforeToolSwitch();
@@ -302,6 +384,7 @@ public partial class MainWindow
         if (_activityWindow != null) { _activityWindow.Activate(); return; }
         var window = _activityWindow = new ActivityWindow(_all) { Owner = this };
         window.Closed += (_, _) => _activityWindow = null;
+        window.Review += () => ShowWorkReview(window);
         window.OpenTask += id =>
         {
             window.Close();

@@ -36,19 +36,25 @@ public class V12ShellLauncherBackupTests
     // ---------- 1. REL-04, REL-01, REL-05, REL-07: Manifest, Metadata, publish.ps1 & JeffBox.iss ----------
 
     [Fact]
-    public void ReleaseMetadata_Manifest_Csproj_PublishScript_AndInnoSetup_AreValidForV12()
+    public void ReleaseMetadata_Manifest_Csproj_PublishScript_AndInnoSetup_MatchRuntime()
     {
         var repoRoot = FindRepoRoot();
 
-        // 1) Assembly version bumped to 1.4.0
-        var asmVer = typeof(App).Assembly.GetName().Version;
-        Assert.NotNull(asmVer);
-        Assert.Equal(new Version(1, 4, 0, 0), asmVer);
+        // 1) The assembly, file and product versions represent the same release.
+        var version = App.ProductVersion;
+        var fileVersion = version + ".0";
+        var assembly = typeof(App).Assembly;
+        Assert.Equal(fileVersion, assembly.GetName().Version?.ToString());
+        Assert.Equal(fileVersion, assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version);
+        Assert.Equal(version, assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]);
 
         // 2) app.manifest declares PerMonitorV2, longPathAware, and Win10/11 supportedOS
         var manifestPath = Path.Combine(repoRoot, "app.manifest");
         Assert.True(File.Exists(manifestPath), "app.manifest must exist");
         var manifest = File.ReadAllText(manifestPath);
+        var identity = System.Xml.Linq.XDocument.Parse(manifest).Root!
+            .Element("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity");
+        Assert.Equal(fileVersion, identity?.Attribute("version")?.Value);
         Assert.Contains("<dpiAwareness", manifest);
         Assert.Contains("PerMonitorV2,PerMonitor", manifest);
         Assert.Contains("<longPathAware", manifest);
@@ -58,14 +64,17 @@ public class V12ShellLauncherBackupTests
         // 3) TodoApp.csproj references app.manifest and sets metadata
         var csproj = File.ReadAllText(Path.Combine(repoRoot, "TodoApp.csproj"));
         Assert.Contains("<ApplicationManifest>app.manifest</ApplicationManifest>", csproj);
-        Assert.Contains("<Version>1.4.0</Version>", csproj);
+        Assert.Contains($"<Version>{version}</Version>", csproj);
         Assert.Contains("<Company>", csproj);
         Assert.Contains("<Copyright>", csproj);
         Assert.Contains("<Description>", csproj);
 
         // 4) installer/JeffBox.iss checks
         var iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "JeffBox.iss"));
-        Assert.Contains("#define MyAppVersion \"1.4.0\"", iss);
+        Assert.Contains($"#define MyAppVersion \"{version}\"", iss);
+        Assert.Contains("AppVersion={#MyAppVersion}", iss);
+        Assert.Contains("VersionInfoVersion={#MyAppVersion}.0", iss);
+        Assert.Contains("OutputBaseFilename=JeffBox-Setup-{#MyAppVersion}", iss);
         Assert.Contains("AppMutex=Local\\JeffBox.SingleInstance", iss);
         Assert.Contains("ArchitecturesAllowed=x64compatible", iss);
         Assert.Contains("ArchitecturesInstallIn64BitMode=x64compatible", iss);
@@ -458,6 +467,52 @@ public class V12ShellLauncherBackupTests
     public void UpdateChecker_SemVer2PreRelease_AndEmptyDashValidation(string current, string latest, bool expectedNewer)
     {
         Assert.Equal(expectedNewer, UpdateChecker.IsNewerVersion(current, latest));
+    }
+
+    [Fact]
+    public async Task PreviousRelease_CanFindCurrentInstallerAndFastPackage()
+    {
+        var version = App.ProductVersion;
+        var setup = $"JeffBox-Setup-{version}.exe";
+        var digest = new string('a', 64);
+        using var client = new HttpClient(new DelegateHandler(request =>
+        {
+            Assert.Equal($"JeffBox/{version}", request.Headers.UserAgent.ToString());
+            Assert.Equal(UpdateChecker.LatestReleaseApiUrl, request.RequestUri?.AbsoluteUri);
+            var feed = new
+            {
+                tag_name = $"v{version}",
+                assets = new[] { setup, "JeffBox-SelfContainedFast.exe", "JeffBox-SelfContainedFast.zip" }
+                    .Select(name => new { name, size = 100000, digest = $"sha256:{digest}" })
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(feed))
+            };
+        }));
+
+        var result = await UpdateChecker.CheckLatestAsync("1.4.0", httpClient: client);
+        Assert.Equal(UpdateStatus.UpdateAvailable, result.Status);
+        Assert.Equal(version, result.LatestVersion);
+        Assert.Equal($"{UpdateChecker.ReleasesPageUrl}/tag/v{version}", result.ReleaseUrl);
+        Assert.Contains(result.Assets, a => a.Name == UpdateInstaller.AssetName(version, "SelfContainedFast", true));
+        Assert.Contains(result.Assets, a => a.Name == UpdateInstaller.AssetName(version, "SelfContainedFast", false));
+        Assert.Contains(result.Assets, a => a.Name == "JeffBox-SelfContainedFast.zip");
+    }
+
+    [Theory]
+    [InlineData("1.4.0")]
+    [InlineData(null)]
+    public async Task LocalRelease_DoesNotOfferAnOlderOrIdenticalBuild(string? publishedVersion)
+    {
+        var version = publishedVersion ?? App.ProductVersion;
+        using var client = new HttpClient(new DelegateHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"{{\"tag_name\":\"v{version}\"}}")
+        }));
+        var result = await UpdateChecker.CheckLatestAsync(App.ProductVersion, httpClient: client);
+        Assert.Equal(UpdateStatus.UpToDate, result.Status);
+        Assert.Equal(version, result.LatestVersion);
     }
 
     [Fact]

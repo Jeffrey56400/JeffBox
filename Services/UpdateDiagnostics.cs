@@ -4,7 +4,7 @@ using System.Net.Http;
 
 namespace TodoApp.Services;
 
-internal enum RouteStage { Feed, Chosen, Checksum, Download, Resume, Restart, Verify, Unpack, Fallback, Cancelled, Failed }
+internal enum RouteStage { Feed, Alternate, Conflict, Chosen, Checksum, Download, Resume, Restart, Verify, Unpack, Fallback, Cancelled, Failed }
 
 internal sealed record RouteEntry(DateTime Time, string Host, RouteStage Stage, long Bytes, int Attempt, int Milliseconds, string Error)
 {

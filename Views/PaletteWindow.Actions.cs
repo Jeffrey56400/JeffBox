@@ -12,6 +12,8 @@ public partial class PaletteWindow
     enum Editing { None, Task, List, Date }
 
     Editing _editing;
+    MovePart _part;
+    TaskSchedule? _previewed;
     NoteLink? _source;
     SearchResult? _editingRow;
     string? _creationText;
@@ -33,7 +35,15 @@ public partial class PaletteWindow
         };
         PrimaryQuick.Content = verb == null ? "" : Loc.Get(verb);
         PrimaryQuick.Visibility = Show(verb != null);
-        TomorrowQuick.Visibility = DateQuick.Visibility = Show(row is { Kind: SearchKind.Todo, Completed: false });
+        bool openTask = row is { Kind: SearchKind.Todo, Completed: false };
+        var timing = row?.Timing;
+        bool planned = timing?.Plan != null;
+        bool due = timing?.Due != null;
+        TomorrowQuick.Visibility = DateQuick.Visibility = PlanQuick.Visibility = Show(openTask);
+        BothQuick.Visibility = Show(openTask && planned && due);
+        TomorrowQuick.Content = Loc.Get(planned ? "Time.PlanTomorrow" : "Time.DueTomorrow");
+        DateQuick.Content = Loc.Get(due ? "Time.Deadline" : "Time.SetDue");
+        PlanQuick.Content = Loc.Get(planned ? "Time.EditPlan" : "Time.NewPlan");
         SaveQuery.Visibility = Show(canFilter);
         var raw = row is { Kind: SearchKind.CreateTask } ? row.Key : null;
         if (_creationText != raw) ActionSchedule.Choice = EntryChoice.Auto;
@@ -126,18 +136,67 @@ public partial class PaletteWindow
 
     void TomorrowQuick_Click(object sender, RoutedEventArgs e)
     {
-        if (!_updating && !_actionBusy && _host != null && Results.SelectedItem is SearchResult row)
-            ShowResult(_host.ChangeSearchTask(row, DateTime.Today.AddDays(1)));
+        if (_updating || _actionBusy || _host == null || Results.SelectedItem is not SearchResult row) return;
+        var part = row.Timing?.Plan != null ? MovePart.Plan : MovePart.Deadline;
+        var tomorrow = DateTime.Today.AddDays(1);
+        if (_host.PreviewMove(row, tomorrow, part).Target is { Late: true })
+            StartMove(row, part, tomorrow);
+        else ShowResult(_host.MoveSearchTask(row, tomorrow, part));
+    }
+
+    void PlanQuick_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updating || _actionBusy || _host == null || Results.SelectedItem is not SearchResult row) return;
+        _actionBusy = true;
+        try
+        {
+            if (_host.PlanFromSearch(row, this) is { } change) ShowResult(change);
+        }
+        finally { _actionBusy = false; }
     }
 
     void DateQuick_Click(object sender, RoutedEventArgs e)
     {
         if (_updating || _actionBusy || Results.SelectedItem is not SearchResult row) return;
-        var field = new DateField { SelectedDate = DateTime.Today.AddDays(1) };
+        StartMove(row, MovePart.Deadline, DateTime.Today.AddDays(1));
+    }
+
+    void BothQuick_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updating || _actionBusy || Results.SelectedItem is not SearchResult row ||
+            row.Timing?.Plan is not DateTime plan) return;
+        StartMove(row, MovePart.Both, plan.Date < DateTime.MaxValue.Date ? plan.Date.AddDays(1) : plan.Date);
+    }
+
+    void StartMove(SearchResult row, MovePart part, DateTime date)
+    {
+        _part = part;
+        var field = new DateField { SelectedDate = date };
         field.RefreshLocale();
-        field.DatePicked += () => ConfirmAction.IsEnabled = field.SelectedDate.HasValue;
+        field.DatePicked += RefreshMove;
         ActionDateHost.Content = field;
         StartEditor(Editing.Date, row, "");
+        RefreshMove();
+    }
+
+    void RefreshMove()
+    {
+        if (_editing != Editing.Date || _editingRow is not { } row || _host == null) return;
+        _previewed = null;
+        ConfirmAction.IsEnabled = false;
+        MovePreview.Visibility = Visibility.Visible;
+        if (ActionDateHost.Content is not DateField { SelectedDate: DateTime day })
+        {
+            MovePreview.Text = Loc.Get("PickDateHint");
+            return;
+        }
+        var (target, message) = _host.PreviewMove(row, day, _part);
+        _previewed = target;
+        MovePreview.Text = (_part == MovePart.Both ? Loc.Get("Time.PreviewBoth") + Environment.NewLine : "") + message;
+        MovePreview.SetResourceReference(TextBlock.ForegroundProperty, target is { Late: false } ? "Accent" : "Danger");
+        ConfirmAction.Content = Loc.Get(target is { Late: true } ? "Time.AskLate" :
+            _part == MovePart.Both ? "Time.Both" : _part == MovePart.Plan ? "Time.EditPlan" : "Time.Deadline");
+        ConfirmAction.IsEnabled = target != null;
     }
 
     void SaveQuery_Click(object sender, RoutedEventArgs e)
@@ -152,6 +211,7 @@ public partial class PaletteWindow
         _editing = edit;
         _editingRow = row;
         Results.IsEnabled = false;
+        OpenInbox.IsEnabled = false;
         PreviewAction.IsEnabled = false;
         ActionEdit.Visibility = QuickRow.Visibility = Visibility.Visible;
         RowActions.Visibility = Visibility.Collapsed;
@@ -190,9 +250,12 @@ public partial class PaletteWindow
         if (_editing == Editing.None) return;
         _editing = Editing.None;
         Results.IsEnabled = true;
+        OpenInbox.IsEnabled = true;
         PreviewAction.IsEnabled = true;
         _editingRow = null;
         _source = null;
+        MovePreview.Visibility = Visibility.Collapsed;
+        _previewed = null;
         ActionDateHost.Content = null;
         ActionEdit.Visibility = Visibility.Collapsed;
         ActionSchedule.Choice = EntryChoice.Auto;
@@ -208,7 +271,10 @@ public partial class PaletteWindow
                 ShowResult(_host.SaveSearchRule(QuickSearch.SplitQuery(Query.Text).Query, ActionValue.Text));
                 break;
             case Editing.Date when _editingRow is { } row && ActionDateHost.Content is DateField { SelectedDate: DateTime day }:
-                ShowResult(_host.ChangeSearchTask(row, day));
+                var prior = _previewed;
+                RefreshMove();
+                if (_previewed == null || prior != _previewed && _previewed.Value.Late) return;
+                ShowResult(_host.MoveSearchTask(row, day, _part, allowLate: true));
                 break;
             case Editing.Task when _source is { } source && _editingRow is { } note:
                 _actionBusy = true;

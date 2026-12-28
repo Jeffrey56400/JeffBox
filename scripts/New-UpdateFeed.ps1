@@ -44,8 +44,9 @@ $assets = foreach ($file in $expected) {
             } finally { $stream.Dispose() }
         } finally { $zip.Dispose() }
     }
-    elseif ($file -ne $setup -and $item.VersionInfo.ProductVersion.Split('+')[0] -ne $version) {
-        throw "Mismatched product version for $file"
+    elseif ($item.VersionInfo.ProductVersion.Trim().Split('+')[0] -cne $version -or
+            $item.VersionInfo.FileVersion.Trim() -cne "$version.0") {
+        throw "Expected product version $version and file version $version.0 for $file"
     }
     [ordered]@{ name = $file; size = $item.Length; digest = "sha256:$digest" }
 }

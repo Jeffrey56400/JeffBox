@@ -13,7 +13,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="CompactCell" Background="Transparent" CornerRadius="6" Margin="0,1,5,0">
+                        <Border x:Name="CompactCell" Background="Transparent" CornerRadius="{DynamicResource Shape6}" Margin="0,1,5,0">
                             <Grid>
                                 <Border x:Name="CompactIndicator" Width="3" Height="20" CornerRadius="1.5" Background="{DynamicResource Accent}"
                                         HorizontalAlignment="Left" Visibility="Collapsed"/>
@@ -52,6 +52,9 @@
                             </StackPanel>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="=">
+                                <Setter TargetName="ScopePrefix" Property="Text" Value="="/>
+                            </Trigger>
                             <Trigger Property="Tag" Value="&gt;">
                                 <Setter TargetName="ScopePrefix" Property="Text" Value="&gt;"/>
                             </Trigger>
@@ -69,7 +72,7 @@
             </Setter>
         </Style>
     </views:ToolWindowBase.Resources>
-    <Grid Margin="16">
+    <Grid x:Name="BodyLayout" Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -78,12 +81,18 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Grid>
-            <TextBox x:Name="Query" FontSize="16" MinHeight="43" Padding="36,9,8,9" Style="{StaticResource ToolInput}" MaxLength="512"
+            <TextBox x:Name="Query" FontSize="16" MinHeight="43" Padding="36,9,90,9" Style="{StaticResource ToolInput}" MaxLength="512"
                      TextChanged="Query_Changed" AutomationProperties.Name="{Binding [Palette.Title], Source={x:Static svc:Loc.Instance}}" />
             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE721;" Foreground="{DynamicResource Accent}"
                        Margin="12,0,0,0" VerticalAlignment="Center" FontSize="15" IsHitTestVisible="False" />
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0" Orientation="Horizontal">
+                <TextBlock x:Name="MatchPosition" FontSize="11" Margin="0,0,4,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextSub}" IsHitTestVisible="False"/>
+                <Button x:Name="ClearWords" FontFamily="{StaticResource IconFont}" FontSize="11" Content="&#xE711;"
+                        Style="{StaticResource GhostBtn}" Padding="7,4" Visibility="Collapsed" Click="ClearWords_Click"/>
+            </StackPanel>
             <TextBlock Text="{Binding [Palette.Placeholder], Source={x:Static svc:Loc.Instance}}"
-                       Margin="38,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                       Margin="38,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
                        FontSize="14" Foreground="{DynamicResource TextFaint}">
                 <TextBlock.Style>
                     <Style TargetType="TextBlock">
@@ -102,16 +111,20 @@
                           Content="{Binding [Palette.TasksScope], Source={x:Static svc:Loc.Instance}}"/>
             <ToggleButton x:Name="ScopeNotes" Tag="n" Style="{StaticResource ScopeOption}" Click="SelectScope"
                           Content="{Binding [Palette.NotesScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeQuick" Tag="q" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Quick.Scope], Source={x:Static svc:Loc.Instance}}"/>
             <ToggleButton x:Name="ScopeApps" Tag="a" Style="{StaticResource ScopeOption}" Click="SelectScope"
                           Content="{Binding [Palette.AppsScope], Source={x:Static svc:Loc.Instance}}"/>
             <ToggleButton x:Name="ScopeWorkspaces" Tag="w" Style="{StaticResource ScopeOption}" Click="SelectScope"
                           Content="{Binding [Palette.WorkspacesScope], Source={x:Static svc:Loc.Instance}}"/>
+            <ToggleButton x:Name="ScopeMath" Tag="=" Style="{StaticResource ScopeOption}" Click="SelectScope"
+                          Content="{Binding [Calc.Scope], Source={x:Static svc:Loc.Instance}}"/>
             <ToggleButton x:Name="ScopeCommands" Tag=">" Style="{StaticResource ScopeOption}" Click="SelectScope"
                           Content="{Binding [Palette.CommandsScope], Source={x:Static svc:Loc.Instance}}"/>
         </WrapPanel>
         <DockPanel Grid.Row="2" SizeChanged="LayoutPreview">
             <Border x:Name="PreviewPanel" DockPanel.Dock="Right" Width="242" Background="{DynamicResource Card}"
-                    BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="10"
+                    BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource Shape10}"
                     Margin="12,2,0,2" Padding="15">
                 <DockPanel>
                     <Button x:Name="PreviewAction" DockPanel.Dock="Bottom" Click="OpenPreview_Click"
@@ -126,11 +139,26 @@
                                Foreground="{DynamicResource TextSub}" FontSize="13" LineHeight="21" Margin="0,8,0,0"/>
                 </DockPanel>
             </Border>
+        <DockPanel x:Name="NoteHint" Visibility="Collapsed" DockPanel.Dock="Top" Margin="2,3,0,7">
+            <Button x:Name="OpenInbox" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Margin="7,0,0,0" Padding="8,4"
+                    Content="{Binding [Quick.Open], Source={x:Static svc:Loc.Instance}}" Click="Inbox_Click"/>
+            <TextBlock x:Name="Coverage" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextSub}" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
         <ListBox x:Name="Results" Style="{StaticResource ToolList}" MouseDoubleClick="Results_Open"
                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.CacheLengthUnit="Item"
                  VirtualizingPanel.CacheLength="0,0"
                  SelectionChanged="Results_SelectionChanged"
                  AutomationProperties.Name="{Binding [Palette.Title], Source={x:Static svc:Loc.Instance}}">
+            <ListBox.Template>
+                <ControlTemplate TargetType="ListBox">
+                    <Border Background="{TemplateBinding Background}" ClipToBounds="True">
+                        <ScrollViewer Focusable="False" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </Border>
+                </ControlTemplate>
+            </ListBox.Template>
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <DockPanel>
@@ -140,7 +168,7 @@
                                    Foreground="{DynamicResource TextFaint}" FontSize="11.5"/>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock x:Name="ResultTitle" Text="{Binding Title, Mode=OneTime}" TextTrimming="CharacterEllipsis" FontSize="13.5" FontWeight="SemiBold"/>
-                            <TextBlock Text="{Binding Detail, Mode=OneTime}" ToolTip="{Binding Detail, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                        <TextBlock Text="{Binding DisplayDetail, Mode=OneTime}" ToolTip="{Binding DisplayDetail, Mode=OneTime}" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource TextSub}" FontSize="11.5" MaxHeight="18" Margin="0,2,0,0">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -167,6 +195,8 @@
         <TextBlock Grid.Row="2" x:Name="Empty" Visibility="Collapsed" Foreground="{DynamicResource TextSub}" VerticalAlignment="Center"
                    HorizontalAlignment="Center" Text="{Binding [Palette.Empty], Source={x:Static svc:Loc.Instance}}" />
         <StackPanel Grid.Row="3" x:Name="QuickRow" Visibility="Collapsed" Margin="0,5,0,0">
+            <TextBlock x:Name="MovePreview" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,6"
+                       Foreground="{DynamicResource Accent}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
             <Grid x:Name="ActionEdit" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
@@ -185,13 +215,17 @@
                         AutomationProperties.AcceleratorKey="Ctrl+Enter" Margin="0,0,6,0"/>
                 <Button x:Name="TomorrowQuick" Style="{StaticResource ChipBtn}" Click="TomorrowQuick_Click" Padding="10,5"
                         Content="{Binding [Actions.Later], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
+                <Button x:Name="PlanQuick" Style="{StaticResource ChipBtn}" Click="PlanQuick_Click" Padding="10,5" Margin="0,0,6,0"/>
+                <Button x:Name="BothQuick" Style="{StaticResource ChipBtn}" Click="BothQuick_Click" Padding="10,5" Margin="0,0,6,0"
+                        Content="{Binding [Time.Both], Source={x:Static svc:Loc.Instance}}"
+                        ToolTip="{Binding [Time.PreviewBoth], Source={x:Static svc:Loc.Instance}}"/>
                 <Button x:Name="DateQuick" Style="{StaticResource ChipBtn}" Click="DateQuick_Click" Padding="10,5"
                         Content="{Binding [Actions.Date], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
                 <Button x:Name="SaveQuery" Style="{StaticResource ChipBtn}" Click="SaveQuery_Click" Padding="10,5"
                         Content="{Binding [Lists.QuickSave], Source={x:Static svc:Loc.Instance}}" Margin="0,0,6,0"/>
             </WrapPanel>
         </StackPanel>
-        <DockPanel Grid.Row="4" MinHeight="29" Margin="0,8,0,0">
+        <DockPanel x:Name="Footer" Grid.Row="4" MinHeight="29" Margin="0,8,0,0">
             <Button x:Name="UndoAction" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Padding="9,4" Margin="6,0,0,0"
                     Content="{Binding [Actions.Undo], Source={x:Static svc:Loc.Instance}}" Visibility="Collapsed"
                     Click="UndoAction_Click"/>

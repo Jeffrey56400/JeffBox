@@ -217,6 +217,32 @@ public partial class MainWindow
         var capture = new MenuItem { Header = Loc.Get("Capture.Title") };
         capture.Click += (_, _) => OpenCapture();
         menu.Items.Add(capture);
+        menu.Items.Add(RuleCommand(Loc.Get("Kit.Title"), () => OpenToolbox()));
+        menu.Items.Add(RuleCommand(Loc.Get("Kit.ToolDrop"),()=>OpenDrop()));
+        menu.Items.Add(RuleCommand(Loc.Get("Kit.ToolDesk"),()=>OpenToolbox("Desk")));
+        var actions=RuleCommand(Loc.Get("Kit.ToolActions"),()=>OpenToolbox("Actions"));
+        menu.Items.Add(actions);
+        menu.Opened+=(_,_)=>actions.Visibility=_settings.Toolbox.Disabled.Contains("Actions")?Visibility.Collapsed:Visibility.Visible;
+        var unlock=RuleCommand(ToolFiles.T("显示并解锁贴窗","Show and unlock references"),UnlockPins);
+        var endShow=RuleCommand(ToolFiles.T("结束演示","End presentation"),StopPresentation);
+        menu.Items.Add(unlock);
+        menu.Items.Add(endShow);
+        var restricted=new List<MenuItem>();
+        menu.Closed+=(_,_)=>{
+            foreach(var item in restricted)item.IsEnabled=true;
+            restricted.Clear();
+        };
+        menu.Opened+=(_,_)=>{
+            if(Presenting)
+                foreach(var item in menu.Items.OfType<MenuItem>().Where(mi=>mi!=endShow && mi.IsEnabled))
+                {
+                    item.IsEnabled=false;
+                    restricted.Add(item);
+                }
+            unlock.Visibility=Pins.Count>0 && !Presenting ? Visibility.Visible : Visibility.Collapsed;
+            endShow.Visibility=Presenting ? Visibility.Visible : Visibility.Collapsed;
+        };
+        menu.Items.Add(RuleCommand(Loc.Get("Quick.Inbox"), () => ShowInbox()));
         var mini = new MenuItem { Header = Loc.Get("Focus.Mini") };
         mini.Click += (_, _) => ShowFocusBar();
         menu.Items.Add(mini);
@@ -236,6 +262,7 @@ public partial class MainWindow
 
     public void ShowFromTray()
     {
+        if(Presenting){_presenter?.Activate();return;}
         DismissFocusBar();
         bool firstShow = !_shownOnce;
         _shownOnce = true;
@@ -446,6 +473,7 @@ public partial class MainWindow
     void UpdateTrayText()
     {
         if (_tray == null) return;
+        if(Presenting){_tray.Text="JeffBox · "+Loc.Get("Kit.ToolPresent");return;}
         var parts = new List<string>(3) { Title };
         if (_pendingCount > 0)
             parts.Add(Loc.F("Shell.TrayPendingFmt", _pendingCount));
@@ -477,6 +505,7 @@ public partial class MainWindow
 
     public void ShowTrayWarning(string title, string msg)
     {
+        if(Presenting){_presentationWarning=(title,msg);return;}
         _trayBalloonClick = null;
         _trayBalloonIsReminder = false;
         _trayBalloonShownAt = Environment.TickCount64;
@@ -485,6 +514,7 @@ public partial class MainWindow
 
     public void ShowTrayInfo(string title, string msg, Action? onClick = null)
     {
+        if(Presenting)return;
         _trayBalloonClick = onClick;
         _trayBalloonIsReminder = false;
         _trayBalloonShownAt = Environment.TickCount64;

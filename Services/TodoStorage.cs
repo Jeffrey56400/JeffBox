@@ -119,10 +119,10 @@ public static class TodoStorage
             return new List<TodoItem>();
         }
 
-        string json;
+        ReadOnlyMemory<byte> json;
         try
         {
-            json = AtomicFile.ReadAllTextWithRetry(path);
+            json = AtomicFile.ReadJsonWithRetry(path);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -144,7 +144,7 @@ public static class TodoStorage
 
         try
         {
-            var items = JsonSerializer.Deserialize(json, TodoJsonContext.Default.ListTodoItem)
+            var items = JsonSerializer.Deserialize(json.Span, TodoJsonContext.Default.ListTodoItem)
                         ?? throw new JsonException("Expected a task array.");
             items.RemoveAll(i => i == null);
             foreach (var item in items)
@@ -177,6 +177,10 @@ public static class TodoStorage
         item.Details ??= "";
         item.Children ??= new List<TodoItem>();
         item.Children.RemoveAll(c => c == null);
+        if (item.SourceNote != null) item.SourceNote = item.SourceNote.InCurrentProfile();
+        if (item.AdditionalSources != null)
+            item.AdditionalSources = item.AdditionalSources.Where(n=>n != null && !string.IsNullOrWhiteSpace(n.FilePath))
+                .Select(n=>n.InCurrentProfile()).ToList();
 
         if (item.SubTasks is { Count: > 0 })
         {

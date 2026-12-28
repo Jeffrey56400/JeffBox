@@ -78,6 +78,7 @@ public sealed partial class Loc
         ["Md.EditorName"] = ("笔记编辑器", "Markdown editor"),
         ["Md.SplitHandleName"] = ("调整分栏比例", "Resize split pane"),
         ["Md.FindInDocName"] = ("文档内查找", "Find in document"),
+        ["Md.Replace"] = ("查找和替换", "Find and replace"),
         ["Md.SearchResultsName"] = ("跨文档搜索结果", "Cross-document search results"),
         ["Md.OutlineToggleTip"] = ("显示 / 隐藏文档大纲", "Show or hide document outline"),
         ["Md.OutlineEmptyTip"] = ("当前文档暂无标题大纲", "No headings in current document"),

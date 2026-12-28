@@ -19,7 +19,7 @@ public partial class MainWindow
         var title = choice == EntryChoice.Literal ? lines[0].Trim() : EntryPlan.SelectionTitle(lines[0]);
         if (title.Length == 0) return false;
         if (note != null && _all.SelectMany(v => v.Flatten()).FirstOrDefault(
-                v => v.Item.SourceNote?.Matches(note) == true) is { } existing)
+                v => v.Item.Sources().Any(l => l.Matches(note))) is { } existing)
         {
             if (await Views.ThemeDialog.ConfirmAsync(Loc.Get("Notes.AlreadyLinked")) && FindVmById(existing.Id) is { } live)
                 RevealTask(live);
@@ -55,7 +55,7 @@ public partial class MainWindow
 
     internal IEnumerable<TodoViewModel> LinkedTasks(string filePath) =>
         _all.SelectMany(t => t.Flatten()).Where(t =>
-            string.Equals(t.Item.SourceNote?.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
+            t.Item.Sources().Any(link => string.Equals(link.FilePath, filePath, StringComparison.OrdinalIgnoreCase)));
 
     internal void OpenLinkedTask(Guid id)
     {
@@ -80,12 +80,32 @@ public partial class MainWindow
     async void SourceNoteBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_detailVm is not { } task || task.Item.SourceNote is not { } note) return;
+        var sources = task.Item.Sources().ToArray();
+        if (sources.Length > 1)
+        {
+            var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = SourceNoteBtn,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, MaxWidth = 430 };
+            foreach (var source in sources)
+            {
+                var label = source.Quote?.Length > 0 ? source.Quote : Path.GetFileName(source.FilePath);
+                var option = new System.Windows.Controls.MenuItem { Header = label.Replace("_","__"), ToolTip = source.FilePath };
+                option.Click += async (_,_) => await ShowNoteSource(task,source);
+                menu.Items.Add(option);
+            }
+            menu.IsOpen = true;
+            return;
+        }
+        await ShowNoteSource(task,note);
+    }
+
+    async Task ShowNoteSource(TodoViewModel task, NoteLink note)
+    {
         try
         {
             if (!await Task.Run(() => MdDraftStore.IsAcceptableDraftFilePath(note.FilePath)))
             {
                 if (await Views.ThemeDialog.ConfirmAsync(Loc.Get("Notes.RelinkPrompt"), Loc.Get("Notes.Attach")))
-                    await RelinkAsync(task);
+                    await RelinkAsync(task,note);
                 return;
             }
             if (_detailVm == task && await EnsureMdView().OpenAtAsync(note.FilePath, note.Line, note))
@@ -100,15 +120,22 @@ public partial class MainWindow
         catch (Exception ex) { await ReportSourceErrorAsync(ex); }
     }
 
-    async Task RelinkAsync(TodoViewModel task)
+    async Task RelinkAsync(TodoViewModel task, NoteLink? selected = null)
     {
-        if (task.Item.SourceNote is not { } note) return;
+        if ((selected ?? task.Item.SourceNote) is not { } note) return;
         var dlg = new OpenFileDialog { Filter = Loc.Get("FilterMd"), Title = Loc.Get("Notes.PickLink") };
         if (dlg.ShowDialog(this) != true || !MdDraftStore.IsAcceptableDraftFilePath(dlg.FileName)) return;
         int line = await Task.Run(() => note.Locate(MdFileIo.ReadSmart(dlg.FileName).Text));
         if (_detailVm != task) return;
-        task.Item.SourceNote = note with { FilePath = dlg.FileName, Line = line };
-        SourceNoteBtn.ToolTip = dlg.FileName;
+        var replacement = note with { FilePath = dlg.FileName, Line = line, ManagedFolder = NoteLink.FolderOf(dlg.FileName) };
+        if (task.Item.SourceNote == note)
+        {
+            task.Item.SourceNote = replacement;
+            SourceNoteBtn.ToolTip = dlg.FileName;
+        }
+        else if (task.Item.AdditionalSources is { } links && links.IndexOf(note) is int i && i >= 0)
+            links[i] = replacement;
+        else return;
         ScheduleTodoSave(false);
     }
 

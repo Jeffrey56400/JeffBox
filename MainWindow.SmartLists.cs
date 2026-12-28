@@ -42,6 +42,7 @@ public partial class MainWindow
             return false;
         }
         _smartOptions = null;
+        _launchView?.RefreshProject();
         RefreshSmartBar(new(_filter, _quickFilter, _searchQuery, _sortMode));
         return true;
     }

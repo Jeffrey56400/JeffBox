@@ -23,6 +23,7 @@ internal static class TestClipboard
         if (Mode == "isolated") IsolatedClipboard.Start();
         if (RealDesktop) return;
         AppClipboard.ReadOverride = () => _data;
+        AppClipboard.ImageWriteOverride = SetImage;
         AppClipboard.WriteOverride = text => SetData(DataFormats.UnicodeText, text);
     }
 

@@ -1,0 +1,44 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.ProjectLinksWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="clr-namespace:TodoApp.Services" xmlns:views="clr-namespace:TodoApp.Views"
+    Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+    Title="{Binding [P.Project], Source={x:Static svc:Loc.Instance}}"
+    Width="566" Height="536" MinWidth="430" MinHeight="365">
+    <DockPanel Margin="19,15">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button IsCancel="True" Style="{StaticResource GhostBtn}" Content="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}" Margin="0,0,12,0"/>
+            <Button x:Name="Apply" Style="{StaticResource AddBtn}" Click="Confirm_Click" Content="{Binding [Style.Apply], Source={x:Static svc:Loc.Instance}}" Padding="15,7"/>
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,8,0">
+                <Border Background="{DynamicResource Surface2}" CornerRadius="10" Padding="13,11">
+                    <StackPanel>
+                        <DockPanel>
+                            <CheckBox x:Name="Pinned" DockPanel.Dock="Right" Style="{StaticResource SwitchCheck}" Margin="10,0,0,0"
+                                      AutomationProperties.Name="{Binding [P.PinWork],Source={x:Static svc:Loc.Instance}}"/>
+                            <TextBlock Text="{Binding [P.PinWork],Source={x:Static svc:Loc.Instance}}" FontSize="14" VerticalAlignment="Center"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" TextWrapping="Wrap"/>
+                        </DockPanel>
+                        <TextBlock Margin="0,6,0,0" Text="{Binding [P.PinHint], Source={x:Static svc:Loc.Instance}}" FontSize="12"
+                                   TextWrapping="Wrap" Foreground="{DynamicResource TextSub}"/>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="{Binding [P.LinkList],Source={x:Static svc:Loc.Instance}}" FontWeight="SemiBold" Margin="0,15,0,6" Foreground="{DynamicResource TextMain}"/>
+                <ComboBox x:Name="Lists" Style="{StaticResource FlatCombo}" DisplayMemberPath="Name" AutomationProperties.Name="{Binding [P.LinkList],Source={x:Static svc:Loc.Instance}}"/>
+                <TextBlock Text="{Binding [P.LinkNote],Source={x:Static svc:Loc.Instance}}" FontWeight="SemiBold" Margin="0,14,0,6" Foreground="{DynamicResource TextMain}"/>
+                <TextBlock x:Name="PathLabel" Foreground="{DynamicResource TextSub}" TextTrimming="CharacterEllipsis"/>
+                <WrapPanel Margin="0,8,0,3">
+                    <Button x:Name="Choose" Click="Choose_Click" Style="{StaticResource ChipBtn}" Margin="0,0,6,4" Content="{Binding [P.PickFile],Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="Current" Click="Current_Click" Style="{StaticResource ChipBtn}" Margin="0,0,6,4" Content="{Binding [P.UseOpen],Source={x:Static svc:Loc.Instance}}"/>
+                    <Button Click="Unlink_Click" Style="{StaticResource GhostBtn}" Content="{Binding [P.NoLink],Source={x:Static svc:Loc.Instance}}"/>
+                </WrapPanel>
+                <TextBlock Text="{Binding [P.Section],Source={x:Static svc:Loc.Instance}}" FontWeight="SemiBold" Margin="0,6,0,6" Foreground="{DynamicResource TextMain}"/>
+                <ComboBox x:Name="Headings" Style="{StaticResource FlatCombo}" DisplayMemberPath="Name" AutomationProperties.Name="{Binding [P.Section],Source={x:Static svc:Loc.Instance}}"/>
+                <TextBlock x:Name="Notice" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Accent}" FontSize="12"/>
+                <TextBlock Text="{Binding [P.LinkInfo],Source={x:Static svc:Loc.Instance}}" Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextSub}" FontSize="12"/>
+                <TextBlock Text="{Binding [P.NoHistory],Source={x:Static svc:Loc.Instance}}" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextSub}" FontSize="12"/>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</views:ToolWindowBase>

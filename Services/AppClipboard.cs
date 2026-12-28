@@ -28,6 +28,12 @@ internal static class AppClipboard
         : GetDataObject()?.GetDataPresent(DataFormats.Bitmap) == true;
     public static BitmapSource? GetImage() => ReadOverride == null ? Clipboard.GetImage()
         : GetDataObject()?.GetData(DataFormats.Bitmap) as BitmapSource;
+    internal static Action<BitmapSource>? ImageWriteOverride { get; set; }
+    internal static void SetImage(BitmapSource image)
+    {
+        if (ImageWriteOverride is { } write) write(image);
+        else Clipboard.SetImage(image);
+    }
     public static void SetText(string text)
     {
         if (WriteOverride is { } write) write(text);

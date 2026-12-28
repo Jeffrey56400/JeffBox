@@ -6,9 +6,21 @@
 
 ![.NET 10](https://img.shields.io/badge/.NET-10-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
-**[Download v1.4.0](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.4.0)** · [Release notes](docs/release-notes-v1.4.0.md) · [Upgrade and recovery guide](docs/upgrade-1.4.0.md) · [Verification report](docs/verification-v1.4.0.md)
+**[Download JeffBox 1.5.0](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.5.0)** · [Release notes](docs/release-notes-v1.5.0.md) · [Upgrade and recovery](docs/upgrade-1.5.0.md) · [Verification report](docs/verification-v1.5.0.md)
 
-Press `Ctrl+K` to search tasks, notes, shortcuts and workspaces. Click a search filter to keep your query and narrow the results. Click it again to search everything. You can also type `t:`, `n:`, `a:`, `w:` or `>`.
+For Windows x64, choose the [offline installer](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-Setup-1.5.0.exe) or [portable Fast ZIP](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.zip). Both include the .NET 10 desktop runtime.
+
+**[Appearance, planning and review](docs/refine-1.4.0.md#english-quick-guide)** · Preview new surfaces, schedule tasks in a different order, align inserted lines, inspect peaks and missing values, and review local speech alternatives.
+
+**[Find commands, compare files and undo changes](docs/polish-1.4.0.md#english-quick-guide)** · Press `Ctrl+F` inside a tool to locate an action, `Ctrl+H` in a note to preview replacements, or Ctrl-select tasks to plan them together.
+
+**[Desk and workflows](docs/studio-1.4.0.md#english-quick-guide)** · In 1.5.0 you can send files from the inbox or drop window to a tool. Choose **Desk** to resume a draft, check available time, restore a project scene or find a setting.
+
+**[Toolbox guide](docs/toolbox-1.4.0.md#english-quick-guide)** · Open the sidebar, tray menu or `Ctrl+K` to reach 20 on-demand tools for job monitoring, delivery and table checks, live references, visual guides, temporary phone transfers and personal records.
+
+Version 1.5.0 includes [Quick inbox, calculations, templates, scheduling and focus review](docs/inbox-1.4.0.md#english-quick-guide) and [linked workspaces, checklist import, time planning, launcher organization and route testing](docs/projects-1.4.0.md#english-quick-guide).
+
+Press `Ctrl+K` to search tasks, notes, shortcuts and workspaces. Click a search filter to keep your query and narrow the results. Click it again to search everything. You can also type `t:`, `n:`, `a:`, `w:` or `>`. Use `q:` to search quick notes and `=` to open the calculator.
 
 Right-click the tray icon and choose Quick search to open the compact window. The global binding is optional. In the main window, `Ctrl+K` still opens full search. Use `Ctrl+Enter` for the selected item's quick action. Save task filters as smart lists, drag a timeline entry to a weekday or the time ruler, and preview launcher spacing or reading styles before applying changes.
 
@@ -32,7 +44,7 @@ Right-click the tray icon and choose Quick search to open the compact window. Th
 - **Batch loading and virtualization.** Task statistics are computed in batches. Notes render visible preview blocks and outline rows on demand.
 - **Windows appearance.** A Mica backdrop and rounded corners on supported Windows 11 systems, solid surfaces on Windows 10, eight accent options and a custom hex color. Light, dark and system modes are supported.
 
-## Highlights in 1.4.0
+## Everyday actions in 1.5.0
 
 - Check workspace targets, relink a missing step, skip it for a run, or opt into reusing a matching local application window.
 - In Recovery, restore a copy of one task tree, a shortcut category or a saved draft. Review transfer and verification events under update settings.
@@ -111,22 +123,25 @@ Right-click the tray icon and choose Quick search to open the compact window. Th
 
 ## Getting started
 
-**Option 1 — grab a release (or installer)**
+**Download 1.5.0 for Windows x64**
 
-For Windows x64, the [offline installer](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe) includes the .NET 10 desktop runtime. To run without installing, download the [Fast executable](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe).
+Choose one build. Use the installer to upgrade an installed copy. For a portable copy, extract the Fast ZIP and run the executable. [Upgrade and backup guide](docs/upgrade-1.5.0.md#english)
+
+[All files](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.5.0) · [Previous releases](https://github.com/Jeffrey56400/JeffBox/releases) · [1.4.0 release notes](docs/release-notes-v1.4.0.md)
 
 | Profile | File | When to use |
 |---|---|---|
-| Recommended installer | [`JeffBox-Setup-1.4.0.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe) | Installs the bundled Fast build. No separate runtime download. |
-| FrameworkDependent | [`JeffBox.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox.exe) | Smallest file. Requires .NET Desktop Runtime 10 x64. |
-| SelfContainedFast | [`JeffBox-SelfContainedFast.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe) | Includes the runtime, with faster startup than the compressed build. |
-| SelfContained | [`JeffBox-SelfContained.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContained.exe) | Includes a compressed runtime for smaller offline downloads. |
+| Recommended installer | [`JeffBox-Setup-1.5.0.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-Setup-1.5.0.exe) | Installs the bundled Fast build. No separate runtime download. |
+| FrameworkDependent | [`JeffBox.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox.exe) | Smallest file. Requires .NET Desktop Runtime 10 x64. |
+| SelfContainedFast | [`JeffBox-SelfContainedFast.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.exe) | Includes the runtime, with faster startup than the compressed build. |
+| Fast ZIP | [`JeffBox-SelfContainedFast.zip`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.zip) | Smaller download. Extract the same Fast executable before running. |
+| SelfContained | [`JeffBox-SelfContained.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContained.exe) | Includes a compressed runtime for smaller offline downloads. |
 
 - The per-user installer places the Fast executable in `%LOCALAPPDATA%\Programs\JeffBox` and offers optional shortcuts and sign-in startup.
 - Installed copies update with the offline installer. Standalone Fast copies prefer `JeffBox-SelfContainedFast.zip`, checking both the archive and its executable against the release digests. They can use the full EXE when the archive is unavailable.
-- Release outputs include [`SHA256SUMS.txt`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/SHA256SUMS.txt) and [`latest.json`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/latest.json) for integrity checks and update discovery. Choose just one build or the installer.
+- Release outputs include [`SHA256SUMS.txt`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/SHA256SUMS.txt) and [`latest.json`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/latest.json) for integrity checks and update discovery. Choose just one build or the installer.
 
-**Option 2 — build & publish from source**
+**Build and publish from source**
 
 ```bash
 git clone https://github.com/Jeffrey56400/JeffBox.git
@@ -234,6 +249,7 @@ JeffBox/
 - [x] Standalone click-through Hardware Monitor Overlay (CPU/GPU usage & temp, RAM/VRAM, live network speed & disk usage, custom visible metrics with selective probing, 9–22 pt font scaling, temporary drag-unlock repositioning, multi-monitor mixed-DPI placement, 0%–95% opacity, horizontal/vertical layouts & dedicated global hotkey)
 - [x] v1.3: Windows 11 Fluent UI Overhaul & Win10 seamless fallback (adaptive Mica / 3-tier solid shell, 5 WCAG-verified accent presets with live Follow System DWM accent clamping, Win11 two-column Settings Center, de-nested Todo subtask tree & responsive split/overlay right detail drawer, Notes Fluent CommandBar + 3-state view switcher + reader typography, Launcher search-first header + `Alt+1..9` keycap badges + Grid/Compact List dual view)
 - [x] v1.4.0 adds the recovery center, trash, Quick search, note backlinks, workspaces, fallback update routes and .NET 10.
+- [x] v1.5.0 adds Inbox, Desk, 20 tools and appearance controls, with improvements to scheduling, document comparisons, large launcher categories and alternate update routes.
 Feature requests and feedback are welcome in Issues (中文/English).
 
 ## Contributing

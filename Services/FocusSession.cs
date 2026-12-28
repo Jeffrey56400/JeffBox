@@ -8,17 +8,20 @@ internal readonly record struct DailyFocus(TodoViewModel? Next, int Completed, i
     public double Fraction => Total == 0 ? 0 : (double)Completed / Total;
 
     // Include unscheduled work and overdue tasks. A future recurrence stays out of today's queue.
-    public static DailyFocus From(ObservableCollection<TodoViewModel> roots, DateTime today)
+    public static DailyFocus From(ObservableCollection<TodoViewModel> roots, DateTime today,
+        TodoQueryOptions? scope = null, DateTime? asOf = null)
     {
         TodoViewModel? next = null;
+        var terms = TodoQuery.SplitTerms(scope?.Search);
         int done = 0, pending = 0;
         void Visit(TodoViewModel row)
         {
-            if (row.IsDone)
+            bool included = scope == null || TodoQuery.MatchNode(row.Item, scope, asOf ?? today, terms);
+            if (row.IsDone && included)
             {
-                if (row.CompletedAt?.Date == today) done++;
+                if (scope != null || row.CompletedAt?.Date == today) done++;
             }
-            else if (row.DueAt is not DateTime due || due.Date <= today)
+            else if (included && (scope != null || NextAt(row) is not DateTime due || due.Date <= today))
             {
                 pending++;
                 if (next == null || Precedes(row, next)) next = row;
@@ -29,9 +32,12 @@ internal readonly record struct DailyFocus(TodoViewModel? Next, int Completed, i
         return new(next, done, pending);
     }
 
+    internal static DateTime? NextAt(TodoViewModel row) =>
+        row.Item.PlanAt is DateTime start && (row.DueAt == null || start < row.DueAt) ? start : row.DueAt;
+
     static bool Precedes(TodoViewModel a, TodoViewModel b)
     {
-        int cmp = (a.DueAt ?? DateTime.MaxValue).CompareTo(b.DueAt ?? DateTime.MaxValue);
+        int cmp = (NextAt(a) ?? DateTime.MaxValue).CompareTo(NextAt(b) ?? DateTime.MaxValue);
         return cmp < 0 || cmp == 0 && a.Priority > b.Priority;
     }
 }

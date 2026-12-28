@@ -400,6 +400,9 @@
                                         Content="{Binding [Md.Export], Source={x:Static svc:Loc.Instance}}"
                                         AutomationProperties.Name="{Binding [Md.Export], Source={x:Static svc:Loc.Instance}}"
                                         Click="ExportBtn_Click" />
+                                <Button x:Name="ReplaceText" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE8AB;" Uid="Ctrl+H"
+                                        Content="{Binding [Md.Replace], Source={x:Static svc:Loc.Instance}}"
+                                        AutomationProperties.Name="{Binding [Md.Replace], Source={x:Static svc:Loc.Instance}}" Click="ReplaceText_Click"/>
                                 <Button x:Name="SearchDocsBtn" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE721;" Uid="Ctrl+Shift+F"
                                         Content="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}"
                                         AutomationProperties.Name="{Binding [Md.SearchDocs], Source={x:Static svc:Loc.Instance}}"
@@ -410,6 +413,16 @@
                                         Content="{Binding [Notes.ToTask], Source={x:Static svc:Loc.Instance}}"
                                         AutomationProperties.Name="{Binding [Notes.ToTask], Source={x:Static svc:Loc.Instance}}"
                                         Click="ToTaskBtn_Click" />
+                                <Button x:Name="MakeCard" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE82D;"
+                                        Content="{Binding [Kit.ToolCards], Source={x:Static svc:Loc.Instance}}" Click="MakeCard_Click"/>
+                                <Button x:Name="TemplateButton" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE8A1;"
+                                        Content="{Binding [Tpl.Menu], Source={x:Static svc:Loc.Instance}}"
+                                        AutomationProperties.Name="{Binding [Tpl.Title], Source={x:Static svc:Loc.Instance}}"
+                                        Click="TemplateButton_Click"/>
+                                <Button x:Name="ExtractChecklist" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE9F9;"
+                                        Content="{Binding [P.Extract], Source={x:Static svc:Loc.Instance}}"
+                                        AutomationProperties.Name="{Binding [P.Extract], Source={x:Static svc:Loc.Instance}}"
+                                        Click="ExtractChecklist_Click" />
                                 <Button x:Name="CleanAssetsBtn" Style="{StaticResource MdFlyoutMenuBtn}" Tag="&#xE74D;"
                                         Content="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
                                         AutomationProperties.Name="{Binding [Md.CleanOrphanImages], Source={x:Static svc:Loc.Instance}}"
@@ -424,6 +437,17 @@
 
         <!-- 次行轻量状态条（脏指示圆点 + 路径 + 字数行数摘要 / Ctrl+F 搜索浮条） + 外部修改提示条 -->
         <StackPanel Grid.Row="1">
+            <Border x:Name="BatchResult" Visibility="Collapsed" Background="{DynamicResource Surface2}" CornerRadius="8" Padding="8,5" Margin="0,5,0,0">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Click="DismissBatch_Click" Style="{StaticResource GhostBtn}" Content="&#xE711;" FontFamily="{StaticResource IconFont}"
+                            AutomationProperties.Name="{Binding [Actions.Abort], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button DockPanel.Dock="Right" x:Name="UndoBatch" Click="UndoBatch_Click" Style="{StaticResource GhostBtn}" Content="{Binding [P.ExtractUndo], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button DockPanel.Dock="Right" x:Name="ViewBatch" Click="ViewBatch_Click" Style="{StaticResource ChipBtn}" Content="{Binding [P.ExtractShow], Source={x:Static svc:Loc.Instance}}"/>
+                    <TextBlock x:Name="BatchStatus" Foreground="{DynamicResource TextMain}" Margin="4,0" TextWrapping="Wrap" MaxHeight="47"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+            </Border>
             <Grid Margin="2,6,2,6" MinHeight="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -467,6 +491,13 @@
                             AutomationProperties.Name="{Binding [Reader.Links], Source={x:Static svc:Loc.Instance}}"/>
                     <Button x:Name="ReadingBtn" Click="Reading_Click" Style="{StaticResource GhostBtn}" Padding="7,5" FontFamily="{StaticResource IconFont}" Content="&#xE736;"/>
                 </StackPanel>
+                <StackPanel x:Name="SelectionTools" Grid.Column="1" Visibility="Collapsed" Orientation="Horizontal">
+                    <Button Style="{StaticResource GhostBtn}" Padding="6,3" FontSize="12" Click="ToTaskBtn_Click"
+                            Content="{Binding [Kit.SelTodo], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="NoteSelectionCard" Style="{StaticResource GhostBtn}" Padding="6,3" FontSize="12" Click="MakeCard_Click"
+                            Content="{Binding [Kit.SelCard], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="StageSelection" Style="{StaticResource ChipBtn}" Padding="6,3" FontSize="12" Click="StageSelection_Click"/>
+                </StackPanel>
                 <TextBlock x:Name="StatusSummaryTb" Grid.Column="1" FontSize="11"
                            Foreground="{DynamicResource TextFaint}"
                            VerticalAlignment="Center"
@@ -475,6 +506,9 @@
                         <Style TargetType="TextBlock">
                             <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
+                                <DataTrigger Binding="{Binding Visibility, ElementName=SelectionTools}" Value="Visible">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding Visibility, ElementName=CommandBarBorder}" Value="Collapsed">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>

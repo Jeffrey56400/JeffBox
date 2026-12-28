@@ -13,6 +13,7 @@ public partial class MainWindow
     Point _downPoint;
     bool _movingSchedule;
     DateTime? _dragOriginal;
+    int _dragPlanMinutes;
     Func<bool>? _undoSchedule;
 
     internal static TimeSpan TimelineTimeAt(double x, double width, bool precise)
@@ -28,7 +29,8 @@ public partial class MainWindow
         if (!_timelineMode || !CanCapture || sender is not Button { DataContext: TimelineRow row } button || row.Task.IsDone) return;
         _dragStart = button;
         _dragSchedule = row.Task;
-        _dragOriginal = row.Task.DueAt;
+        _dragOriginal = row.WorkStart ?? row.Task.DueAt;
+        _dragPlanMinutes = row.WorkStart.HasValue ? row.Task.Item.EstimatedMinutes : 0;
         _downPoint = e.GetPosition(this);
     }
 
@@ -92,15 +94,27 @@ public partial class MainWindow
         return candidate;
     }
 
-    void TimelinePointerUp(object sender, MouseButtonEventArgs e)
+    async void TimelinePointerUp(object sender, MouseButtonEventArgs e)
     {
         if (!_movingSchedule || _dragSchedule == null) { CancelScheduleDrag(); return; }
         e.Handled = true;
         var target = ShowTimeTarget(e.GetPosition(this), Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
         var task = _dragSchedule;
         var prior = _dragOriginal;
+        int minutes = _dragPlanMinutes;
         CancelScheduleDrag();
-        if (target.HasValue && task.DueAt == prior) MoveScheduledTask(task,target.Value);
+        if (!target.HasValue) return;
+        var before = TaskSchedule.From(task.Item);
+        var part = minutes > 0 ? MovePart.Plan : MovePart.Deadline;
+        if (before.Move(target.Value, part, target.Value.TimeOfDay) is { Late: true } next &&
+            (!await Views.ThemeDialog.ConfirmAsync(next.Summary(true) + Environment.NewLine +
+                Loc.F("P.PlanLate",next.Due!.Value.ToString("g")), Loc.Get("Time.AskLate")) ||
+                TaskSchedule.From(task.Item) != before)) return;
+        if (minutes > 0)
+        {
+            if (task.Item.PlanAt == prior && task.Item.EstimatedMinutes == minutes) MovePlannedTask(task,target.Value);
+        }
+        else if (task.DueAt == prior) MoveScheduledTask(task,target.Value);
     }
 
     void TimelineCaptureLost(object sender, MouseEventArgs e)
@@ -122,6 +136,7 @@ public partial class MainWindow
         _dragStart = null;
         _dragSchedule = null;
         _dragOriginal = null;
+        _dragPlanMinutes = 0;
         if (!_movingSchedule) return;
         _movingSchedule = false;
         if (_dayHover != null) _dayHover.Tag = null;
@@ -135,18 +150,36 @@ public partial class MainWindow
     {
         if (!_timelineMode || task.IsDone || task.DueAt == target || !CanCapture || FindVmById(task.Id) != task) return false;
         var row = new SearchResult(SearchKind.Todo,task.Id.ToString(),task.Text,"");
-        var result = ChangeSearchTask(row,target.Date,target.TimeOfDay);
+        var result = MoveSearchTask(row,target.Date,MovePart.Deadline,target.TimeOfDay,allowLate: true);
         if (result.Undo == null) { PresentStorageSaveFailure(); return false; }
+        return RememberTimeMove(task,target,result,false);
+    }
+
+    internal bool MovePlannedTask(TodoViewModel task,DateTime target)
+    {
+        if (!_timelineMode || !CanCapture || task.IsDone || task.Item.PlanAt == null ||
+            task.Item.PlanAt == target || FindVmById(task.Id) != task) return false;
+        var block = new TimeBlock(target,task.Item.EstimatedMinutes);
+        if (!block.Valid) return false;
+        if (PlannerFor(task).Conflict(block) != null) { OpenTimePlan(task,target);return false; }
+        var result = SetTimePlan(task,target,block.Minutes);
+        if (result.Undo == null) { PresentStorageSaveFailure(); return false; }
+        return RememberTimeMove(task,target,result,true);
+    }
+
+    bool RememberTimeMove(TodoViewModel task,DateTime target,QuickChange result,bool planned)
+    {
         var previousDate = _timelineDate;
         _undoSchedule = () =>
         {
-            if (!result.Undo()) return false;
+            if (result.Undo?.Invoke() != true) return false;
             ShowTimelineDay(previousDate);
             return true;
         };
         UndoTimeMove.ToolTip = Loc.F("Drag.Moved",target.ToString("MM/dd HH:mm"));
         UndoTimeMove.Visibility = Visibility.Visible;
-        RevealTimelineTask(task);
+        if (planned) RevealTimelineTask(task);
+        else { _timelineDate = target.Date; _timelineReveal = task.Id; RequestTimelineRefresh(); }
         Motion.Pulse(UndoTimeMove);
         return true;
     }

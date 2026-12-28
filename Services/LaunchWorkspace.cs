@@ -1,3 +1,5 @@
+using TodoApp.Models;
+
 namespace TodoApp.Services;
 
 public sealed class LaunchWorkspace
@@ -6,15 +8,30 @@ public sealed class LaunchWorkspace
     public string Name { get; set; } = "";
     public List<WorkspaceStep> Steps { get; set; } = [];
 
-    internal LaunchWorkspace Copy() => new() { Id = Id, Name = Name, Steps = [.. Steps] };
+    public string? SmartListId { get; set; }
+    public NoteLink? Note { get; set; }
+    public bool Pinned { get; set; }
+    public override string ToString() => Name;
+
+    internal LaunchWorkspace Copy() => new()
+    {
+        Id = Id, Name = Name, Steps = [.. Steps], SmartListId = SmartListId, Note = Note, Pinned = Pinned
+    };
 
     internal static void Normalize(LauncherData data)
     {
         data.Workspaces ??= [];
         data.Workspaces.RemoveAll(w => w == null || string.IsNullOrWhiteSpace(w.Name));
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool pinned = false;
         foreach (var w in data.Workspaces)
         {
+            if (pinned) w.Pinned = false;
+            pinned |= w.Pinned;
+            if (string.IsNullOrWhiteSpace(w.SmartListId)) w.SmartListId = null;
+            if (w.Note is { } note)
+                w.Note = string.IsNullOrWhiteSpace(note.FilePath) ? null :
+                    note with { Line = Math.Max(0,note.Line), Quote = note.Quote ?? "" };
             if (string.IsNullOrWhiteSpace(w.Id) || !keys.Add(w.Id))
             {
                 w.Id = Guid.NewGuid().ToString("N");

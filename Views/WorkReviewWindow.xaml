@@ -1,0 +1,115 @@
+<views:ToolWindowBase x:Class="TodoApp.Views.WorkReviewWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="clr-namespace:TodoApp.Services" xmlns:views="clr-namespace:TodoApp.Views"
+    Style="{StaticResource ToolWindow}" WindowStartupLocation="CenterOwner"
+    Title="{Binding [Hours.Title], Source={x:Static svc:Loc.Instance}}"
+    Width="615" Height="685" MinWidth="436" MinHeight="425">
+    <views:ToolWindowBase.Resources>
+        <Style x:Key="HourField" TargetType="TextBox" BasedOn="{StaticResource ToolInput}">
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Width" Value="79"/>
+            <Setter Property="Margin" Value="0,0,14,5"/>
+            <Setter Property="MaxLength" Value="5"/>
+        </Style>
+        <Style x:Key="Quiet" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextSub}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Margin" Value="0,3,0,5"/>
+        </Style>
+        <Style x:Key="ReviewHeading" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
+        </Style>
+    </views:ToolWindowBase.Resources>
+    <DockPanel Margin="20,14">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button x:Name="SaveHours" DockPanel.Dock="Right" Click="Save_Click" Content="{Binding [Save], Source={x:Static svc:Loc.Instance}}" Padding="20,7" Style="{StaticResource AddBtn}"/>
+            <Button DockPanel.Dock="Right" IsCancel="True" Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}" Margin="0,0,9,0" Style="{StaticResource GhostBtn}"/>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="{DynamicResource Danger}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,10,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Style="{StaticResource ChipBtn}" x:Name="Weekdays" Click="Preset_Click" Content="{Binding [Hours.Week], Source={x:Static svc:Loc.Instance}}"/>
+                        <Button Style="{StaticResource ChipBtn}" Click="Preset_Click" Margin="6,0,0,0" Content="{Binding [Hours.Revert], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource ReviewHeading}" Text="{Binding [Hours.Set], Source={x:Static svc:Loc.Instance}}"/>
+                </DockPanel>
+                <TextBlock Style="{StaticResource Quiet}" Text="{Binding [Hours.Scope], Source={x:Static svc:Loc.Instance}}"/>
+                <WrapPanel x:Name="Days" Margin="0,7,0,7"/>
+                <WrapPanel>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding [Hours.From], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBox x:Name="Start" Style="{StaticResource HourField}" AutomationProperties.Name="{Binding [Hours.From], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding [Hours.To], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBox x:Name="End" Style="{StaticResource HourField}" AutomationProperties.Name="{Binding [Hours.To], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding [Hours.Buffer], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBox x:Name="Buffer" HorizontalAlignment="Left" Style="{StaticResource HourField}" MaxLength="3" AutomationProperties.Name="{Binding [Hours.Buffer], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                </WrapPanel>
+                <WrapPanel Margin="0,4,0,0">
+                    <CheckBox Style="{StaticResource ProjectCheck}" x:Name="Split" Content="{Binding [Hours.Split], Source={x:Static svc:Loc.Instance}}"
+                              Margin="0,0,15,5" VerticalAlignment="Center" Foreground="{DynamicResource TextBody}"/>
+                    <StackPanel Orientation="Horizontal" IsEnabled="{Binding IsChecked, ElementName=Split}">
+                        <TextBox x:Name="Pause" Style="{StaticResource HourField}" Margin="0,0,6,5" AutomationProperties.Name="{Binding [Hours.Pause], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBlock Style="{StaticResource Quiet}" Text="–" Margin="0,2,6,0"/>
+                        <TextBox x:Name="Resume" Style="{StaticResource HourField}" AutomationProperties.Name="{Binding [Hours.Resume], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                </WrapPanel>
+                <Border Height="1" Margin="0,12,0,12" Background="{DynamicResource Line}"/>
+                <TextBlock Style="{StaticResource ReviewHeading}" Text="{Binding [Week.Title], Source={x:Static svc:Loc.Instance}}"/>
+                <CheckBox x:Name="Track" Margin="0,10,0,2" Style="{StaticResource ProjectCheck}" Foreground="{DynamicResource TextBody}"
+                          Content="{Binding [Week.Opt], Source={x:Static svc:Loc.Instance}}"/>
+                <TextBlock Style="{StaticResource Quiet}" Text="{Binding [Week.Hint], Source={x:Static svc:Loc.Instance}}"/>
+                <DockPanel Margin="0,8,0,8">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Click="Now_Click" Content="{Binding [Week.Now], Source={x:Static svc:Loc.Instance}}"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="Previous" Style="{StaticResource ChipBtn}" FontFamily="{StaticResource IconFont}" Content="&#xE76B;" FontSize="11" Click="Week_Click"
+                                AutomationProperties.Name="{Binding [Week.Last], Source={x:Static svc:Loc.Instance}}"/>
+                        <TextBlock x:Name="WeekRange" Margin="12,0" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" VerticalAlignment="Center"/>
+                        <Button x:Name="Next" Style="{StaticResource ChipBtn}" FontFamily="{StaticResource IconFont}" Content="&#xE76C;" FontSize="11" Click="Week_Click"
+                                AutomationProperties.Name="{Binding [Week.Next], Source={x:Static svc:Loc.Instance}}"/>
+                    </StackPanel>
+                </DockPanel>
+                <Border Background="{DynamicResource Surface2}" Padding="13,9" CornerRadius="9">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="1.35*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding [Week.Group], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource Quiet}"/>
+                            <TextBlock Grid.Column="1" TextAlignment="Right" Text="{Binding [Week.Plan], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource Quiet}"/>
+                            <TextBlock Grid.Column="2" TextAlignment="Right" Text="{Binding [Week.Focus], Source={x:Static svc:Loc.Instance}}" Style="{StaticResource Quiet}"/>
+                        </Grid>
+                        <ItemsControl x:Name="Totals">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,4">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="1.35*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" Foreground="{DynamicResource TextMain}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Planned}" TextAlignment="Right" Foreground="{DynamicResource TextBody}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Logged}" TextAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="ReportError" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{DynamicResource Danger}"/>
+                    </StackPanel>
+                </Border>
+                <TextBlock Style="{StaticResource Quiet}" Margin="0,7,0,5" Text="{Binding [Week.Explain], Source={x:Static svc:Loc.Instance}}"/>
+                <WrapPanel>
+                    <Button x:Name="Clear" Style="{StaticResource GhostBtn}" Click="Clear_Click" Content="{Binding [Week.Clear], Source={x:Static svc:Loc.Instance}}"/>
+                    <TextBlock x:Name="Confirm" TextWrapping="Wrap" VerticalAlignment="Center" Margin="5,0" Visibility="Collapsed" Foreground="{DynamicResource Danger}" Text="{Binding [Week.Confirm], Source={x:Static svc:Loc.Instance}}"/>
+                    <Button x:Name="CancelClear" Style="{StaticResource GhostBtn}" Click="CancelClear_Click" Visibility="Collapsed" Content="{Binding [Cancel], Source={x:Static svc:Loc.Instance}}"/>
+                </WrapPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</views:ToolWindowBase>

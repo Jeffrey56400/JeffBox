@@ -91,6 +91,7 @@ public partial class MainWindow
     /// <summary>窗口重新可见时，把托盘里正在显示和排队的提醒改成窗口横幅。</summary>
     void PromoteTrayReminderToBanner()
     {
+        if(Presenting)return;
         if (BannerHost.Visibility == Visibility.Visible) return;
         if (!_reminderShowing && _pendingReminders.Count == 0) return;
         _trayReminderTimer.Stop();
@@ -384,7 +385,7 @@ public partial class MainWindow
 
     void PresentNextReminder()
     {
-        if (_reminderShowing) return;
+        if (Presenting || _reminderShowing) return;
         while (_pendingReminders.Count > 0)
         {
             var vm = _pendingReminders.Dequeue();

@@ -2,15 +2,23 @@ namespace TodoApp.Services;
 
 public sealed record AppearancePreferences
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SurfacePreferences? Surface { get; init; }
+    internal SurfacePreferences Style => (Surface ?? SurfacePreferences.Default).Normalize();
     public int IconSize { get; init; } = 36;
     public int IconGap { get; init; } = 5;
     public bool DenseGrid { get; init; }
+    public bool SimpleTasks { get; init; }
+    public bool MinimalLauncher { get; init; }
+    public bool Scenery { get; init; } = true;
+    public bool Adaptive { get; init; } = true;
     public int ReadingWidth { get; init; } = 820;
     public int ParagraphGap { get; init; }
     public string Paper { get; init; } = "theme";
 
     internal AppearancePreferences Normalize() => this with
     {
+        Surface = Style == SurfacePreferences.Default ? null : Style,
         IconSize = Math.Clamp(IconSize, 28, 52),
         IconGap = Math.Clamp(IconGap, 0, 15),
         ReadingWidth = Math.Clamp(ReadingWidth, 440, 1080),

@@ -21,6 +21,12 @@
                     Content="{Binding [Workspace.New], Source={x:Static svc:Loc.Instance}}" Click="New_Click" />
             <Button x:Name="DeleteWorkspace" Style="{StaticResource GhostBtn}" DockPanel.Dock="Bottom"
                     Content="{Binding [Delete], Source={x:Static svc:Loc.Instance}}" Click="Delete_Click" />
+            <Button x:Name="ProjectResume" Style="{StaticResource ChipBtn}" DockPanel.Dock="Bottom" Margin="0,6,0,3"
+                    CommandParameter="resume" Content="{Binding [P.Continue], Source={x:Static svc:Loc.Instance}}" Click="ProjectOpen_Click"/>
+            <Button x:Name="ProjectNote" Style="{StaticResource GhostBtn}" DockPanel.Dock="Bottom"
+                    CommandParameter="note" Content="{Binding [P.OpenNote], Source={x:Static svc:Loc.Instance}}" Click="ProjectOpen_Click"/>
+            <Button x:Name="ProjectList" Style="{StaticResource GhostBtn}" DockPanel.Dock="Bottom"
+                    CommandParameter="list" Content="{Binding [P.OpenTasks], Source={x:Static svc:Loc.Instance}}" Click="ProjectOpen_Click"/>
             <ListBox x:Name="Workspaces" Style="{StaticResource ToolList}" SelectionChanged="Workspace_Changed"
                      AutomationProperties.Name="{Binding [Workspace.Title], Source={x:Static svc:Loc.Instance}}">
                 <ListBox.ItemTemplate>
@@ -39,7 +45,13 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <StackPanel x:Name="EditorHeader">
-                <TextBlock Text="{Binding [Workspace.Name], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextSub}" />
+                <DockPanel>
+                    <Button x:Name="ProjectSettings" DockPanel.Dock="Right" Padding="7,3" FontSize="12"
+                            Style="{StaticResource GhostBtn}" Content="{Binding [P.ProjectConfig], Source={x:Static svc:Loc.Instance}}" Click="ProjectSettings_Click"/>
+                    <TextBlock x:Name="PinState" DockPanel.Dock="Right" Foreground="{DynamicResource Accent}" Margin="0,0,9,0"
+                               Text="{Binding [P.Pinned], Source={x:Static svc:Loc.Instance}}" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding [Workspace.Name], Source={x:Static svc:Loc.Instance}}" Foreground="{DynamicResource TextSub}" VerticalAlignment="Center"/>
+                </DockPanel>
                 <DockPanel Margin="0,5,0,11">
                     <Button DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Click="Save_Click" Margin="4,0,0,0"
                             Content="{Binding [Save], Source={x:Static svc:Loc.Instance}}" />

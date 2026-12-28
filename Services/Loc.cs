@@ -436,6 +436,14 @@ public sealed partial class Loc : INotifyPropertyChanged
             ToolStrings(),
             DesktopStrings(),
             ActionStrings(),
+            ProjectStrings(),
+            ScheduleStrings(),
+            ReviewStrings(),
+            InstantStrings(),
+            CaptureIndexStrings(),
+            InboxStrings(),
+            TemplatesStrings(),
+            ToolboxStrings(),
             LayoutStrings(),
         })
         {
@@ -448,6 +456,10 @@ public sealed partial class Loc : INotifyPropertyChanged
         }
         return map;
     }
+
+    internal static bool IsLabel(string key,string value)=>
+        ReferenceEquals(Zh.GetValueOrDefault(key),value) || ReferenceEquals(En.GetValueOrDefault(key),value) ||
+        Extra.TryGetValue(key,out var pair) && (ReferenceEquals(value,pair.Zh)||ReferenceEquals(value,pair.En));
 
     public static string Get(string key)
     {

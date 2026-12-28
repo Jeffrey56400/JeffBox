@@ -354,19 +354,28 @@ public class LauncherLayoutTests
             host.Width = host.MinWidth;
             host.Height = host.MinHeight;
             WpfStaHost.Pump();
-            foreach (var name in new[] { "LayoutTabs", "LayoutSidebar", "LayoutFocus" })
-            {
-                var button = Part<Button>(launcher, name);
-                Assert.True(button.IsVisible);
-                Assert.True(button.ActualWidth > 25);
-                var x = button.TranslatePoint(new Point(), launcher).X;
-                Assert.True(x >= 0 && x + button.ActualWidth <= launcher.ActualWidth + 1);
-            }
+            var switcher=Part<Button>(launcher,"CompactViewMenu");
+            Assert.True(switcher.IsVisible && switcher.ActualWidth>25);
+            var x=switcher.TranslatePoint(new Point(),launcher).X;
+            Assert.InRange(x,0,launcher.ActualWidth-switcher.ActualWidth+1);
+            var menu=launcher.CompactOptions();
+            menu.PlacementTarget=switcher;menu.IsOpen=true;WpfStaHost.Pump();
+            Assert.True(menu.IsOpen);
+            menu.IsOpen=false;
+            var options=menu.Items.OfType<MenuItem>().Where(o=>o.Tag is string).ToList();
+            Assert.Equal(new[]{"tabs","sidebar","focus","grid","list"},options.Select(o=>o.Tag as string));
+            Assert.False(Part<Border>(launcher,"ViewSegments").IsVisible);
             if (layout == "focus")
             {
                 var last = Assert.IsType<ListBoxItem>(tiles.ItemContainerGenerator.ContainerFromIndex(5));
                 Assert.True(last.TranslatePoint(new Point(), launcher).Y + last.ActualHeight < launcher.ActualHeight);
                 Assert.True(Part<FrameworkElement>(launcher, "RecentPanel").ActualHeight > 50);
+            }
+            foreach(var choice in options){
+                choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));WpfStaHost.Pump();
+                var tag=(string)choice.Tag;
+                if(tag is "grid" or "list")Assert.Equal(tag,AppSettings.Load().LauncherViewMode);
+                else Assert.Equal(tag,AppSettings.Load().LauncherLayout);
             }
         }, lang);
     }

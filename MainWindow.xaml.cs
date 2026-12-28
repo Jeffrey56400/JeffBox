@@ -34,10 +34,7 @@ public partial class MainWindow : Window
     readonly ShutdownCoordinator _shutdown = new();
     readonly CancellationTokenSource _lifecycleCts = new();
 
-    static string AppVersion =>
-        typeof(MainWindow).Assembly.GetName().Version is { } v
-            ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.4.0";
+    static string AppVersion => App.ProductVersion;
 
     bool _mdCloseConfirmed;
 
@@ -52,7 +49,7 @@ public partial class MainWindow : Window
         _settings = AppSettings.Current;
         Application.Current.Resources["DisableDecoration"] = _settings.LowPowerMode || SystemParameters.HighContrast;
         Loc.Init(_settings.Language);
-        Theme.Apply(_settings.Theme, _settings.AccentColor);
+        Theme.ApplyAppearance(_settings.Appearance, _settings.LowPowerMode, _settings.Theme, _settings.AccentColor);
 
         SwitchTodoCommand = new RelayCommand(() => SwitchTool(ToolTab.Todo));
         SwitchMdCommand = new RelayCommand(() => SwitchTool(ToolTab.Md));
@@ -60,6 +57,7 @@ public partial class MainWindow : Window
 
         InitializeComponent();
         ApplyTaskDensity();
+        Loaded += (_, _) => ApplyRowLayout(_previewDensity ?? _settings.Appearance);
         ApplyWindowBackdrop();
         UpdateSettingsResponsiveLayout();
         UpdateDetailDrawerLayout();
@@ -152,6 +150,7 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) =>
         {
             FixMaximizedMargin();
+            ApplyRowLayout(_previewDensity ?? _settings.Appearance);
             UpdateSettingsResponsiveLayout();
             UpdateDetailDrawerLayout();
             CaptureNormalPhysicalBounds();
@@ -274,7 +273,7 @@ public partial class MainWindow : Window
         _settings = AppSettings.ResetAfterCorruption();
         SetHwMonitorDragUnlock(false);
         Loc.SetLang(_settings.Language);
-        Theme.Apply(_settings.Theme, _settings.AccentColor);
+        Theme.ApplyAppearance(_settings.Appearance, _settings.LowPowerMode, _settings.Theme, _settings.AccentColor);
         ApplyWindowBackdrop();
         SetAlwaysOnTop(_settings.AlwaysOnTop, save: false);
         ApplyLanguage();
@@ -297,6 +296,13 @@ public partial class MainWindow : Window
     {
         base.OnClosing(e);
         if (e.Cancel) return;
+        if (!_suppressSaveOnClose && (_forceExit || !_settings.MinimizeToTray) && !ToolboxReadyToExit())
+        {
+            e.Cancel = true;
+            _forceExit = _mdCloseConfirmed = false;
+            _shutdown.ResetAfterBackupFailure();
+            return;
+        }
         _shutdown.ForceExit = _forceExit;
         _shutdown.MdCloseConfirmed = _mdCloseConfirmed;
 
@@ -371,6 +377,11 @@ public partial class MainWindow : Window
 
     void App_SessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
+        if (!_suppressSaveOnClose && !ToolboxReadyToExit())
+        {
+            e.Cancel = true;
+            return;
+        }
         _shutdown.ForceExit = _forceExit;
         _shutdown.MdCloseConfirmed = _mdCloseConfirmed;
         bool hasDirtyMd = _mdView is { IsDirty: true };
@@ -422,9 +433,11 @@ public partial class MainWindow : Window
             _updateTimer?.Stop();
             ClearSearchCache();
             if (_activePalette is { IsVisible: true } palette) palette.Close();
+            CloseToolboxServices();
             _capture?.EndSession();
             DismissFocusBar();
             _focusTick?.Stop();
+            EndFocusEntry(DateTimeOffset.UtcNow);
             _dailyBackup?.Dispose();
             try { _lifecycleCts.Cancel(); }
             catch (ObjectDisposedException) { }
@@ -855,7 +868,7 @@ public partial class MainWindow : Window
                 : new Thickness(0);
         }
 
-        var workspaceCorner = maximized ? new CornerRadius(0) : new CornerRadius(12, 0, 0, 0);
+        var workspaceCorner = maximized ? new CornerRadius(0) : new CornerRadius(Theme.Radius(12), 0, 0, 0);
         if (WorkspaceBorder != null)
             WorkspaceBorder.CornerRadius = workspaceCorner;
         if (SettingsCard != null)
@@ -930,6 +943,11 @@ public partial class MainWindow : Window
     void SwitchTool(ToolTab tab)
     {
         if (ToolHost == null) return;
+        if (tab != _tab && _activeProject!=null)
+        {
+            SaveProjectPlace();
+            _activeProject=null;
+        }
         if (tab != ToolTab.Todo)
         {
             if (MoveOverlay?.Visibility == Visibility.Visible)
@@ -1299,6 +1317,11 @@ public partial class MainWindow : Window
     {
         try
         {
+            if (_activeProject!=null && _settings.RecentLaunchesEnabled)
+            {
+                SaveProjectPlace();
+                if (WindowState == WindowState.Minimized) _settings.Save();
+            }
             if (WindowState == WindowState.Minimized) return;
 
             double logicalW = WindowState == WindowState.Maximized ? RestoreBounds.Width : Width;

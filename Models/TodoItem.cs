@@ -37,6 +37,29 @@ public class TodoItem
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NoteLink? SourceNote { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<NoteLink>? AdditionalSources { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InboxKeys { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LifeLink { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? LifeAnchor { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? LifeScheduled { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LifeTitle { get; set; }
+
+    internal IEnumerable<NoteLink> Sources()
+    {
+        if (SourceNote != null) yield return SourceNote;
+        if (AdditionalSources == null) yield break;
+        foreach (var link in AdditionalSources)
+            if (link != null && !string.IsNullOrWhiteSpace(link.FilePath)) yield return link;
+    }
+
     public bool IsDone { get; set; }
     public int Priority { get; set; }
 
@@ -51,6 +74,26 @@ public class TodoItem
     }
 
     public bool Remind { get; set; }
+
+    int _estimate;
+    DateTime? _planned;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int EstimatedMinutes
+    {
+        get => _estimate;
+        set => _estimate = Math.Clamp(value, 0, 480);
+    }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? PlannedStart
+    {
+        get => _planned;
+        set => _planned = NormalizeWallClock(value);
+    }
+
+    [JsonIgnore]
+    public DateTime? PlanAt => EstimatedMinutes > 0 && PlannedStart is DateTime start &&
+        start.Ticks <= DateTime.MaxValue.Ticks - TimeSpan.FromMinutes(EstimatedMinutes).Ticks ? start : null;
 
     DateTime? _snoozedUntil;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -6,9 +6,21 @@
 
 ![.NET 10](https://img.shields.io/badge/.NET-10-512BD4) ![WPF](https://img.shields.io/badge/UI-WPF-0078D4) ![License](https://img.shields.io/badge/License-Apache--2.0-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6) ![Dependencies](https://img.shields.io/badge/dependencies-zero-green)
 
-**[下载 v1.4.0](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.4.0)** · [版本说明](docs/release-notes-v1.4.0.md) · [升级与恢复](docs/upgrade-1.4.0.md) · [验收记录](docs/verification-v1.4.0.md)
+**[下载 JeffBox 1.5.0](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.5.0)** · [版本说明](docs/release-notes-v1.5.0.md) · [升级与恢复](docs/upgrade-1.5.0.md) · [验收记录](docs/verification-v1.5.0.md)
 
-按 `Ctrl+Alt+J` 全局速记，按 `Ctrl+K` 搜索任务、笔记、启动项与工作区并预览选中项。点击搜索框下方的范围可直接筛选，再点一次恢复全部结果。也可输入 `t:`、`n:`、`a:`、`w:` 或 `>`。全局搜索热键可在设置中单独绑定。
+Windows x64 推荐使用[离线安装包](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-Setup-1.5.0.exe)。免安装可选 [Fast 版](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.zip)。两者均自带 .NET 10 桌面运行时。
+
+**[外观、排期和校对指南](docs/refine-1.4.0.md)** · 可预览五种底色和面板样式。排期会尝试调整任务顺序，文件快看会对齐插入和删除的行，离线转写可以试听后采纳本机备选。同步更新了磁盘、任务与硬件趋势视图。
+
+**[查找、核对和撤销指南](docs/polish-1.4.0.md)** · 在工具页按 `Ctrl+F` 找按钮，笔记里按 `Ctrl+H` 预览替换。“时间与容量”支持多选待办一起试排，指南也列出了 20 项工具的常用操作。
+
+**[工作台与连续操作指南](docs/studio-1.4.0.md)** · 1.5.0 可从收件箱或桌面投递资料，接着核对报价、制作图解或打包交付。工具箱右上角的“工作台”可返回未完成的编辑、查看空档、恢复项目现场或查找设置。
+
+**[工具箱使用指南](docs/toolbox-1.4.0.md)** · 从主窗口侧栏、托盘或 `Ctrl+K` 搜索进入。20 项按需加载的工具可跟踪长任务、核对文件与表格、钉住窗口局部、制作图文说明、临时与手机互传，也能管理票据和借还。
+
+1.5.0 还提供[速记收件箱、即时计算、项目模板、排期与专注周报](docs/inbox-1.4.0.md)，并包含[项目工作区、清单提取、计划用时、启动项整理和线路检查](docs/projects-1.4.0.md)。
+
+按 `Ctrl+Alt+J` 全局速记，按 `Ctrl+K` 搜索任务、笔记、启动项与工作区并预览选中项。点击搜索框下方的范围可直接筛选，再点一次恢复全部结果。也可输入 `t:`、`n:`、`a:`、`w:` 或 `>`。可用 `q:` 找速记、用 `=` 直接计算。全局搜索热键可在设置中单独绑定。
 
 托盘右键 →「统一搜索」默认使用迷你窗，Esc 可直接收起。全局搜索热键由你选定。主窗内仍用 `Ctrl+K` 打开完整窗口。选中任务后按 `Ctrl+Enter` 快速完成或重新打开。新增智能清单、时间线拖动、工作区预检、外观预览、更新线路详情和按项恢复。[查看完整用法](docs/upgrade-1.4.0.md#搜索快捷操作)
 
@@ -32,7 +44,7 @@
 - **批量加载和虚拟化**。待办按批统计，笔记按需创建可见预览块和大纲条目。
 - **Windows 原生外观**。Win11 可用云母材质和系统圆角，Win10 使用实色分层与 1px 描边。支持浅色、深色、跟随系统、8 套强调色和自定义十六进制色值。
 
-## 1.4.0 常用操作
+## 1.5.0 常用操作
 
 | 场景 | 操作 |
 |---|---|
@@ -111,21 +123,24 @@
 
 ## 快速开始
 
-**方式一：下载发布版（或安装包）**
+**下载 1.5.0 · Windows x64**
 
-Windows x64 用户可以下载[离线安装包](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe)，或直接运行[免安装 Fast 版](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe)。两者都自带 .NET 10 桌面运行时。
+只需选择一个版本。安装版优先使用安装包升级。首次使用免安装版时，解压 Fast ZIP 后直接运行其中的程序。[升级与备份指南](docs/upgrade-1.5.0.md)
+
+[全部附件](https://github.com/Jeffrey56400/JeffBox/releases/tag/v1.5.0) · [历史版本](https://github.com/Jeffrey56400/JeffBox/releases) · [1.4.0 版本说明](docs/release-notes-v1.4.0.md)
 
 | 构建配置 | 文件 | 适用场景 |
 |---|---|---|
-| 推荐安装包 | [`JeffBox-Setup-1.4.0.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-Setup-1.4.0.exe) | 自带 .NET 10，安装后运行 Fast 版。 |
-| FrameworkDependent | [`JeffBox.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox.exe) | 体积最小，需安装 .NET Desktop Runtime 10 x64。 |
-| SelfContainedFast | [`JeffBox-SelfContainedFast.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContainedFast.exe) | 自带运行时，无需安装 .NET，优先考虑启动速度。 |
-| SelfContained | [`JeffBox-SelfContained.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/JeffBox-SelfContained.exe) | 自带压缩运行时，离线下载体积较小。 |
+| 推荐安装包 | [`JeffBox-Setup-1.5.0.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-Setup-1.5.0.exe) | 自带 .NET 10，安装后运行 Fast 版。 |
+| FrameworkDependent | [`JeffBox.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox.exe) | 体积最小，需安装 .NET Desktop Runtime 10 x64。 |
+| SelfContainedFast | [`JeffBox-SelfContainedFast.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.exe) | 自带运行时，无需安装 .NET，优先考虑启动速度。 |
+| Fast 压缩包 | [`JeffBox-SelfContainedFast.zip`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContainedFast.zip) | 解压后得到同一份 Fast 程序，下载体积更小。 |
+| SelfContained | [`JeffBox-SelfContained.exe`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/JeffBox-SelfContained.exe) | 自带压缩运行时，离线下载体积较小。 |
 
 - 默认安装在 `%LOCALAPPDATA%\Programs\JeffBox`。安装向导提供快捷方式和登录自启选项。希望免安装时，下载一个自带运行时的 EXE 即可。
-- 安装版通过新版离线安装包升级。免安装 Fast 版优先下载 `JeffBox-SelfContainedFast.zip`，校验压缩包和内部 EXE。旧版清单缺少压缩包时仍可使用完整 EXE。发布目录包含 [`SHA256SUMS.txt`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/SHA256SUMS.txt) 和 [`latest.json`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.4.0/latest.json)。
+- 安装版通过新版离线安装包升级。免安装 Fast 版优先下载 `JeffBox-SelfContainedFast.zip`，校验压缩包和内部 EXE。旧版清单缺少压缩包时仍可使用完整 EXE。发布目录包含 [`SHA256SUMS.txt`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/SHA256SUMS.txt) 和 [`latest.json`](https://github.com/Jeffrey56400/JeffBox/releases/download/v1.5.0/latest.json)。
 
-**方式二：从源码构建与发布**
+**从源码构建与发布**
 
 ```bash
 git clone https://github.com/Jeffrey56400/JeffBox.git
@@ -169,7 +184,7 @@ powershell.exe -NoProfile -File ./scripts/publish.ps1
 - **默认存储**：数据保存在 `%APPDATA%\JeffBox`（`todos.json` / `tools.json` / `settings.json` / `attachments\`）。全新安装（`settings.json` 不存在）时界面语言自动跟随系统 UI 语言（`zh*` → 中文，其余 → 英文），且 `.md` 文件关联默认**关闭**。
 - **便携模式**：在 `JeffBox.exe` 同目录放置空文件 `JeffBox.portable` 或建立 `data\` 文件夹即可开启便携模式——全部数据保存在 `<exe目录>\data\`，跳过旧版 `TodoApp` 迁移，并在「设置 → 关于」显示 **便携模式** 标识。（环境变量 `JEFFBOX_DATA` 优先级最高，用于沙箱测试隔离。）
 - **更新网络行为**。默认只在手动检查时联网。开启自动检查后，成功检查间隔至少 24 小时。检查使用 GitHub API、发布页校验清单和仓库的 `updates` 分支。启用备用线路时可访问 jsDelivr，并在下载直连失败后尝试 gh-proxy.com、ghfast.top。中继只提供公开文件。程序会以独立获取的 SHA-256 核对下载，校验失败不安装。
-- **备份范围**。数据目录中的待办、启动器、设置、草稿、回收记录及附件纳入备份。外部笔记、同目录的 `assets` 和启动器目标文件需单独保存。首次使用 1.4.0 请保留旧版副本。
+- **备份范围**。数据目录中的待办、启动器、设置、草稿、回收记录及附件纳入备份。外部笔记、同目录的 `assets` 和启动器目标文件需单独保存。升级前请保留旧版副本。
 - **系统集成与彻底清理**：若启用了开机自启、`.md` 关联或右键「打开方式」，移动或重命名 `JeffBox.exe` 后会在启动时自动自愈 `HKCU` 注册表路径；点击设置中的 **移除系统集成** 或执行 `JeffBox.exe --unregister` 可一键清理全部 `HKCU` 注册表项（不删除任何用户数据）。
 - **防损坏保护**：全部写入采用「临时文件 + 原子替换」；JSON 损坏时每个文件最多保留 5 份 `.corrupt-*` 备份并进入只读保护（弹出提示确认重置前绝不覆盖原文件）。
 
@@ -233,6 +248,7 @@ JeffBox/
 - [x] 独立鼠标穿透硬件监控悬浮窗（CPU / GPU 占用率与温度、RAM / VRAM、实时网速与磁盘占用、自定义显示项与按需采样、9–22 pt 字体缩放、临时解锁鼠标拖动定位、多显示器混合 DPI 精确定位、0%–95% 透明度、横/竖布局与独立全局热键）
 - [x] v1.3：Windows 11 Fluent UI 彻底焕新与 Win10 无缝回退（原生 Mica 云母 / 实色三阶分层、5 套 WCAG 强调色预设与系统 DWM 强调色夹逼、Win11 双栏设置中心、待办去套娃子任务树与响应式右侧详情抽屉、笔记 Fluent 命令栏 + 三态视图切换 + 阅读排版、启动器搜索顶栏 + `Alt+1..9` 键帽角标 + 网格/紧凑列表双视图）
 - [x] v1.4.0 集成恢复中心、任务回收站、统一搜索、笔记转待办与回链、工作区、多路更新和 .NET 10。
+- [x] v1.5.0 增加收件箱、工作台、20 项工具和外观微调，改进排期、文稿对比、大分类启动器及备用更新线路。
 欢迎在 Issues 提需求与反馈。
 
 ## 贡献

@@ -338,6 +338,7 @@ public static partial class DataBackup
                 if (rel.Equals("todos.json", StringComparison.OrdinalIgnoreCase) ||
                     rel.Equals("tools.json", StringComparison.OrdinalIgnoreCase) ||
                     rel.Equals("md-drafts/draft.json", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("journal/", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("saved-drafts/", StringComparison.OrdinalIgnoreCase))
                 {
@@ -614,6 +615,7 @@ public static partial class DataBackup
                     return new(false, "Backup contents do not match the manifest.");
                 if (!hasCoreFile && !seen.Contains("settings.json") && !seen.Contains("md-drafts/draft.json") &&
                     !seen.Any(k => k.StartsWith("saved-drafts/", StringComparison.OrdinalIgnoreCase) ||
+                        k.StartsWith("journal/", StringComparison.OrdinalIgnoreCase) ||
                         k.StartsWith("quick-notes/", StringComparison.OrdinalIgnoreCase)))
                     return new(false, "No restorable data.");
             }
